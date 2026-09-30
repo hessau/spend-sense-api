@@ -11,7 +11,7 @@ Use this shape for plans in `.agents/plans/`. Adapt headings to the task, but pr
 
 ## Change inventory
 
-List every file to create, edit, or remove in a table: exact path, action, stage, affected code areas, and purpose. Include test, migration, configuration, documentation, and generated paths when they will change. Avoid directory-wide or wildcard entries. A material edit outside this inventory requires replanning before implementation.
+List every file to create, edit, or remove in a table: exact path, action, stage, affected code areas, and purpose. Include test, migration, configuration, documentation, generated, and `.agents/knowledge/` paths when they will change. Include `knowledge/INDEX.md` if links will be added or moved. Avoid directory-wide or wildcard entries. A material edit outside this inventory requires replanning before implementation.
 
 ## Stage sections
 
@@ -27,6 +27,7 @@ When a step spans several files, show the proposed code for each file separately
 ## Final review
 
 - End-to-end verification checklist tied to the original acceptance criteria.
+- Knowledge checklist: affected pages reflect the final verified behavior, cite current code or tests, have updated verification dates, and are reachable from the knowledge index.
 - Risks and rollback considerations where they matter.
 - A reminder that implementation must stay within the documented paths and behavior. Small behavior-preserving deviations within listed code areas must be recorded; material new findings require replanning before coding them.
 

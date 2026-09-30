@@ -6,9 +6,14 @@ As discovery questions are answered, list each new page below under its area wit
 
 ## API
 
+- [GET /v1/me/profile](api/endpoints/get__v1__me__profile.md) — Provision and retrieve the persisted local profile and its missing fields.
+- [POST /v1/me/profile](api/endpoints/post__v1__me__profile.md) — Complete missing account fields and create the linked self Person.
+
 ## Domains
 
 ## Flows
+
+- [Sign-in and local profile onboarding](flows/sign-in-and-profile.md) — Auth0 browser login, first-request account provisioning, completion gate, and self Person creation.
 
 ## Data
 
