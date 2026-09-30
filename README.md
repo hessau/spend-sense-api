@@ -1,0 +1,70 @@
+# SpendSense API
+
+Rust API for the [SpendSense MVP](spendsense-product-requirements.md). BE-01 provides the service foundation. BE-02 adds OIDC access-token validation and local profile creation. Finance routes follow in later backend increments.
+
+## Architecture
+
+The workspace enforces the dependency direction through separate crates:
+
+| Crate | Responsibility | Depends on |
+| --- | --- | --- |
+| `spendsense-app` | Application ports and use cases | No HTTP or database framework |
+| `spendsense-postgres` | PostgreSQL adapter and migrations | `spendsense-app` |
+| `spendsense-http` | HTTP adapter, configuration, composition root | Both |
+
+Future finance rules belong in the application core, with persistence and identity provider access defined as ports there. HTTP DTOs and SQL models stay in their adapters. The current `DatabaseHealth` port and `Readiness` use case show the intended direction. Replacing PostgreSQL or the web framework requires changing adapters and composition, without importing their SDKs into core use cases. PostgreSQL is the initial implementation, not a domain assumption.
+
+## Run locally
+
+Requires Rust and PostgreSQL. For a local database, run `docker compose up -d postgres`. Copy `.env.example` to `.env` and load it in your shell (`set -a; source .env; set +a`), then run `cargo run -p spendsense-http`. The service fails startup if it cannot connect or migrate. Migrations create the local `app_user`, `user_identity`, and `person` tables. Later backend increments add finance tables.
+
+| Variable | Purpose | Default |
+| --- | --- | --- |
+| `APP_ENV` | `local`, `test`, `staging`, or `production` | `local` |
+| `HTTP_BIND` | Listen address | `127.0.0.1:3000` |
+| `DATABASE_URL` | PostgreSQL connection URL | Required |
+| `TEST_DATABASE_URL` | Separate PostgreSQL connection URL used by `make test` | `spendsense_test` on local PostgreSQL |
+| `DATABASE_MAX_CONNECTIONS` | Pool limit | `10` |
+| `DATABASE_CONNECT_TIMEOUT_SECS` | Connection wait limit | `5` |
+| `OIDC_ISSUER` | Exact Auth0 issuer URL, including trailing slash | Required |
+| `OIDC_AUDIENCE` | Auth0 custom API identifier | Required |
+| `AUTH0_CLIENT_ID` | Public Auth0 SPA client ID for the local profile test page | Optional; local page sign-in disabled when empty |
+| `RUST_LOG` | Tracing filter | `spendsense_http=info,spendsense_postgres=info,tower_http=info` |
+
+For a container deployment, set `HTTP_BIND=0.0.0.0:3000` and supply the other values through the environment.
+
+## Auth0 setup
+
+1. In Auth0, create a custom API for SpendSense with an identifier matching `OIDC_AUDIENCE`. Use RS256 signing.
+2. Set `OIDC_ISSUER` to the tenant issuer used to request tokens, such as `https://your-tenant.auth0.com/`. If using a custom domain, use it consistently for both login and API validation.
+3. Configure the web client to request an **access token** for that audience through authorization code with PKCE and `openid profile email` scopes. The API uses that token for `/userinfo` email and subject verification.
+
+The API fetches discovery metadata and signing keys at startup and refreshes keys when a new `kid` appears. New users provide a SpendSense username, first name, and last name when completing their local profile; no Auth0 Management API application is required.
+
+The API accepts only RS256 access tokens. An ID token or opaque token cannot authorize API requests. See [Auth0 access-token guidance](https://auth0.com/docs/secure/tokens/access-tokens/get-access-tokens) and the [OIDC discovery specification](https://openid.net/specs/openid-connect-discovery-1_0.html).
+
+## HTTP contract
+
+- `GET /v1/health/live` returns `200` when the process is serving requests.
+- `GET /v1/health/ready` queries the database and returns `200` or `503`.
+- Every protected API request validates the Bearer token and resolves issuer plus subject. First use provisions a local user and identity with the matching Auth0 UserInfo email. The user is pending until username, first name, and last name are provided. Add future protected routes to the guarded route group.
+- `GET /v1/me/profile` requires `Authorization: Bearer <access-token>` and returns the saved user, `needs_profile` or `complete`, and `missing_fields`. First valid use creates the pending user. Existing profiles require no per-request Auth0 UserInfo call.
+- `POST /v1/me/profile` accepts only missing fields, such as `{"username":"alice","first_name":"Alice","last_name":"Smith"}`. Email comes from Auth0 and cannot be submitted. Completion fills null fields and creates one linked self Person with separate first and last names; Person has no `name` or `alias` column. Retries preserve stored values. Email and username are individually case-insensitive unique.
+- Missing or invalid Auth0 email prevents creation with `502 provider_profile_incomplete`. Duplicate email returns `409 email_conflict`; duplicate username returns `409 username_conflict`. Invalid or inactive identities return `401`. An incomplete user receives JSON `403 profile_required` at every other protected resource. The API does not redirect or set a completion URL; the frontend chooses navigation.
+- Every response carries `x-request-id`; the server generates a new UUID for each request and includes it in structured request logs.
+- Success: `{"data":{"status":"ok"}}`.
+- Error: `{"error":{"code":"validation_error","message":"Request validation failed","request_id":"...","fields":[{"field":"name","message":"Must not be blank"}]}}`. `fields` is omitted when empty. Server errors use a generic message.
+
+Future HTTP DTOs implement `ValidateInput` and use `ValidatedJson<T>` for field validation and consistent malformed JSON responses. Business validation remains in application use cases.
+
+## Local profile test page
+
+With `APP_ENV=local`, the API serves [the small test page](dev/profile-test.html) at `http://127.0.0.1:<HTTP_BIND port>/dev/profile-test`. Use the port currently set in `HTTP_BIND`. This route is absent in test, staging, and production environments. Restart the API after changing source code.
+
+The local test page can sign up and sign in through Auth0 Universal Login using authorization code with PKCE. In Auth0, create a **Single Page Application** for this test page (do not use a Regular Web Application client in browser code). Set its Allowed Callback URL to the exact page URL using your `HTTP_BIND` port (for example, `http://127.0.0.1:3002/dev/profile-test`), and its Allowed Web Origin to the matching origin (for example, `http://127.0.0.1:3002`). If you change the port, update both Auth0 entries. Enable the `spend-sense-db` database connection for this SPA and allow signups on that connection. Put its public Client ID in `AUTH0_CLIENT_ID` in `.env`; the page reads the Client ID along with the Auth0 domain from `OIDC_ISSUER` and audience from `OIDC_AUDIENCE`. Never put a client secret in this variable or expose one to the browser.
+
+After setting `AUTH0_CLIENT_ID`, restart the API and open the API-served page. Click **Create account** or **Sign in**. Auth0 hosts the credential form and returns to the page, which exchanges the authorization code with PKCE and keeps the user access token in memory. Then click **Load my profile**. The page calls `GET /v1/me/profile`; the pending account already exists and its id, email, and missing fields appear. Fill only those fields and submit `POST /v1/me/profile`, then reload to see the completed state. A conflict leaves the form available to correct a missing field. An ID token, opaque session cookie, or client-credentials token cannot test this user flow. Opening the HTML as a `file://` URL will not work because the page must be served by the API.
+
+## Tests
+
+Run `make test` to start the PostgreSQL Docker container, ensure a separate `spendsense_test` database exists, and run `cargo test --workspace --locked` against it. Local application data remains in `spendsense`. The target loads `.env` when present and uses `TEST_DATABASE_URL` for tests; set that variable to override the default. SQLx creates a disposable database for the integration test and removes it after a successful run. The PostgreSQL user needs permission to create databases. Run `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets --locked -- -D warnings` for the other workspace checks.

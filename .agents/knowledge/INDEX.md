@@ -21,6 +21,10 @@ As discovery questions are answered, list each new page below under its area wit
 
 ## Architecture
 
+- [Rust workspace and crates](architecture/components/rust-workspace.md) — Workspace layout, crate responsibilities, and the role of the `crates/` directory.
+
+- [Backend workstream status](architecture/components/backend-workstream-status.md) — Verified implementation coverage through BE-02 and the current gaps after it.
+
 ## Operations
 
 - [Environment configuration](operations/environment.md) — API startup variables, local test variables, and external setup requirements.
