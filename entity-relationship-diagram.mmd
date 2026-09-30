@@ -1,24 +1,46 @@
 erDiagram
+    %% MVP model. Deferred account types and statements are tracked in spendsense-future-features.md.
+    %% Enforce exactly one active primary currency per account in the database.
+    %% Each active transfer has exactly one transfer_out and one transfer_in movement.
+
     CategoryType {
-        string code PK "varchar 30"
+        string code PK "income | expense"
+    }
+
+    CategoryStatus {
+        string code PK "active | inactive"
     }
 
     AccountCategory {
-        string code PK "varchar 30"
+        string code PK "transactional | savings"
+    }
+
+    PersonStatus {
+        string code PK "active | inactive"
+    }
+
+    AccountStatus {
+        string code PK "active | inactive | closed"
     }
 
     AccountCurrencyStatus {
-        string code PK "varchar 30"
+        string code PK "active | inactive"
     }
 
-    AccountStatementStatus {
-        string code PK "varchar 30"
+    TransactionType {
+        string code PK "income | expense | transfer_in | transfer_out | adjustment"
+    }
+
+    AdjustmentDirection {
+        string code PK "increase | decrease"
     }
 
     AppUser {
         int id PK
         string email UK "varchar 255"
-        string username UK "varchar 30"
+        string username UK "varchar 30, nullable until complete"
+        string first_name "varchar 100, nullable until complete"
+        string last_name "varchar 100, nullable until complete"
         timestamptz created_at
         timestamptz updated_at
         timestamptz deleted_at "nullable"
@@ -27,8 +49,8 @@ erDiagram
     UserIdentity {
         int id PK
         int user_id FK
-        string provider "varchar 50"
-        string subject "varchar 255"
+        string issuer "text, OIDC iss; unique with subject"
+        string subject "varchar 255, OIDC sub; unique with issuer"
         boolean is_active "default true"
         timestamptz created_at
         timestamptz updated_at
@@ -36,8 +58,11 @@ erDiagram
 
     Category {
         int id PK
+        int user_id FK "nullable for system categories"
         string name "varchar 100"
         string type FK "category_type.code"
+        string status FK "category_status.code"
+        boolean is_system "default false"
         timestamptz created_at
         timestamptz updated_at
         timestamptz deleted_at "nullable"
@@ -46,7 +71,7 @@ erDiagram
     Currency {
         int id PK
         string name "varchar 100"
-        string code UK "varchar 10, uppercase 3-letter code"
+        string code UK "varchar 10"
         smallint decimal_places "default 2, 0-4"
         timestamptz created_at
         timestamptz updated_at
@@ -56,8 +81,10 @@ erDiagram
     Person {
         int id PK
         int user_id FK
-        string name "varchar 150"
-        string alias "varchar 50"
+        string first_name "varchar 100"
+        string last_name "varchar 100"
+        boolean is_self "one current self Person per user"
+        string status FK "person_status.code"
         timestamptz created_at
         timestamptz updated_at
         timestamptz deleted_at "nullable"
@@ -75,9 +102,10 @@ erDiagram
     Account {
         int id PK
         string name "varchar 150"
-        string alias "varchar 50"
+        string alias "varchar 50, nullable"
         int account_type_id FK
         int person_id FK
+        string status FK "account_status.code"
         timestamptz created_at
         timestamptz updated_at
         timestamptz deleted_at "nullable"
@@ -93,51 +121,13 @@ erDiagram
         timestamptz deleted_at "nullable"
     }
 
-    SavingsAccountDetail {
+    Transfer {
         int id PK
-        int account_id FK,UK
-        bigint monthly_withdrawal_limit "minor units, nullable"
-        decimal expected_annual_rate "numeric 20,10, nullable"
-        timestamptz created_at
-        timestamptz updated_at
-        timestamptz deleted_at "nullable"
-    }
-
-    InvestmentAccountDetail {
-        int id PK
-        int account_id FK,UK
-        date maturity_date "nullable"
-        decimal expected_annual_rate "numeric 20,10, nullable"
-        timestamptz created_at
-        timestamptz updated_at
-        timestamptz deleted_at "nullable"
-    }
-
-    CreditAccountDetail {
-        int id PK
-        int account_id FK,UK
-        decimal annual_interest_rate "numeric 20,10"
-        smallint statement_cut_day "1-31"
-        smallint payment_due_day "1-31"
-        timestamptz created_at
-        timestamptz updated_at
-        timestamptz deleted_at "nullable"
-    }
-
-    AccountStatement {
-        int id PK
-        int account_id FK
-        int currency_id FK
-        date statement_date
-        date payment_due_date
-        bigint total_balance "signed minor units"
-        bigint minimum_payment "minor units"
-        bigint previous_balance "signed minor units"
-        bigint payments_received "minor units"
-        bigint new_charges "minor units"
-        bigint interest_charged "minor units"
-        bigint fees_charged "minor units"
-        string status FK "account_statement_status.code"
+        int user_id FK
+        decimal exchange_rate "decimal 20,10, nullable"
+        timestamptz transfer_date
+        string description "varchar 300, nullable"
+        text notes "nullable"
         timestamptz created_at
         timestamptz updated_at
         timestamptz deleted_at "nullable"
@@ -146,12 +136,14 @@ erDiagram
     Transaction {
         int id PK
         timestamptz transaction_date
-        bigint amount "signed minor units"
-        int account_id FK
-        int currency_id FK
-        int category_id FK
+        decimal amount "decimal 19,4, positive"
+        int account_id FK "with currency_id references account_currency"
+        int currency_id FK "with account_id references account_currency"
+        int category_id FK "nullable"
+        int transfer_id FK "nullable"
+        string type FK "transaction_type.code"
+        string adjustment_direction FK "nullable; required for adjustment"
         string description "varchar 300"
-        decimal exchange_rate "numeric 20,10, nullable"
         text notes "nullable"
         timestamptz created_at
         timestamptz updated_at
@@ -159,27 +151,23 @@ erDiagram
     }
 
     CategoryType ||--o{ Category : "constrains type"
+    CategoryStatus ||--o{ Category : "constrains status"
     AccountCategory ||--o{ AccountType : "constrains category"
+    PersonStatus ||--o{ Person : "constrains status"
+    AccountStatus ||--o{ Account : "constrains status"
     AccountCurrencyStatus ||--o{ AccountCurrency : "constrains status"
-    AccountStatementStatus ||--o{ AccountStatement : "constrains status"
+    TransactionType ||--o{ Transaction : "constrains type"
+    AdjustmentDirection o|--o{ Transaction : "applies to adjustments"
 
-    AppUser ||--o{ UserIdentity : "has provider identities"
+    AppUser ||--o{ UserIdentity : "has login identities"
     AppUser ||--o{ Person : "manages"
+    AppUser o|--o{ Category : "owns user categories"
+    AppUser ||--o{ Transfer : "initiates"
 
     Person ||--o{ Account : "owns"
     AccountType ||--o{ Account : "classifies"
-
     Account ||--|{ AccountCurrency : "supports"
     Currency ||--o{ AccountCurrency : "is enabled for"
-
-    Account ||--o| SavingsAccountDetail : "has savings details"
-    Account ||--o| InvestmentAccountDetail : "has investment details"
-    Account ||--o| CreditAccountDetail : "has credit details"
-
-    Account ||--o{ AccountStatement : "produces"
-    Currency ||--o{ AccountStatement : "denominates"
-
-    Account ||--o{ Transaction : "holds"
-    Currency ||--o{ Transaction : "denominates"
-
-    Category ||--o{ Transaction : "categorizes"
+    AccountCurrency ||--o{ Transaction : "denominates movements"
+    Category o|--o{ Transaction : "categorizes when required"
+    Transfer o|--|{ Transaction : "links two movements"
