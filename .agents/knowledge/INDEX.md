@@ -30,3 +30,5 @@ As discovery questions are answered, list each new page below under its area wit
 - [Environment configuration](operations/environment.md) — API startup variables, local test variables, and external setup requirements.
 
 ## Testing
+
+- [GitHub Actions checks](testing/github-actions.md) — Purpose of `.github/workflows/backend.yml`, the checks it runs, and local equivalents.
