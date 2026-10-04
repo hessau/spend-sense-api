@@ -45,11 +45,14 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let profiles = Arc::new(spendsense_app::identity::UserProfiles::new(
         database.clone(),
     ));
+    let reference_data = Arc::new(spendsense_app::reference_data::ReferenceData::new(
+        database.clone(),
+    ));
     let categories = Arc::new(spendsense_app::category::Categories::new(database.clone()));
     let readiness = Arc::new(Readiness::new(database));
     let listener = tokio::net::TcpListener::bind(config.bind).await?;
     tracing::info!(environment = ?config.environment, address = %listener.local_addr()?, "service started");
-    let mut app = router_with_auth(readiness, profiles, oidc, categories);
+    let mut app = router_with_auth(readiness, profiles, oidc, categories, reference_data);
     if config.environment == Environment::Local {
         let auth_config = serde_json::json!({
             "domain": config.oidc_issuer.trim_start_matches("https://").trim_end_matches('/'),

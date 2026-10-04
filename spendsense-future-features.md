@@ -31,6 +31,7 @@ The [SpendSense MVP Product Requirements Document](spendsense-product-requiremen
 | F-18 | Shared household access | Candidate | — | — |
 | F-19 | Additional identity providers or hosted login | Candidate | — | — |
 | F-20 | Account institutions | Candidate | — | — |
+| F-21 | People management (former BE-05 and FE-05) | Candidate | — | — |
 
 ## 1. Near-term improvements
 
@@ -99,7 +100,17 @@ Credit account behavior must be defined before the account type is offered. The 
 - A SpendSense-hosted credential form may be reconsidered after the Auth0 Universal Login MVP.
 - Institution information, such as a bank or brokerage attached to an account, needs a use case and ownership rules before being added.
 
-## 5. Decisions to revisit
+## 5. People management
+
+The MVP creates one linked self `Person` when the user completes their profile and assigns every account to it. A later release may let the authenticated user create and manage additional people whose finances they track. This is the former BE-05 and FE-05 scope; those IDs are reserved for traceability and are not MVP deliverables.
+
+**Backend candidate:** Add authenticated create, list, retrieve, update, deactivate, and reactivate operations for people. Associate new people with the authenticated user on the server. Require `first_name` and `last_name`, with no Person `name` or `alias` field. Enforce ownership on people and their accounts, prevent new accounts from using an inactive person, and preserve accounts and transactions when a person is deactivated. Candidate endpoints are `GET /people`, `POST /people`, `GET /people/{personId}`, `PATCH /people/{personId}`, `POST /people/{personId}/deactivate`, and `POST /people/{personId}/reactivate`.
+
+**Frontend candidate:** Add a People list and add/edit forms showing names, account counts, balances by currency, and status. Provide deactivate and reactivate flows, link each person to their accounts, and let users select an active person when creating an account. Add person filters to account lists, transaction lists, and the dashboard only when multiple people can exist.
+
+**Decisions before implementation:** Define whether the self `Person` can be edited or deactivated, whether existing accounts can move between people, how inactive people appear in historical reports, and how profile names stay consistent with the self `Person`. Duplicate names should remain valid.
+
+## 6. Decisions to revisit
 
 1. Which later features solve a validated user need, and in what order?
 2. Will historical exchange rates be entered manually or obtained from a provider?
@@ -108,6 +119,6 @@ Credit account behavior must be defined before the account type is offered. The 
 5. If household collaboration is planned, which users may view or edit each person's accounts?
 6. Which specialized account categories require new tables and which can reuse the MVP account model?
 
-## 6. Tracking rule
+## 7. Tracking rule
 
 When a feature is prioritized, give it a user problem, scope, financial rules, backend and frontend contract, acceptance criteria, owner, and delivery phase. Move it into the active PRD only when it becomes part of a committed release. Keep the MVP document focused on the first release.

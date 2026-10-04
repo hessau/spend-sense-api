@@ -1049,3 +1049,7 @@ Docker was initially stopped and ordinary sandbox startup/access failed. Approve
 | --- | --- | --- | --- | --- | --- |
 | 2026-10-03 | Stages 1–4, listed source/test steps | Compact code proposals | rustfmt-formatted equivalent Rust in exactly the named areas | Standard formatting without behavior changes | Targeted/full tests, fmt and warnings-denied Clippy passed. |
 | 2026-10-03 | Stage 5 | Original inventory omitted sign-in flow correction | Updated `.agents/knowledge/flows/sign-in-and-profile.md` route-availability statements only; added path to inventory | Necessary documentation-only correction because five finance routes now exist; permitted by implementation skill | Router/auth source and tests inspected; knowledge links/reachability passed. |
+
+### Integration notes
+
+2026-10-03: merged the newer BE-04 reference-data milestone during user-requested integration. Combined category/reference-data state, startup, routes and test fixtures without changing either feature contract. Preserved both knowledge/plans index entries and backend ownership assessment. Combined workspace checks pending.

@@ -6,6 +6,8 @@ As discovery questions are answered, list each new page below under its area wit
 
 ## API
 
+- [GET /v1/currencies](api/endpoints/get__v1__currencies.md) — Authenticated shared currency options.
+- [GET /v1/account-types](api/endpoints/get__v1__account-types.md) — Authenticated shared account-type options.
 - [GET /v1/me/profile](api/endpoints/get__v1__me__profile.md) — Provision and retrieve the persisted local profile and its missing fields.
 - [POST /v1/me/profile](api/endpoints/post__v1__me__profile.md) — Complete missing account fields and create the linked self Person.
 
@@ -27,6 +29,7 @@ As discovery questions are answered, list each new page below under its area wit
 
 - [Category storage](data/tables/category.md) — Tables, seeds and constraints.
 
+- [Shared reference tables](data/tables/reference-data.md) — Seeds, constraints, retirement, and access boundary.
 ## Integrations
 
 ## Architecture

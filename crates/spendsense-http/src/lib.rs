@@ -4,6 +4,7 @@ pub mod config;
 pub mod error;
 pub mod oidc;
 mod profile;
+mod reference_data;
 pub mod validation;
 
 use crate::error::{ApiError, DataEnvelope, RequestId};
@@ -17,7 +18,9 @@ use axum::{
 };
 use oidc::Oidc;
 use serde::Serialize;
-use spendsense_app::{Readiness, category::Categories, identity::UserProfiles};
+use spendsense_app::{
+    Readiness, category::Categories, identity::UserProfiles, reference_data::ReferenceData,
+};
 use std::sync::Arc;
 use tower_http::trace::{DefaultOnResponse, TraceLayer};
 use tracing::Level;
@@ -33,6 +36,7 @@ pub struct AppState {
     profiles: Option<Arc<UserProfiles>>,
     oidc: Option<Arc<Oidc>>,
     categories: Option<Arc<Categories>>,
+    reference_data: Option<Arc<ReferenceData>>,
 }
 
 pub fn router(readiness: Arc<Readiness>) -> Router {
@@ -42,6 +46,7 @@ pub fn router(readiness: Arc<Readiness>) -> Router {
             profiles: None,
             oidc: None,
             categories: None,
+            reference_data: None,
         }),
         Router::new(),
     )
@@ -52,12 +57,14 @@ pub fn router_with_auth(
     profiles: Arc<UserProfiles>,
     oidc: Arc<Oidc>,
     categories: Arc<Categories>,
+    reference_data: Arc<ReferenceData>,
 ) -> Router {
     let state = Arc::new(AppState {
         readiness,
         profiles: Some(profiles),
         oidc: Some(oidc),
         categories: Some(categories),
+        reference_data: Some(reference_data),
     });
     let protected = Router::new()
         .route(
@@ -65,6 +72,8 @@ pub fn router_with_auth(
             get(profile::get_profile).post(profile::complete_profile),
         )
         .merge(category::routes())
+        .route("/v1/currencies", get(reference_data::currencies))
+        .route("/v1/account-types", get(reference_data::account_types))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_auth,
@@ -153,6 +162,9 @@ mod tests {
     use async_trait::async_trait;
     use axum::{body::Body, http::Request, routing::post};
     use http_body_util::BodyExt;
+    use spendsense_app::reference_data::{
+        AccountType, Currency, ReferenceDataError, ReferenceDataStore,
+    };
     use spendsense_app::{DatabaseHealth, HealthError};
     use tower::ServiceExt;
 
@@ -208,6 +220,19 @@ mod tests {
 
     struct TestIdentities;
 
+    struct TestReferenceData;
+
+    #[async_trait]
+    impl ReferenceDataStore for TestReferenceData {
+        async fn currencies(&self) -> Result<Vec<Currency>, ReferenceDataError> {
+            Ok(vec![])
+        }
+
+        async fn account_types(&self) -> Result<Vec<AccountType>, ReferenceDataError> {
+            Ok(vec![])
+        }
+    }
+
     #[async_trait]
     impl spendsense_app::identity::IdentityStore for TestIdentities {
         async fn lookup(
@@ -242,6 +267,7 @@ mod tests {
             Arc::new(UserProfiles::new(Arc::new(TestIdentities))),
             Arc::new(crate::oidc::test_stub()),
             Arc::new(Categories::new(Arc::new(UnusedCategories))),
+            Arc::new(ReferenceData::new(Arc::new(TestReferenceData))),
         );
         let missing = app
             .clone()
@@ -304,6 +330,27 @@ mod tests {
             }
         }
 
+        for path in ["/v1/currencies", "/v1/account-types"] {
+            let missing = app
+                .clone()
+                .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
+            assert_eq!(json(missing).await["error"]["code"], "unauthorized");
+            let invalid = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(path)
+                        .header("authorization", "Bearer not-a-jwt")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(invalid.status(), StatusCode::UNAUTHORIZED);
+        }
         let health = app
             .oneshot(
                 Request::builder()
@@ -410,6 +457,7 @@ mod tests {
                 profiles: None,
                 oidc: None,
                 categories: None,
+                reference_data: None,
             }),
             Router::new().route("/sample", post(sample)),
         );
@@ -455,6 +503,7 @@ mod tests {
                 profiles: None,
                 oidc: None,
                 categories: None,
+                reference_data: None,
             }),
             Router::new().route("/fails", get(fails)),
         );

@@ -9,24 +9,23 @@ This document defines the first usable release. Deferred features and their open
 
 ## 1. Product overview
 
-SpendSense is a personal and household finance-tracking system. It allows an authenticated user to manage people, financial accounts, multiple currencies, and transactions in one place.
+SpendSense is a personal and household finance-tracking system. In the MVP, an authenticated user manages their own financial accounts, multiple currencies, and transactions in one place. Managing additional people is deferred.
 
 The product should help users understand:
 
 - How much money they have and owe.
 - Where their money comes from.
 - Where their money goes.
-- Which person owns each account.
 - How balances change over time.
-- How spending is distributed by category, account, person, and currency.
+- How spending is distributed by category, account, and currency.
 
 ## 2. Product goals
 
 The initial version of SpendSense should allow a user to:
 
 1. Register and authenticate securely using an OpenID Connect (OIDC) identity provider.
-2. Create and manage people whose finances they track.
-3. Create transactional and savings accounts associated with those people.
+2. Complete a local profile that creates their linked self `Person`.
+3. Create transactional and savings accounts associated with that profile.
 4. Enable one or more currencies for each account.
 5. Record income, expenses, transfers, and balance adjustments.
 6. See account balances and transaction history.
@@ -37,10 +36,9 @@ The initial version of SpendSense should allow a user to:
 - Auth0 is the MVP OIDC identity provider and manages credentials, hosted login, password recovery, and optional email verification. The integration should use standard OIDC endpoints so the provider can change later.
 - `app_user.id` remains the application's stable user identifier when identity providers change.
 - SpendSense never stores user passwords.
-- One authenticated user may manage multiple people.
 - A `Person` is a financial profile, not necessarily another authenticated user.
-- Profile completion creates the authenticated user's linked self `Person` with separate first and last names; additional people may be managed later.
-- Every account belongs to one person.
+- Profile completion creates exactly one linked self `Person` with separate first and last names. Creating and managing additional people is deferred.
+- Every MVP account belongs to the authenticated user's self `Person`; the server assigns that ownership.
 - An account may support multiple currencies.
 - One active currency must be designated as the account's primary currency.
 - Transactions are the source of truth for balances.
@@ -58,16 +56,14 @@ The initial version of SpendSense should allow a user to:
 - Recover a forgotten password.
 - Verify an email address if enabled by the identity provider.
 - Create or update the local `app_user` record after successful authentication.
-- Reuse available identity-provider profile information so users do not re-enter their email or name during onboarding.
+- Reuse the identity-provider email so users do not re-enter it during onboarding; collect first and last names from the user.
 - Protect all finance-related routes and APIs.
 
-### 4.2 People
+### 4.2 Self financial profile
 
-- Create a person.
-- View the user's people.
-- Edit a person.
-- Deactivate a person.
-- View the accounts associated with a person.
+- Create one linked self `Person` when the authenticated user completes their local profile.
+- Use that self `Person` as the owner of all MVP accounts.
+- Do not expose people management screens or APIs in the MVP.
 
 ### 4.3 Accounts
 
@@ -76,7 +72,7 @@ The initial version of SpendSense should allow a user to:
 - View account details.
 - Edit an account.
 - Deactivate or close an account.
-- Assign the account to a person.
+- Associate the account with the authenticated user's self `Person` on the server.
 - Select an account type.
 - Enable one or more currencies.
 - Select one primary currency.
@@ -89,7 +85,7 @@ The initial version of SpendSense should allow a user to:
 - Create income and expense transactions.
 - Edit a transaction.
 - Delete or archive a transaction.
-- Filter transactions by date, type, account, person, currency, and category.
+- Filter transactions by date, type, account, currency, and category.
 - Transfer money between accounts.
 - Record balance adjustments without directly overwriting a balance.
 
@@ -107,7 +103,7 @@ The initial version of SpendSense should allow a user to:
 - Display income and expenses for a selected period.
 - Display recent transactions.
 - Display spending grouped by category.
-- Filter financial summaries by date, person, account, and currency.
+- Filter financial summaries by date, account, and currency.
 
 ## 5. Out of scope for the MVP
 
@@ -126,6 +122,7 @@ The initial version of SpendSense should allow a user to:
 - Credit, investment, and loan accounts and their specialized fields.
 - CSV import and export.
 - Advanced transaction search and monthly reports beyond the MVP dashboard.
+- Creating, listing, editing, deactivating, or reactivating additional people; people management screens and person filters.
 
 ## 6. Roles and authorization
 
@@ -141,8 +138,8 @@ User -> Person -> Account -> Transaction
 
 ### 6.2 Authorization rules
 
-- A user must not access another user's people.
-- A user must not access accounts belonging to another user's people.
+- A user must not access another user's self `Person`.
+- A user must not access accounts belonging to another user's self `Person`.
 - A user must not access transactions from another user's accounts.
 - Ownership must be validated by the backend, not trusted from client-provided IDs.
 - The client must not be allowed to choose or modify `userId` directly.
@@ -156,7 +153,6 @@ The MVP should expose the following primary navigation:
 - Dashboard
 - Transactions
 - Accounts
-- People
 - Categories
 - Profile or settings
 - Log out
@@ -253,7 +249,6 @@ flowchart TD
 #### Controls
 
 - Date-range selector.
-- Person filter.
 - Account filter.
 - Currency filter.
 
@@ -282,7 +277,6 @@ flowchart TD
 - Description.
 - Transaction type.
 - Account.
-- Account owner.
 - Category, when applicable.
 - Original amount and currency.
 
@@ -291,7 +285,6 @@ flowchart TD
 - Date range.
 - Transaction type.
 - Account.
-- Person.
 - Currency.
 - Category.
 
@@ -412,57 +405,12 @@ Transfers must not be modeled as categorized expenses because moving money betwe
 - Editing or deleting a transfer updates both linked movements.
 - Reports exclude both transfer movements from income and expenses.
 
-### 8.8 People list
-
-#### Information displayed
-
-- First name.
-- Last name.
-- Number of active accounts.
-- Balances grouped by currency.
-- Status.
-
-#### Actions
-
-- Add person.
-- Edit person.
-- View associated accounts.
-- Deactivate person.
-
-#### Business rules
-
-- Each person belongs to exactly one authenticated user.
-- A person with active accounts should be deactivated instead of permanently deleted.
-- The linked self `Person` already exists when account onboarding begins.
-
-#### Acceptance criteria
-
-- A user sees only their people.
-- Selecting a person displays only that person's accounts.
-- Deactivation does not delete historical accounts or transactions.
-- A deactivated person cannot be selected for a new account unless reactivated.
-
-### 8.9 Add or edit person
-
-#### Fields
-
-- First name.
-- Last name.
-
-#### Validation and acceptance criteria
-
-- First name and last name are required.
-- The backend automatically associates the person with the authenticated user.
-- The client cannot assign the person to a different user.
-- Duplicate names are permitted because different family members may have the same name.
-
-### 8.10 Accounts list
+### 8.8 Accounts list
 
 #### Information displayed
 
 - Account name.
 - Alias.
-- Owner.
 - Account type.
 - Account category.
 - Supported currencies.
@@ -471,7 +419,6 @@ Transfers must not be modeled as categorized expenses because moving money betwe
 
 #### Filters
 
-- Person.
 - Account category.
 - Currency.
 - Active, inactive, or closed status.
@@ -486,12 +433,12 @@ Transfers must not be modeled as categorized expenses because moving money betwe
 
 #### Acceptance criteria
 
-- The list shows only accounts associated with the authenticated user's people.
+- The list shows only accounts associated with the authenticated user's self `Person`.
 - Currency balances are not combined without an explicit conversion strategy.
 - Filters can be combined.
 - A closed account remains available for historical reporting.
 
-### 8.11 Add or edit account
+### 8.9 Add or edit account
 
 Transaction categories are not selected when creating an account. Categories describe transactions, while account types classify accounts.
 
@@ -499,7 +446,6 @@ Transaction categories are not selected when creating an account. Categories des
 
 - Account name.
 - Alias, optional.
-- Owner or person.
 - Account type.
 - Supported currencies.
 - Primary currency.
@@ -513,7 +459,7 @@ Transactional and savings accounts use the same asset-balance behavior in the MV
 #### Business rules
 
 - Account name is required.
-- Owner is required and must belong to the authenticated user.
+- The backend assigns the authenticated user's self `Person`; the client cannot choose or change an owner.
 - Account type is required.
 - At least one active currency is required.
 - Exactly one active currency must be primary.
@@ -525,18 +471,17 @@ Transactional and savings accounts use the same asset-balance behavior in the MV
 #### Acceptance criteria
 
 - A valid account can be created with one or more currencies.
-- The system rejects an owner who does not belong to the user.
+- The account is linked to the authenticated user's self `Person`; requests containing an owner identifier are rejected.
 - The system rejects multiple primary currencies.
 - Both supported account types use the same transaction and balance rules.
 - Opening balances are visible in transaction history as adjustments.
 - Deactivating a currency preserves its historical transactions.
 
-### 8.12 Account details
+### 8.10 Account details
 
 #### Information displayed
 
 - Account metadata.
-- Owner.
 - Account type and category.
 - Account status.
 - Supported currencies.
@@ -552,7 +497,7 @@ Transactional and savings accounts use the same asset-balance behavior in the MV
 - View all account transactions.
 - Deactivate or close account.
 
-### 8.13 Category management
+### 8.11 Category management
 
 #### Information displayed
 
@@ -629,7 +574,7 @@ Current balance = income + transfer-in + increase adjustments - expenses - trans
 
 - Financial records should normally use soft deletion.
 - Deleted transactions no longer affect balances or reports.
-- People, accounts, currencies, and categories referenced by historical transactions should be deactivated rather than physically deleted.
+- Accounts, currencies, and categories referenced by historical transactions should be deactivated rather than physically deleted. The self `Person` remains linked to the user and is not managed as a deletable MVP resource.
 - Closing an account does not erase its history.
 - The system should retain audit timestamps for creation, updates, and deletion.
 
@@ -682,7 +627,7 @@ string status "active | inactive"
 
 ### 10.4 Person and account status
 
-`Person` has an `active | inactive` status. `Account` has:
+The self `Person` remains active throughout the MVP. The schema retains `Person`'s `active | inactive` status for future people management. `Account` has:
 
 ```text
 string status "active | inactive | closed"
@@ -768,7 +713,7 @@ Examples:
 
 - No accounts: prompt the user to create their first account.
 - No transactions: prompt the user to add income, an expense, or an opening balance.
-- No people: prompt the user to create a person or restart onboarding.
+- Missing self `Person` after profile completion: show a recoverable error; do not offer account creation until the profile is repaired.
 - Failed transfer: explain that no balances were changed.
 
 ## 13. MVP success criteria
@@ -776,14 +721,14 @@ Examples:
 The MVP is functionally complete when:
 
 - A new user can register, complete onboarding, and log in again.
-- A user can manage at least one person and multiple accounts.
+- Profile completion creates exactly one self `Person`, and the user can manage multiple accounts assigned to it.
 - An account can support multiple currencies with exactly one primary currency.
 - A user can record income, expenses, transfers, and adjustments.
 - Account-currency balances are calculated correctly from transaction history.
 - Transfers do not inflate income or expenses.
 - Adjustments do not inflate income or expenses, and negative asset balances are supported.
 - Users cannot access each other's data.
-- Account, person, currency, category, and date filters work correctly.
+- Account, currency, category, and date filters work correctly.
 - Closing or deactivating records preserves historical reporting.
 - The main flows work on desktop and mobile-sized screens.
 
@@ -794,6 +739,8 @@ This section separates the product requirements into backend and frontend delive
 ### 14.1 Backend workstream
 
 The backend owns authentication validation, authorization, financial rules, persistence, atomic operations, and stable API contracts.
+
+BE-05 (People management) is deferred to [SpendSense Future Features](spendsense-future-features.md#5-people-management); its ID is reserved so the remaining work-item IDs stay stable.
 
 #### BE-01: Application foundation
 
@@ -814,6 +761,7 @@ The backend owns authentication validation, authorization, financial rules, pers
 - On the first protected request for an unknown issuer+subject, obtain email through OIDC UserInfo using the access token and verify the returned subject matches the validated access token. Do not read or persist an Auth0 username.
 - Atomically create a pending `app_user` and `user_identity` with that valid email. A missing email returns a provider-profile error; a duplicate email returns HTTP 409 without linking identities. For an existing identity, return the saved local profile without a UserInfo request.
 - `GET /v1/me/profile` returns the persisted user, `needs_profile` or `complete`, and exactly the missing required fields. Authenticated `POST /v1/me/profile` fills only null username, first name, and last name and creates one linked self `Person` in the same transaction. Email cannot be edited in this request.
+- The self `Person` is active and is not editable or deactivatable through people management in the MVP.
 - Email and username are individually case-insensitive unique; issuer and subject are unique together. A duplicate username returns HTTP 409. Every other protected request checks completeness and returns JSON `403 profile_required` for a pending user without a redirect. The frontend chooses navigation.
 - Reject inactive identities with HTTP 401 and never reactivate them through login.
 - Do not persist passwords, provider tokens, `display_name`, `last_login_at`, or raw claims in the database. Do not copy the provider `name` claim into the first-person name.
@@ -840,32 +788,18 @@ The backend owns authentication validation, authorization, financial rules, pers
 - Seed only transactional and savings account types for the MVP.
 - Decide whether administrators or deployments manage reference data.
 
-**Suggested endpoints:**
+**Read-only endpoints (completed authenticated users):**
 
-- `GET /currencies`
-- `GET /account-types`
+- `GET /v1/currencies`
+- `GET /v1/account-types`
+
+The currency and account-type rows are shared reference data with no user owner, but both
+routes require a valid access token, active local identity, and complete profile. The
+API exposes no reference-data write route. Deployments maintain the rows with migrations;
+the initial supported currency codes are MXN, USD, and EUR (two decimal places each),
+and the only MVP account types are Transactional and Savings.
 
 **Done when:** the frontend can retrieve stable currency and account-type options without embedding domain reference data in the client.
-
-#### BE-05: People management
-
-- Create, list, retrieve, update, and deactivate people.
-- Automatically associate a new person with the authenticated user.
-- Treat the linked self `Person` as present when account onboarding begins; future people management may create additional people for the user.
-- Person create and update requests use required `first_name` and `last_name`, with no Person `name` or `alias` field.
-- Prevent new accounts from using an inactive person.
-- Preserve associated accounts and transactions when a person is deactivated.
-
-**Suggested endpoints:**
-
-- `GET /people`
-- `POST /people`
-- `GET /people/{personId}`
-- `PATCH /people/{personId}`
-- `POST /people/{personId}/deactivate`
-- `POST /people/{personId}/reactivate`
-
-**Done when:** the authenticated user can manage only their people and deactivation preserves financial history.
 
 #### BE-06: Category management
 
@@ -890,10 +824,10 @@ The backend owns authentication validation, authorization, financial rules, pers
 #### BE-07: Account management
 
 - Create, list, retrieve, update, deactivate, reactivate, and close accounts.
-- Validate that the selected person belongs to the authenticated user.
+- Resolve the authenticated user's active self `Person` on the server and assign it as the account owner. Reject client-supplied owner identifiers.
 - Validate the selected account type.
 - Allow only the MVP transactional and savings account types.
-- Support filters by person, account category, currency, and status.
+- Support filters by account category, currency, and status.
 - Return account metadata together with enabled currencies and their balances.
 - Preserve closed accounts for historical reporting.
 
@@ -981,7 +915,7 @@ The backend owns authentication validation, authorization, financial rules, pers
 - Return income and expenses for a date range.
 - Return expenses grouped by category.
 - Return recent transactions.
-- Support person, account, currency, and date filters.
+- Support account, currency, and date filters.
 - Exclude soft-deleted transactions.
 - Exclude transfers from income and expense totals.
 - Exclude adjustments from income and expense totals while including them in balances.
@@ -1023,6 +957,8 @@ The backend owns authentication validation, authorization, financial rules, pers
 
 The frontend owns the user experience, navigation, forms, client-side validation, accessible feedback, and integration with backend contracts. Client validation improves usability but never replaces backend validation.
 
+FE-05 (People list and form) is deferred with BE-05; its ID is reserved so the remaining work-item IDs stay stable.
+
 #### FE-01: Application foundation and design system
 
 - Create the frontend application structure and environment configuration.
@@ -1052,7 +988,7 @@ The frontend owns the user experience, navigation, forms, client-side validation
 #### FE-03: Onboarding flow
 
 - Build a step-based onboarding experience.
-- Treat the self `Person` created at profile completion as the initial person; do not derive its names from Auth0 claims.
+- Use the self `Person` created at profile completion as the account owner; do not derive its names from Auth0 claims.
 - Collect only missing required local profile fields.
 - Collect first-account information.
 - Allow multiple currency selection.
@@ -1070,25 +1006,13 @@ The frontend owns the user experience, navigation, forms, client-side validation
 - Display period income and expenses.
 - Display spending by category.
 - Display recent transactions.
-- Add date, person, account, and currency filters.
+- Add date, account, and currency filters.
 - Keep filters synchronized across dashboard components.
 - Clearly label every monetary amount with its currency.
 - Implement helpful empty and error states.
 - Avoid presenting a combined multi-currency total as if it were directly comparable.
 
 **Done when:** dashboard values respond consistently to filters and users can navigate from summaries to relevant transactions or accounts.
-
-#### FE-05: People list and form
-
-- Build the people list.
-- Display first name, last name, account count, balances by currency, and status.
-- Build add and edit forms.
-- Add deactivate and reactivate confirmation flows.
-- Link each person to their account list.
-- Prevent inactive people from appearing as selectable owners for new accounts.
-- Handle duplicate-name acceptance without misleading warnings.
-
-**Done when:** users can manage people and understand how each person relates to their accounts.
 
 #### FE-06: Category management
 
@@ -1103,8 +1027,8 @@ The frontend owns the user experience, navigation, forms, client-side validation
 
 #### FE-07: Accounts list
 
-- Display name, alias, owner, type, currencies, balances, and status.
-- Add person, account type, currency, and status filters.
+- Display name, alias, type, currencies, balances, and status.
+- Add account type, currency, and status filters.
 - Support navigation to account details and filtered transactions.
 - Add create-account action.
 - Add empty, loading, and error states.
@@ -1114,8 +1038,8 @@ The frontend owns the user experience, navigation, forms, client-side validation
 
 #### FE-08: Add and edit account form
 
-- Collect name, alias, owner, account type, currencies, primary currency, opening balances, and status where applicable.
-- Load people, currencies, and account types from the backend.
+- Collect name, alias, account type, currencies, primary currency, opening balances, and status where applicable.
+- Load currencies and account types from the backend.
 - Support multiple currency selection.
 - Require exactly one primary currency.
 - Offer only transactional and savings account types.
@@ -1128,7 +1052,7 @@ The frontend owns the user experience, navigation, forms, client-side validation
 #### FE-09: Account details
 
 - Display account metadata and status.
-- Display owner and account type.
+- Display account type.
 - Display supported currencies and identify the primary currency.
 - Display a separate balance for each currency.
 - Display recent account transactions.
@@ -1138,9 +1062,9 @@ The frontend owns the user experience, navigation, forms, client-side validation
 #### FE-10: Transaction list
 
 - Build a paginated or incrementally loaded transaction table or list.
-- Display date, description, type, account, owner, category, amount, and currency.
+- Display date, description, type, account, category, amount, and currency.
 - Visually distinguish income, expense, transfer, and adjustment entries without relying only on color.
-- Implement date, type, account, person, currency, and category filters.
+- Implement date, type, account, currency, and category filters.
 - Preserve filters when opening and returning from a transaction.
 - Add edit and delete actions.
 - Confirm deletion and explain that balances will change.
@@ -1227,7 +1151,7 @@ Frontend and backend work can overlap after the shared contracts for a feature h
 | Sequence | Backend | Frontend | Dependency or outcome |
 | --- | --- | --- | --- |
 | 1 | BE-01 to BE-03 | FE-01 and FE-02 | Secure application foundation |
-| 2 | BE-04 and BE-05 | FE-03 and FE-05 | Reference data, first person, and onboarding foundation |
+| 2 | BE-04; self `Person` in BE-02 | FE-03 | Reference data, self profile, and onboarding foundation |
 | 3 | BE-06 | FE-06 | Category management available before transaction forms |
 | 4 | BE-07 and BE-08 | FE-07 to FE-09 | Complete account and multi-currency workflow |
 | 5 | BE-09 | FE-10 and FE-11 | Income, expense, and adjustment tracking |
@@ -1251,7 +1175,7 @@ A feature is not complete when only its frontend or backend portion is finished.
 These are implementation increments within one MVP release. The release is complete only when all increments and the success criteria above are satisfied.
 
 1. Secure foundation: OIDC authentication, local profile, ownership checks, reference data, and onboarding.
-2. Core records: people, transactional and savings accounts, account currencies, opening balances, and categories.
+2. Core records: transactional and savings accounts owned by the self `Person`, account currencies, opening balances, and categories.
 3. Money movement: income, expense, adjustment, and atomic same-currency and cross-currency transfers.
 4. Understanding: transaction history with basic filters and a dashboard with balances, period income and expenses, and spending by category.
 5. Release validation: reconciliation, authorization, accessibility, mobile usability, and end-to-end tests.
