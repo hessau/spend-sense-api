@@ -260,6 +260,16 @@ mod tests {
         assert!(!profile_required(&pending, "/v1/me/profile"));
         assert!(profile_required(&pending, "/v1/accounts"));
         assert!(!profile_required(&complete, "/v1/accounts"));
+        for path in [
+            "/v1/categories",
+            "/v1/categories/1",
+            "/v1/categories/1/deactivate",
+            "/v1/categories/1/reactivate",
+        ] {
+            assert!(profile_required(&pending, path));
+            assert!(!profile_required(&complete, path));
+        }
+
         let blocked = incomplete_profile_response(RequestId("test-id".into()));
         assert_eq!(blocked.status(), StatusCode::FORBIDDEN);
         assert!(blocked.headers().get(header::LOCATION).is_none());

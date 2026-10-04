@@ -1,0 +1,112 @@
+use crate::Postgres;
+use async_trait::async_trait;
+use spendsense_app::category::{
+    Category, CategoryChange, CategoryError, CategoryFilter, CategoryStore, CategoryType,
+};
+type Row = (i64, Option<i64>, String, String, String, bool);
+fn decode(row: Row) -> Result<Category, CategoryError> {
+    let active = match row.4.as_str() {
+        "active" => true,
+        "inactive" => false,
+        _ => return Err(CategoryError::Storage),
+    };
+    Ok(Category {
+        id: row.0,
+        user_id: row.1,
+        name: row.2,
+        kind: CategoryType::parse(&row.3).map_err(|_| CategoryError::Storage)?,
+        active,
+        is_system: row.5,
+    })
+}
+fn map_error(error: sqlx::Error) -> CategoryError {
+    if error.as_database_error().is_some_and(|e| {
+        e.code().as_deref() == Some("23505")
+            && e.constraint() == Some("category_user_active_name_unique")
+    }) {
+        CategoryError::DuplicateName
+    } else {
+        CategoryError::Storage
+    }
+}
+#[async_trait]
+impl CategoryStore for Postgres {
+    async fn list(
+        &self,
+        owner: i64,
+        filter: CategoryFilter,
+    ) -> Result<Vec<Category>, CategoryError> {
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT id,user_id,name,type,status,is_system FROM category
+             WHERE deleted_at IS NULL AND (is_system OR user_id=$1)
+             AND ($2::text IS NULL OR type=$2) AND ($3::text IS NULL OR status=$3)
+             ORDER BY type,lower(name),is_system DESC,id",
+        )
+        .bind(owner)
+        .bind(filter.kind.map(CategoryType::as_str))
+        .bind(filter.active.map(|a| if a { "active" } else { "inactive" }))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_error)?;
+        rows.into_iter().map(decode).collect()
+    }
+    async fn visible(&self, owner: i64, id: i64) -> Result<Option<Category>, CategoryError> {
+        let row: Option<Row> = sqlx::query_as(
+            "SELECT id,user_id,name,type,status,is_system FROM category
+             WHERE id=$1 AND deleted_at IS NULL AND (is_system OR user_id=$2)",
+        )
+        .bind(id)
+        .bind(owner)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(map_error)?;
+        row.map(decode).transpose()
+    }
+    async fn create(
+        &self,
+        owner: i64,
+        name: &str,
+        kind: CategoryType,
+    ) -> Result<Category, CategoryError> {
+        let row: Row = sqlx::query_as(
+            "INSERT INTO category(user_id,name,type) VALUES ($1,$2,$3)
+             RETURNING id,user_id,name,type,status,is_system",
+        )
+        .bind(owner)
+        .bind(name)
+        .bind(kind.as_str())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(map_error)?;
+        decode(row)
+    }
+    async fn change(
+        &self,
+        owner: i64,
+        id: i64,
+        change: CategoryChange,
+    ) -> Result<Category, CategoryError> {
+        let current = self
+            .visible(owner, id)
+            .await?
+            .ok_or(CategoryError::NotFound)?;
+        if current.is_system {
+            return Err(CategoryError::SystemImmutable);
+        }
+        let (name, status, kind) = match change {
+            CategoryChange::Update { name, kind } => (name, None, kind.map(CategoryType::as_str)),
+            CategoryChange::SetActive(active) => {
+                (None, Some(if active { "active" } else { "inactive" }), None)
+            }
+        };
+        let row: Option<Row> = sqlx::query_as(
+            "UPDATE category SET name=COALESCE($3::text,name),status=COALESCE($4::text,status),type=COALESCE($5::text,type),
+             updated_at=CASE WHEN name IS DISTINCT FROM COALESCE($3::text,name)
+             OR status IS DISTINCT FROM COALESCE($4::text,status) OR type IS DISTINCT FROM COALESCE($5::text,type) THEN now() ELSE updated_at END
+             WHERE id=$1 AND user_id=$2 AND NOT is_system AND deleted_at IS NULL
+             RETURNING id,user_id,name,type,status,is_system")
+            .bind(id).bind(owner).bind(name).bind(status).bind(kind)
+            .fetch_optional(&self.pool).await.map_err(map_error)?;
+        decode(row.ok_or(CategoryError::NotFound)?)
+    }
+}

@@ -1,3 +1,5 @@
+mod category;
+
 use async_trait::async_trait;
 use spendsense_app::{
     DatabaseHealth, HealthError,

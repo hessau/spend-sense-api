@@ -9,7 +9,15 @@ As discovery questions are answered, list each new page below under its area wit
 - [GET /v1/me/profile](api/endpoints/get__v1__me__profile.md) — Provision and retrieve the persisted local profile and its missing fields.
 - [POST /v1/me/profile](api/endpoints/post__v1__me__profile.md) — Complete missing account fields and create the linked self Person.
 
+- [GET /v1/categories](api/endpoints/get__v1__categories.md) — List shared/personal categories with type/status filters.
+- [POST /v1/categories](api/endpoints/post__v1__categories.md) — Create a caller-owned category.
+- [PATCH /v1/categories/{categoryId}](api/endpoints/patch__v1__categories__param-categoryid.md) — Update the name or type of a personal category.
+- [POST /v1/categories/{categoryId}/deactivate](api/endpoints/post__v1__categories__param-categoryid__deactivate.md) — Preserve a category while making it inactive.
+- [POST /v1/categories/{categoryId}/reactivate](api/endpoints/post__v1__categories__param-categoryid__reactivate.md) — Restore availability subject to active-name uniqueness.
+
 ## Domains
+
+- [Category rules](domains/categories/rules.md) — Ownership, names, lifecycle and compatibility.
 
 ## Flows
 
@@ -17,13 +25,15 @@ As discovery questions are answered, list each new page below under its area wit
 
 ## Data
 
+- [Category storage](data/tables/category.md) — Tables, seeds and constraints.
+
 ## Integrations
 
 ## Architecture
 
 - [Rust workspace and crates](architecture/components/rust-workspace.md) — Workspace layout, crate responsibilities, and the role of the `crates/` directory.
 
-- [Backend workstream status](architecture/components/backend-workstream-status.md) — Verified implementation coverage through BE-02 and the current gaps after it.
+- [Backend workstream status](architecture/components/backend-workstream-status.md) — Verified BE-01/02 and category management coverage, with remaining milestone gaps.
 
 ## Operations
 

@@ -1,4 +1,5 @@
 mod auth;
+mod category;
 pub mod config;
 pub mod error;
 pub mod oidc;
@@ -16,7 +17,7 @@ use axum::{
 };
 use oidc::Oidc;
 use serde::Serialize;
-use spendsense_app::{Readiness, identity::UserProfiles};
+use spendsense_app::{Readiness, category::Categories, identity::UserProfiles};
 use std::sync::Arc;
 use tower_http::trace::{DefaultOnResponse, TraceLayer};
 use tracing::Level;
@@ -31,6 +32,7 @@ pub struct AppState {
     readiness: Arc<Readiness>,
     profiles: Option<Arc<UserProfiles>>,
     oidc: Option<Arc<Oidc>>,
+    categories: Option<Arc<Categories>>,
 }
 
 pub fn router(readiness: Arc<Readiness>) -> Router {
@@ -39,6 +41,7 @@ pub fn router(readiness: Arc<Readiness>) -> Router {
             readiness,
             profiles: None,
             oidc: None,
+            categories: None,
         }),
         Router::new(),
     )
@@ -48,17 +51,20 @@ pub fn router_with_auth(
     readiness: Arc<Readiness>,
     profiles: Arc<UserProfiles>,
     oidc: Arc<Oidc>,
+    categories: Arc<Categories>,
 ) -> Router {
     let state = Arc::new(AppState {
         readiness,
         profiles: Some(profiles),
         oidc: Some(oidc),
+        categories: Some(categories),
     });
     let protected = Router::new()
         .route(
             "/v1/me/profile",
             get(profile::get_profile).post(profile::complete_profile),
         )
+        .merge(category::routes())
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_auth,
@@ -159,6 +165,47 @@ mod tests {
         }
     }
 
+    struct UnusedCategories;
+    #[async_trait]
+    impl spendsense_app::category::CategoryStore for UnusedCategories {
+        async fn list(
+            &self,
+            _: i64,
+            _: spendsense_app::category::CategoryFilter,
+        ) -> Result<Vec<spendsense_app::category::Category>, spendsense_app::category::CategoryError>
+        {
+            unreachable!()
+        }
+        async fn visible(
+            &self,
+            _: i64,
+            _: i64,
+        ) -> Result<
+            Option<spendsense_app::category::Category>,
+            spendsense_app::category::CategoryError,
+        > {
+            unreachable!()
+        }
+        async fn create(
+            &self,
+            _: i64,
+            _: &str,
+            _: spendsense_app::category::CategoryType,
+        ) -> Result<spendsense_app::category::Category, spendsense_app::category::CategoryError>
+        {
+            unreachable!()
+        }
+        async fn change(
+            &self,
+            _: i64,
+            _: i64,
+            _: spendsense_app::category::CategoryChange,
+        ) -> Result<spendsense_app::category::Category, spendsense_app::category::CategoryError>
+        {
+            unreachable!()
+        }
+    }
+
     struct TestIdentities;
 
     #[async_trait]
@@ -194,6 +241,7 @@ mod tests {
             Arc::new(Readiness::new(Arc::new(TestDatabase(true)))),
             Arc::new(UserProfiles::new(Arc::new(TestIdentities))),
             Arc::new(crate::oidc::test_stub()),
+            Arc::new(Categories::new(Arc::new(UnusedCategories))),
         );
         let missing = app
             .clone()
@@ -234,6 +282,28 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(invalid.status(), StatusCode::UNAUTHORIZED);
+        for (method, uri) in [
+            ("GET", "/v1/categories"),
+            ("POST", "/v1/categories"),
+            ("PATCH", "/v1/categories/1"),
+            ("POST", "/v1/categories/1/deactivate"),
+            ("POST", "/v1/categories/1/reactivate"),
+        ] {
+            for token in [None, Some("Bearer not-a-jwt")] {
+                let mut builder = Request::builder().method(method).uri(uri);
+                if let Some(token) = token {
+                    builder = builder.header("authorization", token);
+                }
+                let response = app
+                    .clone()
+                    .oneshot(builder.body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+                assert_eq!(json(response).await["error"]["code"], "unauthorized");
+            }
+        }
+
         let health = app
             .oneshot(
                 Request::builder()
@@ -339,6 +409,7 @@ mod tests {
                 readiness: Arc::new(Readiness::new(Arc::new(TestDatabase(true)))),
                 profiles: None,
                 oidc: None,
+                categories: None,
             }),
             Router::new().route("/sample", post(sample)),
         );
@@ -383,6 +454,7 @@ mod tests {
                 readiness: Arc::new(Readiness::new(Arc::new(TestDatabase(true)))),
                 profiles: None,
                 oidc: None,
+                categories: None,
             }),
             Router::new().route("/fails", get(fails)),
         );
