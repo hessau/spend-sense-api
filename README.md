@@ -60,6 +60,24 @@ The API accepts only RS256 access tokens. An ID token or opaque token cannot aut
 
 Future HTTP DTOs implement `ValidateInput` and use `ValidatedJson<T>` for field validation and consistent malformed JSON responses. Business validation remains in application use cases.
 
+## API documentation
+
+Open `/docs` on the running API to browse Scalar and try requests.
+`/openapi.json` serves the generated OpenAPI 3.1 specification. Both routes
+are public in every environment; profile requests still require an Auth0
+access token. Use the host/port from `HTTP_BIND`, for example
+http://127.0.0.1:3000/docs.
+
+Scalar loads UI assets from a CDN, so the browser needs internet access.
+Normal database and OIDC startup dependencies still apply. Enter your Bearer
+access token using Scalar's authentication input. Obtain it through your
+Auth0 client or the existing local profile test page.
+
+Schemas come from HTTP types; endpoint annotations declare success and middleware
+errors. New routes must update their annotation, `docs::ApiDoc` registration,
+examples, security, and documentation contract test. Generation cannot infer
+every business validation rule or middleware failure.
+
 ## Local profile test page
 
 With `APP_ENV=local`, the API serves [the small test page](dev/profile-test.html) at `http://127.0.0.1:<HTTP_BIND port>/dev/profile-test`. Use the port currently set in `HTTP_BIND`. This route is absent in test, staging, and production environments. Restart the API after changing source code.

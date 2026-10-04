@@ -1,0 +1,52 @@
+use axum::{Json, Router, routing::get};
+use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
+use utoipa::{Modify, OpenApi};
+use utoipa_scalar::{Scalar, Servable};
+
+#[derive(OpenApi)]
+#[openapi(
+    info(
+        title = "SpendSense API", version = "0.1.0",
+        description = "All API responses carry a server-generated x-request-id header. JSON successes use data; errors use error with code, message, request_id, and optional fields. Unknown routes return 404 not_found; unsupported methods return 405 method_not_allowed. Profile GET/POST allow pending users; future protected resources enforce 403 profile_required. The API never redirects to onboarding. Use an Auth0 RS256 access token, not an ID token."
+    ),
+    paths(crate::live, crate::ready, crate::profile::get_profile, crate::profile::complete_profile),
+    modifiers(&BearerSecurity),
+    tags(
+        (name = "Health", description = "Public process/database checks"),
+        (name = "Profile", description = "Authenticated provisioning/completion")
+    )
+)]
+struct ApiDoc;
+
+struct BearerSecurity;
+impl Modify for BearerSecurity {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        let components = openapi.components.get_or_insert_with(Default::default);
+        components.add_security_scheme(
+            "bearer_auth",
+            SecurityScheme::Http(
+                HttpBuilder::new()
+                    .scheme(HttpAuthScheme::Bearer)
+                    .bearer_format("JWT")
+                    .build(),
+            ),
+        );
+    }
+}
+
+pub(crate) fn router<S>() -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    let spec = ApiDoc::openapi();
+    let json_spec = spec.clone();
+    Router::new()
+        .route(
+            "/openapi.json",
+            get(move || {
+                let spec = json_spec.clone();
+                async move { Json(spec) }
+            }),
+        )
+        .merge(Scalar::with_url("/docs", spec))
+}

@@ -1,6 +1,7 @@
 mod auth;
 mod category;
 pub mod config;
+mod docs;
 pub mod error;
 pub mod oidc;
 mod profile;
@@ -26,7 +27,7 @@ use tower_http::trace::{DefaultOnResponse, TraceLayer};
 use tracing::Level;
 use uuid::Uuid;
 
-#[derive(Serialize)]
+#[derive(Serialize, utoipa::ToSchema)]
 struct HealthStatus {
     status: &'static str,
 }
@@ -86,6 +87,7 @@ fn build_router(state: Arc<AppState>, extra: Router<Arc<AppState>>) -> Router {
         .route("/v1/health/live", get(live))
         .route("/v1/health/ready", get(ready))
         .merge(extra)
+        .merge(docs::router())
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .with_state(state)
@@ -110,12 +112,27 @@ async fn request_context(mut request: Request, next: Next) -> Response {
     response
 }
 
+#[utoipa::path(
+    get, path = "/v1/health/live", tag = "Health",
+    responses((status = 200, description = "Process is serving requests",
+        body = DataEnvelope<HealthStatus>, example = json!({"data":{"status":"ok"}})))
+)]
 async fn live() -> Json<DataEnvelope<HealthStatus>> {
     Json(DataEnvelope {
         data: HealthStatus { status: "ok" },
     })
 }
 
+#[utoipa::path(
+    get, path = "/v1/health/ready", tag = "Health",
+    responses(
+        (status = 200, description = "Database is available", body = DataEnvelope<HealthStatus>,
+            example = json!({"data":{"status":"ready"}})),
+        (status = 503, description = "dependency_unavailable: database readiness failed",
+            body = crate::error::ErrorEnvelope,
+            example = json!({"error":{"code":"dependency_unavailable","message":"Service is not ready","request_id":"00000000-0000-4000-8000-000000000001"}}))
+    )
+)]
 async fn ready(
     State(state): State<Arc<AppState>>,
     Extension(request_id): Extension<RequestId>,
@@ -556,5 +573,196 @@ mod tests {
             .unwrap();
         assert_eq!(method.status(), StatusCode::METHOD_NOT_ALLOWED);
         assert_eq!(json(method).await["error"]["code"], "method_not_allowed");
+    }
+
+    #[tokio::test]
+    async fn documentation_routes_are_public() {
+        let app = router_with_auth(
+            Arc::new(Readiness::new(Arc::new(TestDatabase(true)))),
+            Arc::new(UserProfiles::new(Arc::new(TestIdentities))),
+            Arc::new(crate::oidc::test_stub()),
+            Arc::new(Categories::new(Arc::new(UnusedCategories))),
+            Arc::new(ReferenceData::new(Arc::new(TestReferenceData))),
+        );
+        for path in ["/docs", "/openapi.json"] {
+            let response = app
+                .clone()
+                .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert!(response.headers().contains_key("x-request-id"));
+            let content_type = response.headers()["content-type"]
+                .to_str()
+                .unwrap()
+                .to_owned();
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            if path == "/docs" {
+                assert!(content_type.starts_with("text/html"));
+                let html = std::str::from_utf8(&bytes).unwrap();
+                assert!(html.contains("@scalar/api-reference"));
+                assert!(html.contains("/v1/me/profile"));
+            } else {
+                assert!(content_type.starts_with("application/json"));
+                let spec: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(spec["info"]["title"], "SpendSense API");
+            }
+        }
+    }
+
+    fn resolve_schema<'a>(
+        spec: &'a serde_json::Value,
+        schema: &'a serde_json::Value,
+    ) -> &'a serde_json::Value {
+        match schema.get("$ref").and_then(serde_json::Value::as_str) {
+            Some(reference) => spec.pointer(reference.strip_prefix('#').unwrap()).unwrap(),
+            None => schema,
+        }
+    }
+
+    fn assert_local_references(spec: &serde_json::Value, value: &serde_json::Value) {
+        match value {
+            serde_json::Value::Object(map) => {
+                if let Some(reference) = map.get("$ref").and_then(serde_json::Value::as_str) {
+                    assert!(reference.starts_with("#/"));
+                    assert!(
+                        spec.pointer(&reference[1..]).is_some(),
+                        "unresolved {reference}"
+                    );
+                }
+                for child in map.values() {
+                    assert_local_references(spec, child);
+                }
+            }
+            serde_json::Value::Array(values) => {
+                for child in values {
+                    assert_local_references(spec, child);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[tokio::test]
+    async fn documented_contract_matches_current_api() {
+        let response = test_router(true)
+            .oneshot(
+                Request::builder()
+                    .uri("/openapi.json")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let spec = json(response).await;
+        assert_eq!(spec["openapi"], "3.1.0");
+        assert_local_references(&spec, &spec);
+        assert_eq!(spec["paths"].as_object().unwrap().len(), 3);
+        let expected = [
+            ("/v1/health/live", "get", vec!["200"]),
+            ("/v1/health/ready", "get", vec!["200", "503"]),
+            (
+                "/v1/me/profile",
+                "get",
+                vec!["200", "401", "409", "500", "502", "503"],
+            ),
+            (
+                "/v1/me/profile",
+                "post",
+                vec!["200", "400", "401", "409", "500", "502", "503"],
+            ),
+        ];
+        for (path, method, statuses) in expected {
+            let operation = &spec["paths"][path][method];
+            assert!(operation.is_object());
+            let mut actual: Vec<_> = operation["responses"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            actual.sort();
+            assert_eq!(actual, statuses);
+            if path == "/v1/me/profile" {
+                assert_eq!(
+                    operation["security"],
+                    serde_json::json!([{"bearer_auth":[]}])
+                );
+            } else {
+                assert!(
+                    operation
+                        .get("security")
+                        .is_none_or(|s| s.as_array().is_some_and(Vec::is_empty))
+                );
+            }
+        }
+        let operation_count: usize = spec["paths"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|item| {
+                [
+                    "get", "post", "put", "patch", "delete", "head", "options", "trace",
+                ]
+                .iter()
+                .filter(|method| item.get(**method).is_some())
+                .count()
+            })
+            .sum();
+        assert_eq!(operation_count, 4);
+        assert_eq!(
+            spec["components"]["securitySchemes"]["bearer_auth"]["scheme"],
+            "bearer"
+        );
+        let completion = &spec["components"]["schemas"]["CompleteProfile"];
+        assert_eq!(completion["additionalProperties"], false);
+        let properties = completion["properties"].as_object().unwrap();
+        assert_eq!(properties.len(), 3);
+        for field in ["username", "first_name", "last_name"] {
+            assert!(properties.contains_key(field));
+        }
+        assert!(
+            completion
+                .get("required")
+                .is_none_or(|r| r.as_array().is_some_and(Vec::is_empty))
+        );
+        let user = &spec["components"]["schemas"]["UserResponse"];
+        let required = user["required"].as_array().unwrap();
+        for field in ["id", "email", "username", "first_name", "last_name"] {
+            assert!(required.contains(&serde_json::json!(field)));
+        }
+        for field in ["username", "first_name", "last_name"] {
+            let property = &user["properties"][field];
+            assert!(
+                property["type"]
+                    .as_array()
+                    .is_some_and(|types| types.contains(&serde_json::json!("null")))
+                    || property["oneOf"]
+                        .as_array()
+                        .is_some_and(|types| types.iter().any(|t| t["type"] == "null"))
+            );
+        }
+        let error = &spec["components"]["schemas"]["ErrorBody"];
+        assert!(
+            !error["required"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!("fields"))
+        );
+        let get = &spec["paths"]["/v1/me/profile"]["get"]["responses"]["200"]["content"]["application/json"];
+        let get_envelope = resolve_schema(&spec, &get["schema"]);
+        let profile = resolve_schema(&spec, &get_envelope["properties"]["data"]);
+        for field in ["state", "user", "missing_fields"] {
+            assert!(profile["properties"].get(field).is_some());
+        }
+        assert_eq!(
+            get["examples"]["pending"]["value"]["data"]["state"],
+            "needs_profile"
+        );
+        let post = &spec["paths"]["/v1/me/profile"]["post"]["responses"]["200"]["content"]["application/json"];
+        let post_envelope = resolve_schema(&spec, &post["schema"]);
+        let post_user = resolve_schema(&spec, &post_envelope["properties"]["data"]);
+        assert!(post_user["properties"].get("email").is_some());
+        assert!(post_user["properties"].get("state").is_none());
     }
 }

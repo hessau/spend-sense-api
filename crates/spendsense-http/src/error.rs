@@ -8,28 +8,29 @@ use serde::Serialize;
 #[derive(Clone, Debug)]
 pub struct RequestId(pub String);
 
-#[derive(Debug, Serialize, PartialEq, Eq)]
+#[derive(Debug, Serialize, PartialEq, Eq, utoipa::ToSchema)]
 pub struct FieldError {
     pub field: String,
     pub message: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, utoipa::ToSchema)]
 pub struct DataEnvelope<T: Serialize> {
     pub data: T,
 }
 
-#[derive(Serialize)]
-struct ErrorEnvelope {
+#[derive(Serialize, utoipa::ToSchema)]
+pub(crate) struct ErrorEnvelope {
     error: ErrorBody,
 }
 
-#[derive(Serialize)]
-struct ErrorBody {
+#[derive(Serialize, utoipa::ToSchema)]
+pub(crate) struct ErrorBody {
     code: &'static str,
     message: &'static str,
     request_id: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schema(required = false)]
     fields: Vec<FieldError>,
 }
 
