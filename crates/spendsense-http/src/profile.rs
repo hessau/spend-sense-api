@@ -156,6 +156,7 @@ mod tests {
                 Arc::new(CapturingStore),
             ))),
             oidc: None,
+            reference_data: None,
         });
         let profile = AuthenticatedProfile {
             identity: Identity {

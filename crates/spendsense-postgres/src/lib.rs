@@ -2,6 +2,7 @@ use async_trait::async_trait;
 use spendsense_app::{
     DatabaseHealth, HealthError,
     identity::{CompleteFields, Identity, IdentityError, IdentityLookup, IdentityStore, User},
+    reference_data::{AccountType, Currency, ReferenceDataError, ReferenceDataStore},
 };
 use sqlx::{PgPool, Postgres as PgDatabase, Transaction, postgres::PgPoolOptions};
 use std::time::Duration;
@@ -41,6 +42,42 @@ impl DatabaseHealth for Postgres {
             .await
             .map(|_| ())
             .map_err(|_| HealthError)
+    }
+}
+
+#[async_trait]
+impl ReferenceDataStore for Postgres {
+    async fn currencies(&self) -> Result<Vec<Currency>, ReferenceDataError> {
+        let rows: Vec<(i64, String, String, i16)> = sqlx::query_as(
+            "SELECT id, name, code, decimal_places FROM currency \
+             WHERE deleted_at IS NULL ORDER BY code",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|_| ReferenceDataError)?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, name, code, decimal_places)| Currency {
+                id,
+                name,
+                code,
+                decimal_places,
+            })
+            .collect())
+    }
+
+    async fn account_types(&self) -> Result<Vec<AccountType>, ReferenceDataError> {
+        let rows: Vec<(i64, String, String)> = sqlx::query_as(
+            "SELECT id, name, category FROM account_type \
+             WHERE deleted_at IS NULL ORDER BY category, name",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|_| ReferenceDataError)?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, name, category)| AccountType { id, name, category })
+            .collect())
     }
 }
 

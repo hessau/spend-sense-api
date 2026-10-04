@@ -2,6 +2,7 @@ erDiagram
     %% MVP model. Deferred account types and statements are tracked in spendsense-future-features.md.
     %% Enforce exactly one active primary currency per account in the database.
     %% Each active transfer has exactly one transfer_out and one transfer_in movement.
+    %% The MVP creates one active self Person per user; additional people are deferred.
 
     CategoryType {
         string code PK "income | expense"
