@@ -9,19 +9,24 @@ use serde::{Deserialize, Serialize};
 use spendsense_app::identity::{CompletionInput, User};
 use std::sync::Arc;
 
-#[derive(Serialize)]
+#[derive(Serialize, utoipa::ToSchema)]
 pub(crate) struct ProfileResponse {
+    /// "needs_profile" when fields are missing; otherwise "complete".
+    #[schema(value_type = String)]
     state: &'static str,
     user: UserResponse,
     missing_fields: Vec<&'static str>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, utoipa::ToSchema)]
 pub(crate) struct UserResponse {
     id: i64,
     email: String,
+    #[schema(required = true)]
     username: Option<String>,
+    #[schema(required = true)]
     first_name: Option<String>,
+    #[schema(required = true)]
     last_name: Option<String>,
 }
 
@@ -37,11 +42,17 @@ impl From<User> for UserResponse {
     }
 }
 
-#[derive(Deserialize)]
+/// Supply missing fields only. Stored values win over submitted values.
+/// Omitted/null values are accepted in JSON but completion fails if a required
+/// field is still absent after merging saved values. Email is provider-owned.
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CompleteProfile {
+    /// Missing username: 3–30 ASCII letters, digits, underscores or hyphens.
     username: Option<String>,
+    /// Missing name: trimmed, nonblank, no controls, at most 100 Unicode scalar values.
     first_name: Option<String>,
+    /// Same validation as first_name when the stored last name is missing.
     last_name: Option<String>,
 }
 
@@ -51,6 +62,24 @@ impl ValidateInput for CompleteProfile {
     }
 }
 
+/// Provision or retrieve the local profile. First valid use can create a pending account.
+/// Existing profiles need no Auth0 UserInfo fetch.
+#[utoipa::path(
+    get, path = "/v1/me/profile", tag = "Profile",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 200, description = "Saved pending or complete profile", body = DataEnvelope<ProfileResponse>,
+            examples(
+                ("pending" = (value = json!({"data":{"state":"needs_profile","user":{"id":42,"email":"alice@example.com","username":null,"first_name":null,"last_name":null},"missing_fields":["username","first_name","last_name"]}}))),
+                ("complete" = (value = json!({"data":{"state":"complete","user":{"id":42,"email":"alice@example.com","username":"alice","first_name":"Alice","last_name":"Smith"},"missing_fields":[]}})))
+            )),
+        (status = 401, description = "unauthorized: missing/invalid token, inactive identity, or mismatched provider subject", body = crate::error::ErrorEnvelope),
+        (status = 409, description = "email_conflict: provider email belongs to another account", body = crate::error::ErrorEnvelope),
+        (status = 500, description = "internal_error: storage failure; details hidden", body = crate::error::ErrorEnvelope),
+        (status = 502, description = "provider_profile_incomplete: missing/invalid provider email; fields identifies email", body = crate::error::ErrorEnvelope),
+        (status = 503, description = "dependency_unavailable: identity provider unavailable", body = crate::error::ErrorEnvelope)
+    )
+)]
 pub async fn get_profile(
     Extension(profile): Extension<AuthenticatedProfile>,
 ) -> Json<DataEnvelope<ProfileResponse>> {
@@ -68,6 +97,28 @@ pub async fn get_profile(
     })
 }
 
+/// Complete missing fields and create the linked self Person. Retries return the saved
+/// user. Stored values win, email cannot be submitted, and no redirect is returned.
+#[utoipa::path(
+    post, path = "/v1/me/profile", tag = "Profile",
+    security(("bearer_auth" = [])),
+    request_body(content = CompleteProfile, example = json!({"username":"alice","first_name":"Alice","last_name":"Smith"})),
+    responses(
+        (status = 200, description = "Completed user including idempotent retries", body = DataEnvelope<UserResponse>,
+            example = json!({"data":{"id":42,"email":"alice@example.com","username":"alice","first_name":"Alice","last_name":"Smith"}})),
+        (status = 400, description = "invalid_json: malformed JSON, wrong content type, or unknown fields; validation_error: missing/invalid values after merging saved fields", body = crate::error::ErrorEnvelope,
+            examples(
+                ("invalid_json" = (value = json!({"error":{"code":"invalid_json","message":"Request body must be valid JSON","request_id":"00000000-0000-4000-8000-000000000001"}}))),
+                ("validation_error" = (value = json!({"error":{"code":"validation_error","message":"Request validation failed","request_id":"00000000-0000-4000-8000-000000000001","fields":[{"field":"username","message":"This field is required"}]}})))
+            )),
+        (status = 401, description = "unauthorized: missing/invalid token, inactive identity, or mismatched provider subject", body = crate::error::ErrorEnvelope),
+        (status = 409, description = "email_conflict during provisioning or username_conflict during completion", body = crate::error::ErrorEnvelope,
+            example = json!({"error":{"code":"username_conflict","message":"Username is already in use","request_id":"00000000-0000-4000-8000-000000000001","fields":[{"field":"username","message":"Choose another username"}]}})),
+        (status = 500, description = "internal_error: storage failure; details hidden", body = crate::error::ErrorEnvelope),
+        (status = 502, description = "provider_profile_incomplete: missing/invalid provider email; fields identifies email", body = crate::error::ErrorEnvelope),
+        (status = 503, description = "dependency_unavailable: identity provider unavailable", body = crate::error::ErrorEnvelope)
+    )
+)]
 pub async fn complete_profile(
     State(state): State<Arc<AppState>>,
     Extension(request_id): Extension<RequestId>,

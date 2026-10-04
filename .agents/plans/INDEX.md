@@ -2,5 +2,7 @@
 
 Plans created with the [planning skill](../skills/planning/SKILL.md) are listed here. Each entry should link to the plan, show its status, and give a one-line purpose.
 
+- [Generated API documentation with Utoipa and Scalar](api-documentation.md) — **Complete**; generated HTTP schemas, explicit endpoint/error contracts, public Scalar UI, and verification. Live Auth0 browser testing remains unverified.
+
 - [Automatic account provisioning and linked Person creation](automatic-account-provisioning.md) — **In progress**; first-request local account creation, per-request completion gate, existing POST profile completion, and one linked self Person. The API returns JSON and leaves navigation to the frontend.
 - [BE-04 authenticated reference data](be-04-reference-data.md) — **Complete**; migration-managed MXN/USD/EUR and two account types behind the existing completed-profile guard, without taking on BE-03 ownership enforcement. Live Auth0 request verification remains open.

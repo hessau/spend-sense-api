@@ -8,6 +8,9 @@ As discovery questions are answered, list each new page below under its area wit
 
 - [GET /v1/currencies](api/endpoints/get__v1__currencies.md) — Authenticated shared currency options.
 - [GET /v1/account-types](api/endpoints/get__v1__account-types.md) — Authenticated shared account-type options.
+- [API response documentation coverage](api/documentation-coverage.md) — Generated schemas, operation coverage and maintenance limits.
+- [GET /docs](api/endpoints/get__docs.md) — Public Scalar UI, assets and request testing.
+- [GET /openapi.json](api/endpoints/get__openapi.json.md) — Generated specification and contract checks.
 - [GET /v1/me/profile](api/endpoints/get__v1__me__profile.md) — Provision and retrieve the persisted local profile and its missing fields.
 - [POST /v1/me/profile](api/endpoints/post__v1__me__profile.md) — Complete missing account fields and create the linked self Person.
 
