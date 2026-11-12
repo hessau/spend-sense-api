@@ -6,13 +6,13 @@ As discovery questions are answered, list each new page below under its area wit
 
 ## API
 
-- [GET /v1/accounts](api/endpoints/get__v1__accounts.md) — Account metadata/lifecycle contract.
-- [POST /v1/accounts](api/endpoints/post__v1__accounts.md) — Account metadata/lifecycle contract.
-- [GET /v1/accounts/{accountId}](api/endpoints/get__v1__accounts__param-accountid.md) — Account metadata/lifecycle contract.
-- [PATCH /v1/accounts/{accountId}](api/endpoints/patch__v1__accounts__param-accountid.md) — Account metadata/lifecycle contract.
-- [POST /v1/accounts/{accountId}/deactivate](api/endpoints/post__v1__accounts__param-accountid__deactivate.md) — Account metadata/lifecycle contract.
-- [POST /v1/accounts/{accountId}/reactivate](api/endpoints/post__v1__accounts__param-accountid__reactivate.md) — Account metadata/lifecycle contract.
-- [POST /v1/accounts/{accountId}/close](api/endpoints/post__v1__accounts__param-accountid__close.md) — Account metadata/lifecycle contract.
+- [GET /v1/accounts](api/endpoints/get__v1__accounts.md) — Account metadata, currencies, balances and lifecycle contract.
+- [POST /v1/accounts](api/endpoints/post__v1__accounts.md) — Account metadata, currencies, balances and lifecycle contract.
+- [GET /v1/accounts/{accountId}](api/endpoints/get__v1__accounts__param-accountid.md) — Account metadata, currencies, balances and lifecycle contract.
+- [PATCH /v1/accounts/{accountId}](api/endpoints/patch__v1__accounts__param-accountid.md) — Account metadata, currencies, balances and lifecycle contract.
+- [POST /v1/accounts/{accountId}/deactivate](api/endpoints/post__v1__accounts__param-accountid__deactivate.md) — Account metadata, currencies, balances and lifecycle contract.
+- [POST /v1/accounts/{accountId}/reactivate](api/endpoints/post__v1__accounts__param-accountid__reactivate.md) — Account metadata, currencies, balances and lifecycle contract.
+- [POST /v1/accounts/{accountId}/close](api/endpoints/post__v1__accounts__param-accountid__close.md) — Account metadata, currencies, balances and lifecycle contract.
 
 - [GET /v1/currencies](api/endpoints/get__v1__currencies.md) — Authenticated shared currency options.
 - [GET /v1/account-types](api/endpoints/get__v1__account-types.md) — Authenticated shared account-type options.
@@ -27,6 +27,11 @@ As discovery questions are answered, list each new page below under its area wit
 - [PATCH /v1/categories/{categoryId}](api/endpoints/patch__v1__categories__param-categoryid.md) — Update the name or type of a personal category.
 - [POST /v1/categories/{categoryId}/deactivate](api/endpoints/post__v1__categories__param-categoryid__deactivate.md) — Preserve a category while making it inactive.
 - [POST /v1/categories/{categoryId}/reactivate](api/endpoints/post__v1__categories__param-categoryid__reactivate.md) — Restore availability subject to active-name uniqueness.
+
+- [POST /v1/accounts/{accountId}/currencies](api/endpoints/post__v1__accounts__param-accountid__currencies.md) — Account currency setup/lifecycle and complete balance projection.
+- [PATCH /v1/accounts/{accountId}/currencies/{currencyId}](api/endpoints/patch__v1__accounts__param-accountid__currencies__param-currencyid.md) — Account currency setup/lifecycle and complete balance projection.
+- [POST /v1/accounts/{accountId}/currencies/{currencyId}/make-primary](api/endpoints/post__v1__accounts__param-accountid__currencies__param-currencyid__make-primary.md) — Account currency setup/lifecycle and complete balance projection.
+- [POST /v1/accounts/{accountId}/currencies/{currencyId}/deactivate](api/endpoints/post__v1__accounts__param-accountid__currencies__param-currencyid__deactivate.md) — Account currency setup/lifecycle and complete balance projection.
 
 ## Domains
 
@@ -45,6 +50,9 @@ As discovery questions are answered, list each new page below under its area wit
 - [Category storage](data/tables/category.md) — Tables, seeds and constraints.
 
 - [Shared reference tables](data/tables/reference-data.md) — Seeds, constraints, retirement, and access boundary.
+- [Account-currency storage](data/tables/account-currency.md) — Composite pairs, locks and primary invariants.
+- [Financial transaction foundation](data/tables/financial-transaction.md) — Opening audit entries and exact balances.
+
 ## Integrations
 
 ## Architecture

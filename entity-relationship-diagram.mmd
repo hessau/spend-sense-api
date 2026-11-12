@@ -3,6 +3,8 @@ erDiagram
     %% Enforce exactly one active primary currency per account in the database.
     %% Each active transfer has exactly one transfer_out and one transfer_in movement.
     %% The MVP creates one active self Person per user; additional people are deferred.
+    %% BE-08 implements the Transaction foundation as financial_transaction (adjustments only).
+    %% Category/transfer transaction fields and other types arrive with BE-09/10.
 
     CategoryType {
         string code PK "income | expense"
@@ -138,6 +140,7 @@ erDiagram
         int id PK
         timestamptz transaction_date
         decimal amount "decimal 19,4, positive"
+        boolean is_opening_balance "one opening per account/currency, including deleted entries"
         int account_id FK "with currency_id references account_currency"
         int currency_id FK "with account_id references account_currency"
         int category_id FK "nullable"

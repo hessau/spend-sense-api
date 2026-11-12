@@ -6,6 +6,8 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+bigdecimal.workspace = true
+chrono.workspace = true
 axum.workspace = true
 jsonwebtoken.workspace = true
 reqwest.workspace = true

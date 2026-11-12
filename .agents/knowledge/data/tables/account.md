@@ -1,11 +1,11 @@
 # Account storage
 
-Last verified: 2026-11-09
+Last verified: 2026-11-12
 
-The [account migration](../../../../crates/spendsense-postgres/migrations/20261003000001_account.sql) creates account_status (active/inactive/closed) and account. Account stores a generated BIGINT ID, name VARCHAR(150) with nonblank check, nullable alias VARCHAR(50), required account_type_id and person_id foreign keys, status default active, created_at/updated_at and nullable deleted_at. Separate indexes support Person/type traversal. Foreign keys prevent deleting referenced Persons/types. There is no balance column, currency table or account-name uniqueness constraint here.
+Account retains its BE-07 metadata, person/type foreign keys, status (active/inactive/closed) and audit timestamps. There is no stored balance or opening-balance column.
 
-The [adapter](../../../../crates/spendsense-postgres/src/account.rs) scopes reads through account.person_id -> person.user_id and excludes deleted accounts/Persons. Retired account types and closed accounts remain readable. Creation share-locks the active self Person and selectable type, inserts the account and reads its projection before committing. Errors roll back. Metadata/status changes lock the caller-owned account FOR UPDATE before merging fields and checking terminal closure; type changes share-lock the new type. No-op updates preserve updated_at and no public mutation sets deleted_at.
+The adapter scopes access through account.person_id -> person.user_id, excluding deleted account/Person rows. Mutations lock the owned account first, then reread the full projection in a fresh statement after any lock wait. Currency/reference validation, metadata, positions and openings share a transaction. Closed mutations return 409; no-op timestamps are preserved. Reads project currencies and ledger sums in the same SQL statement using a lateral aggregate, keeping one statement snapshot and avoiding separate per-account fetches.
 
-BE-08 must extend the creation transaction for currency invariants/opening adjustments and handle existing metadata-only accounts. BE-09 must implement ledger/history relations and atomic status checks for transaction writes; current tests cannot prove preservation of nonexistent transaction records.
+BE-08 adds deferred invariant checks on account insertion and account-currency mutations. Existing metadata-only accounts cause the new migration to fail explicitly; there is no reset/backfill. See [account-currency storage](account-currency.md), [ledger foundation](financial-transaction.md) and [rules](../../domains/accounts/rules.md).
 
-Sources: [application](../../../../crates/spendsense-app/src/account.rs), [database tests](../../../../crates/spendsense-postgres/tests/accounts.rs), [account rules](../../domains/accounts/rules.md). Verification results are recorded in the [plan](../../../plans/be-07-account-management.md).
+Sources: [application](../../../../crates/spendsense-app/src/account.rs), [HTTP and routed tests](../../../../crates/spendsense-http/src/account.rs), [adapter](../../../../crates/spendsense-postgres/src/account.rs), [database tests](../../../../crates/spendsense-postgres/tests/accounts.rs).

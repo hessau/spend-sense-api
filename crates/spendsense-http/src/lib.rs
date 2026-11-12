@@ -226,6 +226,7 @@ mod tests {
             _: &str,
             _: Option<&str>,
             _: i64,
+            _: &[spendsense_app::account::CurrencySetup],
         ) -> Result<spendsense_app::account::Account, spendsense_app::account::AccountError>
         {
             unreachable!()
@@ -381,6 +382,10 @@ mod tests {
             ("POST", "/v1/accounts/1/deactivate"),
             ("POST", "/v1/accounts/1/reactivate"),
             ("POST", "/v1/accounts/1/close"),
+            ("POST", "/v1/accounts/1/currencies"),
+            ("PATCH", "/v1/accounts/1/currencies/2"),
+            ("POST", "/v1/accounts/1/currencies/2/make-primary"),
+            ("POST", "/v1/accounts/1/currencies/2/deactivate"),
             ("GET", "/v1/categories"),
             ("POST", "/v1/categories"),
             ("PATCH", "/v1/categories/1"),
@@ -715,7 +720,7 @@ mod tests {
         let spec = json(response).await;
         assert_eq!(spec["openapi"], "3.1.0");
         assert_local_references(&spec, &spec);
-        assert_eq!(spec["paths"].as_object().unwrap().len(), 8);
+        assert_eq!(spec["paths"].as_object().unwrap().len(), 12);
         let expected = [
             ("/v1/health/live", "get", vec!["200"]),
             ("/v1/health/ready", "get", vec!["200", "503"]),
@@ -767,7 +772,7 @@ mod tests {
                 .count()
             })
             .sum();
-        assert_eq!(operation_count, 11);
+        assert_eq!(operation_count, 15);
         for (path, method, statuses) in [
             (
                 "/v1/accounts",
@@ -819,6 +824,35 @@ mod tests {
             actual.sort();
             assert_eq!(actual, statuses);
         }
+        for (path, method) in [
+            ("/v1/accounts/{accountId}/currencies", "post"),
+            ("/v1/accounts/{accountId}/currencies/{currencyId}", "patch"),
+            (
+                "/v1/accounts/{accountId}/currencies/{currencyId}/make-primary",
+                "post",
+            ),
+            (
+                "/v1/accounts/{accountId}/currencies/{currencyId}/deactivate",
+                "post",
+            ),
+        ] {
+            let operation = &spec["paths"][path][method];
+            assert_eq!(
+                operation["security"],
+                serde_json::json!([{"bearer_auth":[]}])
+            );
+            assert!(operation["responses"]["409"].is_object());
+        }
+        assert!(
+            spec["components"]["schemas"]["CreateAccount"]["required"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!("currencies"))
+        );
+        assert_eq!(
+            spec["components"]["schemas"]["CurrencyResponse"]["properties"]["balance"]["type"],
+            "string"
+        );
         for name in ["CreateAccount", "UpdateAccount"] {
             assert_eq!(
                 spec["components"]["schemas"][name]["additionalProperties"],
@@ -844,7 +878,7 @@ mod tests {
                 .unwrap()
                 .contains(&serde_json::json!("alias"))
         );
-        for excluded in ["person_id", "currencies", "balance"] {
+        for excluded in ["person_id", "balance"] {
             assert!(response["properties"].get(excluded).is_none());
         }
         assert_eq!(

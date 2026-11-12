@@ -1,11 +1,11 @@
 # POST /v1/accounts
 
-Last verified: 2026-11-09
+Last verified: 2026-11-12
 
-Accepts {"name":"Wallet","alias":null,"account_type_id":2}; obtain the actual type ID from reference data. Returns 201 with the created active metadata-only account. Server resolves active self Person; missing/inactive/deleted self returns 409 self_person_required. Invalid/retired/non-MVP type returns 400 account_type_unavailable. Validation returns 400 validation_error; malformed JSON/unknown fields return 400 invalid_json. Ownership/status/currency/balance fields are rejected. Creation is atomic.
+Requires name, account_type_id and nonempty currencies with distinct currency_id values and exactly one is_primary=true. Optional alias; each opening_balance defaults to decimal string 0, opening_balance_at accepts RFC3339 offset/default server UTC. Returns 201; account, positions and nonzero opening adjustments commit atomically. Rejects client ownership/status. Unavailable type/currency returns 400; missing active self Person returns 409 self_person_required.
 
-Requires bearer authentication and a completed local profile (401 unauthorized / 403 profile_required). Success is wrapped in data. Errors use error.code/message/request_id and optional fields; request_id matches x-request-id. Storage failures return 500 internal_error without database details.
+Requires bearer authentication and a completed local profile (401 unauthorized / 403 profile_required). Success uses data; errors include code, message and request_id matching x-request-id. Invalid/unknown input returns 400; storage errors return generic 500. Missing and foreign accounts/pairs share 404 where applicable.
 
-Metadata includes id, name, nullable alias (always present), account_type_id, account_type_name, category and status. Ownership IDs, timestamps, currencies and balances are omitted. Currency filters/setup, opening adjustments and ledger balances await BE-08/09.
+Account projections include id, name, nullable alias, account type ID/name, category, status and currencies. Each position includes currency_id, code, name, decimal_places, status, is_primary and a decimal-string balance formatted to currency precision. Both active and inactive positions remain visible. Ownership IDs and audit timestamps are omitted.
 
-Sources: [application](../../../../crates/spendsense-app/src/account.rs), [HTTP and routed tests](../../../../crates/spendsense-http/src/account.rs), [adapter](../../../../crates/spendsense-postgres/src/account.rs), [database tests](../../../../crates/spendsense-postgres/tests/accounts.rs), [protected router/bearer/OpenAPI tests](../../../../crates/spendsense-http/src/lib.rs), [profile gate](../../../../crates/spendsense-http/src/auth.rs). Shared rules: [accounts](../../domains/accounts/rules.md). Verification results and limits: [plan](../../../plans/be-07-account-management.md).
+Sources: [application](../../../../crates/spendsense-app/src/account.rs), [HTTP and routed tests](../../../../crates/spendsense-http/src/account.rs), [adapter](../../../../crates/spendsense-postgres/src/account.rs), [database tests](../../../../crates/spendsense-postgres/tests/accounts.rs). Shared rules: [accounts](../../domains/accounts/rules.md). Verified by local automated tests; live Auth0 not exercised.

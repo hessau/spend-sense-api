@@ -864,6 +864,24 @@ and the only MVP account types are Transactional and Savings.
 
 **Done when:** an account always has at least one active currency, exactly one active primary currency, and correct independent balances.
 
+**Agreed BE-08 API and lifecycle policy:** Account creation requires distinct
+`currencies` with exactly one `is_primary: true`. Openings are optional plain
+decimal strings; `opening_balance_at` is an optional RFC3339 timestamp with an
+offset, defaulting to server UTC. First-time additions may include an opening;
+reactivation accepts only `status: active` and never repeats the opening.
+Deactivate only a non-primary zero-balance position while another currency remains
+active; switch primary explicitly first. Configuration is allowed on inactive
+accounts, while closed accounts are read-only. Non-retired reference currencies
+are required for addition/reactivation. Responses include active/inactive positions
+and exact balances; `currency_id` filtering matches active positions. Existing
+metadata-only accounts require an explicit clean-development-database transition;
+BE-08 migrations fail rather than deleting data or guessing currencies.
+
+The opening ledger foundation stores an `is_opening_balance` audit marker and
+permits at most one opening adjustment per pair, including soft-deleted entries.
+Public transaction/history APIs arrive in BE-09; transfer types arrive in BE-10.
+
+
 #### BE-09: Income, expense, and adjustment transactions
 
 - Create, list, retrieve, update, and soft-delete transactions.
@@ -1188,7 +1206,7 @@ Resolve these before implementing the affected behavior:
 
 1. Resolved: profile completion collects first and last names and creates one linked self `Person` before account onboarding.
 2. How should refunds and reimbursements be represented in the MVP?
-3. When may an inactive account currency be reactivated?
+3. Resolved (BE-08): reactivate on active/inactive, non-closed accounts when the reference currency is available; preserve history/balance and never create a second opening adjustment.
 4. Which default income and expense categories should be seeded?
 5. Should duplicate user category names be prohibited case-insensitively?
 6. Which timezone determines transaction dates and reporting periods?

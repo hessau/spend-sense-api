@@ -1,6 +1,6 @@
 # Backend workstream status against the MVP requirements
 
-Last verified: 2026-11-09
+Last verified: 2026-11-12
 
 The implemented backend includes **BE-01/BE-02/BE-04**, **BE-06 category management**, and the agreed **BE-07 account metadata/lifecycle increment** in [section 14.1 of the product requirements](../../../../spendsense-product-requirements.md). This is a code coverage assessment, not verification of a deployed Auth0 tenant or all deployment environments.
 
@@ -12,8 +12,9 @@ The implemented backend includes **BE-01/BE-02/BE-04**, **BE-06 category managem
 | BE-04: Reference data | Implemented in code and automated tests: the [shared reference-data migration](../../../../crates/spendsense-postgres/migrations/20260930000000_reference_data.sql) seeds MXN/USD/EUR and Transactional/Savings; the [PostgreSQL adapter](../../../../crates/spendsense-postgres/src/lib.rs) reads active rows, and the [guarded GET routes](../../../../crates/spendsense-http/src/lib.rs) expose them to completed authenticated users. See [shared reference tables](../../data/tables/reference-data.md). A live Auth0 token request remains unverified. |
 | BE-05 | Linked self Person is implemented; people-management routes remain pending. |
 | BE-06 | [Category routes](../../../../crates/spendsense-http/src/category.rs) and [storage](../../../../crates/spendsense-postgres/src/category.rs) implement seeds, listing, personal creation/name-and-type updates/status transitions, owner isolation, active-name uniqueness and compatibility resolution. Transaction-write enforcement, historical foreign-key evidence, type-change history guard and counts await BE-09. See [rules](../../domains/categories/rules.md). |
-| BE-07 | Metadata/lifecycle foundation: server-assigned active self Person, owner-scoped reads/writes, type/category/status filters and terminal closure. Currency filtering/projections remain BE-08/09 dependencies. See [account rules](../../domains/accounts/rules.md). |
-| BE-08 onward | Account currencies, opening adjustments, transactions and balances remain absent. |
+| BE-07 | Metadata/lifecycle foundation: server-assigned active self Person, owner-scoped reads/writes, type/category/status filters and terminal closure. BE-08 adds currency filtering/projections and exact ledger balances. See [account rules](../../domains/accounts/rules.md). |
+| BE-08 | Implemented: required currencies, primary invariant, lifecycle, opening adjustments and independent balances. |
+| BE-09 onward | Public transaction CRUD/history and transfers remain pending. |
 
 The repository includes a [local profile test page](../../../../dev/profile-test.html), but no frontend application or FE-01 through FE-14 deliverables. The external Auth0 API/SPA registration described in the [setup instructions](../../../../README.md) cannot be confirmed from repository code.
 
@@ -22,11 +23,13 @@ Verification on 2026-10-03: `make test` passed 28 unit tests and three PostgreSQ
 ## BE-03 ownership assessment
 
 
-The [Person migration](../../../../crates/spendsense-postgres/migrations/20260929000001_person.sql) gives each Person a required `user_id` foreign key and an index on it. [Profile completion](../../../../crates/spendsense-postgres/src/lib.rs) inserts the self Person using the authenticated local user's ID. This establishes the first ownership link, but a foreign key only ensures that a user exists; it does not check which authenticated user is making a request. The current PostgreSQL adapter has identity/profile, category and shared reference-data methods, and the migrations now include [Account](../../data/tables/account.md); Transaction and Transfer tables remain absent.
+The [Person migration](../../../../crates/spendsense-postgres/migrations/20260929000001_person.sql) gives each Person a required `user_id` foreign key and an index on it. [Profile completion](../../../../crates/spendsense-postgres/src/lib.rs) inserts the self Person using the authenticated local user's ID. This establishes the first ownership link, but a foreign key only ensures that a user exists; it does not check which authenticated user is making a request. The current PostgreSQL adapter has identity/profile, category and shared reference-data methods, and the migrations now include [Account](../../data/tables/account.md); BE-08 now provides an adjustment-only financial_transaction foundation; Transfer remains absent.
 
 Account and category adapters now enforce user-scoped reads and mutations with two-user integration coverage and identical missing/foreign 404s. To complete BE-03 as additional resource APIs arrive, add corresponding checks for Person-management and Transaction IDs through the ownership chain in the [requirements](../../../../spendsense-product-requirements.md). Check every referenced resource in multi-resource operations, including both transfer sides. Transaction traversal awaits its schema.
 
 
-Integration includes public [Scalar/OpenAPI documentation](../../api/documentation-coverage.md) covering health/profile and all seven account operations. Category and reference-data routes remain excluded.
+Integration includes public [Scalar/OpenAPI documentation](../../api/documentation-coverage.md) covering health/profile and all seven account operations plus four currency operations. Category and reference-data routes remain excluded.
 
 BE-07 verification on 2026-11-09: `make test` passed 32 unit tests and six PostgreSQL integration tests; formatting and workspace Clippy with warnings denied passed. Sources: [account application](../../../../crates/spendsense-app/src/account.rs), [HTTP](../../../../crates/spendsense-http/src/account.rs), [storage](../../../../crates/spendsense-postgres/src/account.rs) and [database tests](../../../../crates/spendsense-postgres/tests/accounts.rs). Runtime limits are recorded in the [plan](../../../plans/be-07-account-management.md). Earlier test counts above describe the pre-account baseline.
+
+BE-08 verification on 2026-11-12: 34 unit tests and nine PostgreSQL integration tests passed, including currency constraints/ownership/rollback/concurrency; formatting and Clippy with warnings denied passed. Public history APIs remain BE-09, and live Auth0 was not exercised. Sources: [application](../../../../crates/spendsense-app/src/account.rs), [HTTP](../../../../crates/spendsense-http/src/account.rs), [adapter](../../../../crates/spendsense-postgres/src/account.rs), [database tests](../../../../crates/spendsense-postgres/tests/accounts.rs).

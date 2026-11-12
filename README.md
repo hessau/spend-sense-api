@@ -90,22 +90,64 @@ After setting `AUTH0_CLIENT_ID`, restart the API and open the API-served page. C
 
 Run `make test` to start the PostgreSQL Docker container, ensure a separate `spendsense_test` database exists, and run `cargo test --workspace --locked` against it. Local application data remains in `spendsense`. The target loads `.env` when present and uses `TEST_DATABASE_URL` for tests; set that variable to override the default. SQLx creates a disposable database for the integration test and removes it after a successful run. The PostgreSQL user needs permission to create databases. Run `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets --locked -- -D warnings` for the other workspace checks.
 
-## Account metadata and lifecycle (BE-07 increment)
+## Accounts, currencies and opening balances (BE-07/08)
 
-All seven operations require a Bearer access token and a completed profile:
+All account operations require a Bearer access token and a completed profile.
 GET/POST `/v1/accounts`, GET/PATCH `/v1/accounts/{accountId}`, and POST
-`/v1/accounts/{accountId}/deactivate`, `/reactivate`, `/close`.
+`/v1/accounts/{accountId}/deactivate`, `/reactivate`, `/close` manage metadata and lifecycle.
+The server assigns the active self Person; ownership/status fields are rejected.
+Closed accounts remain readable and are terminal/read-only.
 
-Create accepts `{"name":"Wallet","alias":null,"account_type_id":2}`; retrieve
-the real type ID from `/v1/account-types`. The server assigns the active self
-Person. PATCH accepts name, alias and type ID; omitted alias is preserved,
-null/blank clears it. Ownership and status fields are rejected in request DTOs.
-List filters combine `category=transactional|savings`, `account_type_id` and
-`status=active|inactive|closed`; default includes all statuses, ordered by name/ID.
-Missing and foreign accounts share 404. Closure is terminal and preserves the
-row; repeated lifecycle operations are idempotent. Closed metadata is read-only.
+Create requires at least one currency and exactly one primary:
 
-Responses contain metadata only, with no currencies or balances. BE-08/09 must
-add currency setup/filtering, opening adjustments and ledger-derived balances;
-BE-08 also needs an upgrade policy for metadata-only accounts. See the
-[account rules](.agents/knowledge/domains/accounts/rules.md) and generated API docs.
+```json
+{
+  "name": "Wallet",
+  "alias": null,
+  "account_type_id": 2,
+  "currencies": [
+    {"currency_id": 1, "is_primary": true, "opening_balance": "1500.00"},
+    {"currency_id": 2, "opening_balance": "-25.00", "opening_balance_at": "2026-11-12T12:00:00Z"}
+  ]
+}
+```
+
+Obtain real IDs from `/v1/account-types` and `/v1/currencies`. Monetary values
+are plain decimal strings, never floating-point JSON numbers. Openings default
+to zero; timestamps accept RFC3339 with an offset and default to server UTC.
+Amounts must fit NUMERIC(19,4) and the currency's decimal places; excess nonzero
+digits are rejected rather than rounded. Nonzero openings create one positive
+adjustment amount with increase/decrease direction. Zero creates no ledger entry.
+
+Currency operations return the complete updated account:
+
+- POST `/v1/accounts/{accountId}/currencies`: add `currency_id`, optional
+  `opening_balance` and `opening_balance_at`; starts active/non-primary; returns 201.
+- PATCH `/v1/accounts/{accountId}/currencies/{currencyId}`: only
+  `{"status":"active"}`; reactivation retains history and never adds another opening.
+- POST `/v1/accounts/{accountId}/currencies/{currencyId}/make-primary`: atomically
+  make an already active currency primary.
+- POST `/v1/accounts/{accountId}/currencies/{currencyId}/deactivate`: requires
+  another active currency, a non-primary position, and zero balance.
+
+Switch primary explicitly before deactivation. Repeated lifecycle/primary changes
+are no-ops; duplicate additions return 409. Unavailable reference currencies cannot
+be added or reactivated, but historical metadata remains readable. Configuration
+is allowed on inactive accounts; closed-account changes return 409.
+
+Responses include all active/inactive positions and independent decimal-string
+balances from non-deleted ledger entries. List filters combine `category`,
+`account_type_id`, `status` and `currency_id`; the last matches active positions
+without trimming the response's currency array. Missing and foreign resources
+share 404. PATCH account metadata still accepts only name, alias and type ID.
+
+BE-08 migrations require **no existing accounts**. Startup fails with an explicit
+message if metadata-only accounts exist; migrations never delete/backfill them.
+For disposable development data, explicitly recreate an empty application database
+and rerun startup migrations using your usual PostgreSQL administration workflow.
+Do not reset a database containing data you need to keep. `make test` uses isolated
+SQLx databases and does not reset application data.
+
+Nonzero balances must remain active until BE-09 adjustments or BE-10 transfers can
+bring them to zero. Public transaction CRUD/history is pending BE-09. See the
+[account rules](.agents/knowledge/domains/accounts/rules.md) and generated `/docs`.

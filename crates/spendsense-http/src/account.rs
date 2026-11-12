@@ -10,10 +10,11 @@ use axum::{
     http::StatusCode,
     routing::{get, post},
 };
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use spendsense_app::account::{
-    Account, AccountError, AccountFilter, AccountStatus, Accounts, AliasPatch, normalize_alias,
-    normalize_text,
+    Account, AccountError, AccountFilter, AccountStatus, Accounts, AliasPatch, CurrencyChange,
+    CurrencySetup, normalize_alias, normalize_text, parse_money, validate_currencies,
 };
 use std::sync::Arc;
 
@@ -24,10 +25,110 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route("/v1/accounts/{accountId}/deactivate", post(deactivate))
         .route("/v1/accounts/{accountId}/reactivate", post(reactivate))
         .route("/v1/accounts/{accountId}/close", post(close))
+        .route("/v1/accounts/{accountId}/currencies", post(add_currency))
+        .route(
+            "/v1/accounts/{accountId}/currencies/{currencyId}",
+            axum::routing::patch(reactivate_currency),
+        )
+        .route(
+            "/v1/accounts/{accountId}/currencies/{currencyId}/make-primary",
+            post(make_primary),
+        )
+        .route(
+            "/v1/accounts/{accountId}/currencies/{currencyId}/deactivate",
+            post(deactivate_currency),
+        )
+}
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CurrencyInput {
+    currency_id: i64,
+    #[serde(default)]
+    is_primary: bool,
+    #[serde(default = "zero_balance")]
+    opening_balance: String,
+    opening_balance_at: Option<String>,
+}
+fn zero_balance() -> String {
+    "0".into()
+}
+impl CurrencyInput {
+    fn setup(&self) -> Result<CurrencySetup, AccountError> {
+        Ok(CurrencySetup {
+            currency_id: self.currency_id,
+            is_primary: self.is_primary,
+            opening_balance: parse_money(&self.opening_balance)?,
+            opening_balance_at: self
+                .opening_balance_at
+                .as_deref()
+                .map(|raw| {
+                    DateTime::parse_from_rfc3339(raw)
+                        .map(|d| d.with_timezone(&Utc))
+                        .map_err(|_| AccountError::InvalidInput)
+                })
+                .transpose()?,
+        })
+    }
+}
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AddCurrency {
+    currency_id: i64,
+    #[serde(default = "zero_balance")]
+    opening_balance: String,
+    opening_balance_at: Option<String>,
+}
+impl AddCurrency {
+    fn setup(&self) -> Result<CurrencySetup, AccountError> {
+        CurrencyInput {
+            currency_id: self.currency_id,
+            is_primary: false,
+            opening_balance: self.opening_balance.clone(),
+            opening_balance_at: self.opening_balance_at.clone(),
+        }
+        .setup()
+    }
+}
+impl ValidateInput for AddCurrency {
+    fn validate(&self) -> Vec<FieldError> {
+        if self.currency_id <= 0 || self.setup().is_err() {
+            vec![field(
+                "currency",
+                "Invalid currency, decimal amount or RFC3339 timestamp",
+            )]
+        } else {
+            vec![]
+        }
+    }
+}
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ReactivateCurrency {
+    status: String,
+}
+impl ValidateInput for ReactivateCurrency {
+    fn validate(&self) -> Vec<FieldError> {
+        if self.status != "active" {
+            vec![field("status", "Must be active")]
+        } else {
+            vec![]
+        }
+    }
+}
+#[derive(Serialize, utoipa::ToSchema)]
+pub(crate) struct CurrencyResponse {
+    currency_id: i64,
+    code: String,
+    name: String,
+    decimal_places: i16,
+    status: String,
+    is_primary: bool,
+    balance: String,
 }
 #[derive(Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CreateAccount {
+    currencies: Vec<CurrencyInput>,
     name: String,
     alias: Option<String>,
     account_type_id: i64,
@@ -50,9 +151,11 @@ pub(crate) struct ListQuery {
     category: Option<String>,
     account_type_id: Option<i64>,
     status: Option<String>,
+    currency_id: Option<i64>,
 }
 #[derive(Serialize, utoipa::ToSchema)]
 pub(crate) struct AccountResponse {
+    currencies: Vec<CurrencyResponse>,
     id: i64,
     name: String,
     #[schema(required = true)]
@@ -65,6 +168,22 @@ pub(crate) struct AccountResponse {
 impl From<Account> for AccountResponse {
     fn from(a: Account) -> Self {
         Self {
+            currencies: a
+                .currencies
+                .into_iter()
+                .map(|v| CurrencyResponse {
+                    currency_id: v.currency_id,
+                    code: v.code,
+                    name: v.name,
+                    decimal_places: v.decimal_places,
+                    status: v.status,
+                    is_primary: v.is_primary,
+                    balance: v
+                        .balance
+                        .with_scale(i64::from(v.decimal_places))
+                        .to_plain_string(),
+                })
+                .collect(),
             id: a.id,
             name: a.name,
             alias: a.alias,
@@ -102,11 +221,20 @@ fn text_errors(name: Option<&str>, alias: Option<&str>, type_id: Option<i64>) ->
 }
 impl ValidateInput for CreateAccount {
     fn validate(&self) -> Vec<FieldError> {
-        text_errors(
+        let mut errors = text_errors(
             Some(&self.name),
             self.alias.as_deref(),
             Some(self.account_type_id),
-        )
+        );
+        let setup = self
+            .currencies
+            .iter()
+            .map(CurrencyInput::setup)
+            .collect::<Result<Vec<_>, _>>();
+        if setup.and_then(|v| validate_currencies(&v)).is_err() {
+            errors.push(field("currencies", "Provide distinct currencies, exactly one primary, valid decimal amounts and RFC3339 timestamps"));
+        }
+        errors
     }
 }
 impl ValidateInput for UpdateAccount {
@@ -155,6 +283,36 @@ fn map_error(e: AccountError, id: RequestId) -> ApiError {
             "account_type_unavailable",
             "Account type is unavailable",
         ),
+        AccountError::InvalidCurrency => (
+            StatusCode::BAD_REQUEST,
+            "currency_unavailable",
+            "Currency is unavailable",
+        ),
+        AccountError::CurrencyExists => (
+            StatusCode::CONFLICT,
+            "currency_exists",
+            "Currency is already configured",
+        ),
+        AccountError::CurrencyInactive => (
+            StatusCode::CONFLICT,
+            "currency_inactive",
+            "Primary currency must be active",
+        ),
+        AccountError::PrimaryCurrency => (
+            StatusCode::CONFLICT,
+            "primary_currency",
+            "Switch primary currency before deactivating",
+        ),
+        AccountError::LastCurrency => (
+            StatusCode::CONFLICT,
+            "last_active_currency",
+            "At least one active currency is required",
+        ),
+        AccountError::NonzeroBalance => (
+            StatusCode::CONFLICT,
+            "nonzero_balance",
+            "Currency balance must be zero before deactivation",
+        ),
         AccountError::Closed => (
             StatusCode::CONFLICT,
             "account_closed",
@@ -164,8 +322,8 @@ fn map_error(e: AccountError, id: RequestId) -> ApiError {
     ApiError::new(status, code, message, id)
 }
 #[utoipa::path(get,path="/v1/accounts",tag="Accounts",security(("bearer_auth"=[])),
-    description="Owned account metadata only; currencies and balances await BE-08/09. Includes all statuses by default. Category is account-type grouping. Ordered by name then ID.",
-    params(("category"=Option<String>,Query,description="transactional or savings"),("account_type_id"=Option<i64>,Query,description="Positive account type ID"),("status"=Option<String>,Query,description="active, inactive or closed")),
+    description="Owned accounts with active/inactive currency positions and exact independent balances. Includes all statuses. Currency filter matches active positions; returns all positions. Ordered by name then ID.",
+    params(("currency_id"=Option<i64>,Query,description="Active account currency ID"),("category"=Option<String>,Query,description="transactional or savings"),("account_type_id"=Option<i64>,Query,description="Positive account type ID"),("status"=Option<String>,Query,description="active, inactive or closed")),
     responses((status=200,description="Owned accounts",body=DataEnvelope<Vec<AccountResponse>>),
         (status=400,description="validation_error",body=crate::error::ErrorEnvelope),
         (status=401,description="unauthorized",body=crate::error::ErrorEnvelope),
@@ -184,6 +342,9 @@ pub(crate) async fn list(
     {
         return Err(invalid("category", id));
     }
+    if q.currency_id.is_some_and(|n| n <= 0) {
+        return Err(invalid("currency_id", id));
+    }
     if q.account_type_id.is_some_and(|n| n <= 0) {
         return Err(invalid("account_type_id", id));
     }
@@ -200,6 +361,7 @@ pub(crate) async fn list(
                 category: q.category,
                 account_type_id: q.account_type_id,
                 status,
+                currency_id: q.currency_id,
             },
         )
         .await
@@ -208,10 +370,10 @@ pub(crate) async fn list(
         data: rows.into_iter().map(Into::into).collect(),
     }))
 }
-#[utoipa::path(post,path="/v1/accounts",tag="Accounts",security(("bearer_auth"=[])),request_body=CreateAccount,
-    description="Create active metadata-only account for the caller's active self Person. Ownership/status/currency/balance fields are rejected. Example: {\"name\":\"Wallet\",\"alias\":null,\"account_type_id\":2}. Type ID must come from reference data. BE-08 will add required currency setup.",
+#[utoipa::path(post,path="/v1/accounts",tag="Accounts",security(("bearer_auth"=[])),request_body(content=CreateAccount,example=json!({"name":"Wallet","account_type_id":1,"currencies":[{"currency_id":1,"is_primary":true,"opening_balance":"1500.00"},{"currency_id":2,"opening_balance":"-25.00","opening_balance_at":"2026-11-12T12:00:00Z"}]})),
+    description="Create an active account atomically with required currencies, exactly one primary, and optional opening balances as decimal strings. Nonzero openings create auditable adjustments. Dates accept RFC3339 offsets and default to server UTC. Obtain type/currency IDs from reference data. Owner/status fields are rejected.",
     responses((status=201,description="Account created",body=DataEnvelope<AccountResponse>),
-        (status=400,description="invalid_json, validation_error or account_type_unavailable",body=crate::error::ErrorEnvelope),
+        (status=400,description="invalid_json, validation_error, currency_unavailable or account_type_unavailable",body=crate::error::ErrorEnvelope),
         (status=401,description="unauthorized",body=crate::error::ErrorEnvelope),(status=403,description="profile_required",body=crate::error::ErrorEnvelope),
         (status=409,description="self_person_required",body=crate::error::ErrorEnvelope),(status=500,description="internal_error",body=crate::error::ErrorEnvelope)))]
 pub(crate) async fn create(
@@ -226,6 +388,12 @@ pub(crate) async fn create(
             &input.name,
             input.alias.as_deref(),
             input.account_type_id,
+            &input
+                .currencies
+                .iter()
+                .map(CurrencyInput::setup)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| map_error(e, id.clone()))?,
         )
         .await
         .map_err(|e| map_error(e, id))?;
@@ -233,7 +401,7 @@ pub(crate) async fn create(
 }
 #[utoipa::path(get,path="/v1/accounts/{accountId}",tag="Accounts",security(("bearer_auth"=[])),
     params(("accountId"=i64,Path,description="Positive account ID")),
-    description="Read owned metadata, including inactive/closed accounts and retired type metadata. Missing and foreign IDs have identical responses. No currency/balance projection yet.",
+    description="Read owned metadata, including inactive/closed accounts and retired type metadata. Missing and foreign IDs have identical responses. Includes all currency positions and independent ledger balances.",
     responses((status=200,description="Account metadata",body=DataEnvelope<AccountResponse>),(status=400,description="validation_error",body=crate::error::ErrorEnvelope),
         (status=401,description="unauthorized",body=crate::error::ErrorEnvelope),(status=403,description="profile_required",body=crate::error::ErrorEnvelope),
         (status=404,description="not_found",body=crate::error::ErrorEnvelope),(status=500,description="internal_error",body=crate::error::ErrorEnvelope)))]
@@ -335,6 +503,123 @@ pub(crate) async fn close(
 ) -> Result<Json<DataEnvelope<AccountResponse>>, ApiError> {
     change_status(state, id, profile, raw, AccountStatus::Closed).await
 }
+
+#[utoipa::path(post,path="/v1/accounts/{accountId}/currencies",tag="Accounts",security(("bearer_auth"=[])),
+    description="Add a first-time active non-primary currency with an optional opening adjustment. Decimal strings; no duplicate pairs.",
+    params(("accountId"=i64,Path,description="Owned account ID")),
+    request_body(content=AddCurrency,example=json!({"currency_id":2,"opening_balance":"-25.00"})),
+    responses((status=201,description="Updated complete account",body=DataEnvelope<AccountResponse>),
+    (status=400,description="invalid_json, validation_error or currency_unavailable",body=crate::error::ErrorEnvelope),
+    (status=401,description="unauthorized",body=crate::error::ErrorEnvelope),
+    (status=403,description="profile_required",body=crate::error::ErrorEnvelope),
+    (status=404,description="not_found",body=crate::error::ErrorEnvelope),
+    (status=409,description="account_closed, currency_exists, currency_inactive, primary_currency, last_active_currency or nonzero_balance",body=crate::error::ErrorEnvelope),
+    (status=500,description="internal_error",body=crate::error::ErrorEnvelope)))]
+pub(crate) async fn add_currency(
+    State(state): State<Arc<AppState>>,
+    Extension(id): Extension<RequestId>,
+    Extension(profile): Extension<AuthenticatedProfile>,
+    Path(raw): Path<String>,
+    ValidatedJson(input): ValidatedJson<AddCurrency>,
+) -> Result<(StatusCode, Json<DataEnvelope<AccountResponse>>), ApiError> {
+    let aid = account_id(&raw, id.clone())?;
+    let setup = input.setup().map_err(|e| map_error(e, id.clone()))?;
+    let a = service(&state)
+        .currency(profile.user.id, aid, CurrencyChange::Add(setup))
+        .await
+        .map_err(|e| map_error(e, id))?;
+    Ok((StatusCode::CREATED, Json(DataEnvelope { data: a.into() })))
+}
+
+#[utoipa::path(patch,path="/v1/accounts/{accountId}/currencies/{currencyId}",tag="Accounts",security(("bearer_auth"=[])),
+    description="Reactivate a configured currency using status active; preserves history without another opening.",
+    params(("accountId"=i64,Path,description="Owned account ID"),("currencyId"=i64,Path,description="Configured currency ID")),
+    request_body(content=ReactivateCurrency,example=json!({"status":"active"})),
+    responses((status=200,description="Updated complete account",body=DataEnvelope<AccountResponse>),
+    (status=400,description="invalid_json, validation_error or currency_unavailable",body=crate::error::ErrorEnvelope),
+    (status=401,description="unauthorized",body=crate::error::ErrorEnvelope),
+    (status=403,description="profile_required",body=crate::error::ErrorEnvelope),
+    (status=404,description="not_found",body=crate::error::ErrorEnvelope),
+    (status=409,description="account_closed, currency_exists, currency_inactive, primary_currency, last_active_currency or nonzero_balance",body=crate::error::ErrorEnvelope),
+    (status=500,description="internal_error",body=crate::error::ErrorEnvelope)))]
+pub(crate) async fn reactivate_currency(
+    State(state): State<Arc<AppState>>,
+    Extension(id): Extension<RequestId>,
+    Extension(profile): Extension<AuthenticatedProfile>,
+    Path((raw, currency)): Path<(String, String)>,
+    ValidatedJson(_input): ValidatedJson<ReactivateCurrency>,
+) -> Result<Json<DataEnvelope<AccountResponse>>, ApiError> {
+    let aid = account_id(&raw, id.clone())?;
+    let cid = currency
+        .parse::<i64>()
+        .ok()
+        .filter(|v| *v > 0)
+        .ok_or_else(|| invalid("currencyId", id.clone()))?;
+    let a = service(&state)
+        .currency(profile.user.id, aid, CurrencyChange::Reactivate(cid))
+        .await
+        .map_err(|e| map_error(e, id))?;
+    Ok(Json(DataEnvelope { data: a.into() }))
+}
+
+#[utoipa::path(post,path="/v1/accounts/{accountId}/currencies/{currencyId}/make-primary",tag="Accounts",security(("bearer_auth"=[])),
+    description="Make an active currency primary atomically. Repeated calls are no-ops.",
+    params(("accountId"=i64,Path,description="Owned account ID"),("currencyId"=i64,Path,description="Configured currency ID")),
+    responses((status=200,description="Updated complete account",body=DataEnvelope<AccountResponse>),
+    (status=400,description="invalid_json, validation_error or currency_unavailable",body=crate::error::ErrorEnvelope),
+    (status=401,description="unauthorized",body=crate::error::ErrorEnvelope),
+    (status=403,description="profile_required",body=crate::error::ErrorEnvelope),
+    (status=404,description="not_found",body=crate::error::ErrorEnvelope),
+    (status=409,description="account_closed, currency_exists, currency_inactive, primary_currency, last_active_currency or nonzero_balance",body=crate::error::ErrorEnvelope),
+    (status=500,description="internal_error",body=crate::error::ErrorEnvelope)))]
+pub(crate) async fn make_primary(
+    State(state): State<Arc<AppState>>,
+    Extension(id): Extension<RequestId>,
+    Extension(profile): Extension<AuthenticatedProfile>,
+    Path((raw, currency)): Path<(String, String)>,
+) -> Result<Json<DataEnvelope<AccountResponse>>, ApiError> {
+    let aid = account_id(&raw, id.clone())?;
+    let cid = currency
+        .parse::<i64>()
+        .ok()
+        .filter(|v| *v > 0)
+        .ok_or_else(|| invalid("currencyId", id.clone()))?;
+    let a = service(&state)
+        .currency(profile.user.id, aid, CurrencyChange::MakePrimary(cid))
+        .await
+        .map_err(|e| map_error(e, id))?;
+    Ok(Json(DataEnvelope { data: a.into() }))
+}
+
+#[utoipa::path(post,path="/v1/accounts/{accountId}/currencies/{currencyId}/deactivate",tag="Accounts",security(("bearer_auth"=[])),
+    description="Deactivate a zero-balance non-primary currency; preserves history and requires another active currency.",
+    params(("accountId"=i64,Path,description="Owned account ID"),("currencyId"=i64,Path,description="Configured currency ID")),
+    responses((status=200,description="Updated complete account",body=DataEnvelope<AccountResponse>),
+    (status=400,description="invalid_json, validation_error or currency_unavailable",body=crate::error::ErrorEnvelope),
+    (status=401,description="unauthorized",body=crate::error::ErrorEnvelope),
+    (status=403,description="profile_required",body=crate::error::ErrorEnvelope),
+    (status=404,description="not_found",body=crate::error::ErrorEnvelope),
+    (status=409,description="account_closed, currency_exists, currency_inactive, primary_currency, last_active_currency or nonzero_balance",body=crate::error::ErrorEnvelope),
+    (status=500,description="internal_error",body=crate::error::ErrorEnvelope)))]
+pub(crate) async fn deactivate_currency(
+    State(state): State<Arc<AppState>>,
+    Extension(id): Extension<RequestId>,
+    Extension(profile): Extension<AuthenticatedProfile>,
+    Path((raw, currency)): Path<(String, String)>,
+) -> Result<Json<DataEnvelope<AccountResponse>>, ApiError> {
+    let aid = account_id(&raw, id.clone())?;
+    let cid = currency
+        .parse::<i64>()
+        .ok()
+        .filter(|v| *v > 0)
+        .ok_or_else(|| invalid("currencyId", id.clone()))?;
+    let a = service(&state)
+        .currency(profile.user.id, aid, CurrencyChange::Deactivate(cid))
+        .await
+        .map_err(|e| map_error(e, id))?;
+    Ok(Json(DataEnvelope { data: a.into() }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -365,6 +650,7 @@ mod tests {
             account_type_name: "Savings".into(),
             category: "savings".into(),
             status: AccountStatus::Active,
+            currencies: vec![],
         }
     }
     fn failure(id: i64) -> Result<(), AccountError> {
@@ -405,6 +691,7 @@ mod tests {
             name: &str,
             alias: Option<&str>,
             type_id: i64,
+            _: &[CurrencySetup],
         ) -> Result<Account, AccountError> {
             assert_eq!(user, 42);
             match type_id {
@@ -447,6 +734,16 @@ mod tests {
                     }
                 }
                 AccountChange::SetStatus(s) => a.status = s,
+                AccountChange::Currency(change) => match change {
+                    CurrencyChange::Add(value) => {
+                        assert_eq!(value.currency_id, 2);
+                        assert!(!value.is_primary);
+                        assert_eq!(value.opening_balance, parse_money("-2.50").unwrap());
+                    }
+                    CurrencyChange::Reactivate(id)
+                    | CurrencyChange::MakePrimary(id)
+                    | CurrencyChange::Deactivate(id) => assert_eq!(id, 2),
+                },
             };
             Ok(a)
         }
@@ -506,13 +803,13 @@ mod tests {
         let (s, j) = request(
             "POST",
             "/v1/accounts",
-            r#"{"name":" Wallet ","alias":" Cash ","account_type_id":9}"#,
+            r#"{"name":" Wallet ","alias":" Cash ","account_type_id":9,"currencies":[{"currency_id":1,"is_primary":true}]}"#,
         )
         .await;
         assert_eq!(s, StatusCode::CREATED);
         assert_eq!(
             j["data"],
-            serde_json::json!({"id":7,"name":"Wallet","alias":"Cash","account_type_id":9,"account_type_name":"Savings","category":"savings","status":"active"})
+            serde_json::json!({"id":7,"name":"Wallet","alias":"Cash","account_type_id":9,"account_type_name":"Savings","category":"savings","status":"active","currencies":[]})
         );
         let (s, j) = request("GET", "/v1/accounts/7", "").await;
         assert_eq!(s, StatusCode::OK);
@@ -561,7 +858,8 @@ mod tests {
             "account_type_id=0",
             "account_type_id=x",
             "other=1",
-            "currency_id=1",
+            "currency_id=0",
+            "currency_id=x",
             "status=active&status=closed",
             "category=savings&category=transactional",
         ] {
@@ -604,7 +902,6 @@ mod tests {
             ("user_id", serde_json::json!(3)),
             ("status", serde_json::json!("inactive")),
             ("balance", serde_json::json!(0)),
-            ("currencies", serde_json::json!([])),
             ("category_id", serde_json::json!(1)),
         ] {
             let mut body = serde_json::json!({"name":"Wallet","account_type_id":9});
@@ -621,7 +918,7 @@ mod tests {
             ("name", "A\nB".into()),
             ("alias", "A\0B".into()),
         ] {
-            let mut b = serde_json::json!({"name":"Wallet","account_type_id":9});
+            let mut b = serde_json::json!({"name":"Wallet","account_type_id":9,"currencies":[{"currency_id":1,"is_primary":true}]});
             b[key] = serde_json::json!(value);
             assert_eq!(
                 request("POST", "/v1/accounts", &b.to_string()).await.0,
@@ -656,7 +953,7 @@ mod tests {
             (2, 409, "self_person_required"),
             (3, 500, "internal_error"),
         ] {
-            let b = serde_json::json!({"name":"Wallet","account_type_id":id});
+            let b = serde_json::json!({"name":"Wallet","account_type_id":id,"currencies":[{"currency_id":1,"is_primary":true}]});
             let (s, j) = request("POST", "/v1/accounts", &b.to_string()).await;
             assert_eq!(s.as_u16(), status);
             assert_eq!(j["error"]["code"], code);
@@ -671,5 +968,138 @@ mod tests {
             request("GET", "/v1/accounts?account_type_id=3", "").await.0,
             StatusCode::INTERNAL_SERVER_ERROR
         );
+    }
+    #[tokio::test]
+    async fn currency_http_contract() {
+        let valid = serde_json::json!({"name":"Wallet","account_type_id":9,"currencies":[{"currency_id":1,"is_primary":true,"opening_balance":"1.2300","opening_balance_at":"2026-01-01T10:00:00-06:00"}]});
+        assert_eq!(
+            request("POST", "/v1/accounts", &valid.to_string()).await.0,
+            StatusCode::CREATED
+        );
+        let mut missing = valid.clone();
+        missing.as_object_mut().unwrap().remove("currencies");
+        assert_eq!(
+            request("POST", "/v1/accounts", &missing.to_string())
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        for currencies in [
+            serde_json::json!([]),
+            serde_json::json!([{"currency_id":1}]),
+            serde_json::json!([{"currency_id":1,"is_primary":true},{"currency_id":1}]),
+            serde_json::json!([{"currency_id":1,"is_primary":true},{"currency_id":2,"is_primary":true}]),
+        ] {
+            let mut value = valid.clone();
+            value["currencies"] = currencies;
+            assert_eq!(
+                request("POST", "/v1/accounts", &value.to_string()).await.0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        for (field, bad_value) in [
+            ("opening_balance", serde_json::json!(1.2)),
+            ("opening_balance", serde_json::json!("1e2")),
+            ("opening_balance", serde_json::json!("0.00001")),
+            ("opening_balance_at", serde_json::json!("2026-01-01")),
+            (
+                "opening_balance_at",
+                serde_json::json!("2026-01-01T12:00:00"),
+            ),
+            ("extra", serde_json::json!(true)),
+        ] {
+            let mut value = valid.clone();
+            value["currencies"][0][field] = bad_value;
+            assert_eq!(
+                request("POST", "/v1/accounts", &value.to_string()).await.0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        for (method, path, body, status) in [
+            (
+                "POST",
+                "/v1/accounts/7/currencies",
+                r#"{"currency_id":2,"opening_balance":"-2.50"}"#,
+                StatusCode::CREATED,
+            ),
+            (
+                "PATCH",
+                "/v1/accounts/7/currencies/2",
+                r#"{"status":"active"}"#,
+                StatusCode::OK,
+            ),
+            (
+                "POST",
+                "/v1/accounts/7/currencies/2/make-primary",
+                "",
+                StatusCode::OK,
+            ),
+            (
+                "POST",
+                "/v1/accounts/7/currencies/2/deactivate",
+                "",
+                StatusCode::OK,
+            ),
+            (
+                "PATCH",
+                "/v1/accounts/7/currencies/2",
+                r#"{"status":"inactive"}"#,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                "PATCH",
+                "/v1/accounts/7/currencies/2",
+                r#"{"status":"active","opening_balance":"5"}"#,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                "POST",
+                "/v1/accounts/7/currencies",
+                r#"{"currency_id":2,"is_primary":true}"#,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                "POST",
+                "/v1/accounts/7/currencies/x/make-primary",
+                "",
+                StatusCode::BAD_REQUEST,
+            ),
+        ] {
+            assert_eq!(request(method, path, body).await.0, status, "{path}");
+        }
+        assert_eq!(
+            request("GET", "/v1/accounts?currency_id=1", "").await.0,
+            StatusCode::OK
+        );
+        for (error, status, code) in [
+            (AccountError::InvalidCurrency, 400, "currency_unavailable"),
+            (AccountError::CurrencyExists, 409, "currency_exists"),
+            (AccountError::CurrencyInactive, 409, "currency_inactive"),
+            (AccountError::PrimaryCurrency, 409, "primary_currency"),
+            (AccountError::LastCurrency, 409, "last_active_currency"),
+            (AccountError::NonzeroBalance, 409, "nonzero_balance"),
+        ] {
+            let error = map_error(error, RequestId("test".into()));
+            let response = axum::response::IntoResponse::into_response(error);
+            assert_eq!(response.status().as_u16(), status);
+            let value: serde_json::Value =
+                serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
+                    .unwrap();
+            assert_eq!(value["error"]["code"], code);
+        }
+        let mut account = row();
+        account
+            .currencies
+            .push(spendsense_app::account::AccountCurrency {
+                currency_id: 1,
+                code: "MXN".into(),
+                name: "Mexican Peso".into(),
+                decimal_places: 2,
+                status: "active".into(),
+                is_primary: true,
+                balance: parse_money("-25").unwrap(),
+            });
+        let response = serde_json::to_value(AccountResponse::from(account)).unwrap();
+        assert_eq!(response["currencies"][0]["balance"], "-25.00");
     }
 }

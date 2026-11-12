@@ -1,5 +1,8 @@
 use async_trait::async_trait;
+use bigdecimal::{BigDecimal, Zero};
+use chrono::{DateTime, Utc};
 use std::sync::Arc;
+use std::{collections::HashSet, str::FromStr};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccountStatus {
@@ -24,8 +27,82 @@ impl AccountStatus {
         }
     }
 }
+/// A first-time currency setup. Money is exact and dates are normalized to UTC.
+#[derive(Clone, Debug)]
+pub struct CurrencySetup {
+    pub currency_id: i64,
+    pub is_primary: bool,
+    pub opening_balance: BigDecimal,
+    pub opening_balance_at: Option<DateTime<Utc>>,
+}
+impl CurrencySetup {
+    pub fn zero(currency_id: i64, is_primary: bool) -> Self {
+        Self {
+            currency_id,
+            is_primary,
+            opening_balance: BigDecimal::zero(),
+            opening_balance_at: None,
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountCurrency {
+    pub currency_id: i64,
+    pub code: String,
+    pub name: String,
+    pub decimal_places: i16,
+    pub status: String,
+    pub is_primary: bool,
+    pub balance: BigDecimal,
+}
+#[derive(Clone, Debug)]
+pub enum CurrencyChange {
+    Add(CurrencySetup),
+    Reactivate(i64),
+    MakePrimary(i64),
+    Deactivate(i64),
+}
+/// Only plain decimal strings are accepted; never round a submitted amount.
+pub fn parse_money(raw: &str) -> Result<BigDecimal, AccountError> {
+    let unsigned = raw.strip_prefix('-').unwrap_or(raw);
+    let mut parts = unsigned.split('.');
+    let whole = parts.next().unwrap_or_default();
+    let fractional = parts.next();
+    if whole.is_empty()
+        || !whole.bytes().all(|b| b.is_ascii_digit())
+        || fractional.is_some_and(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()))
+        || parts.next().is_some()
+        || raw.len() > 128
+    {
+        return Err(AccountError::InvalidInput);
+    }
+    let value = BigDecimal::from_str(raw).map_err(|_| AccountError::InvalidInput)?;
+    validate_money(&value, 4)?;
+    Ok(value)
+}
+pub fn validate_money(value: &BigDecimal, places: i16) -> Result<(), AccountError> {
+    let limit = BigDecimal::from(1_000_000_000_000_000_i64);
+    if value.abs() >= limit || value != &value.with_scale(i64::from(places)) {
+        return Err(AccountError::InvalidInput);
+    }
+    Ok(())
+}
+pub fn validate_currencies(values: &[CurrencySetup]) -> Result<(), AccountError> {
+    let mut ids = HashSet::new();
+    if values.is_empty() || values.iter().filter(|v| v.is_primary).count() != 1 {
+        return Err(AccountError::InvalidInput);
+    }
+    for value in values {
+        if value.currency_id <= 0 || !ids.insert(value.currency_id) {
+            return Err(AccountError::InvalidInput);
+        }
+        validate_money(&value.opening_balance, 4)?;
+    }
+    Ok(())
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Account {
+    pub currencies: Vec<AccountCurrency>,
     pub id: i64,
     pub person_id: i64,
     pub name: String,
@@ -37,6 +114,7 @@ pub struct Account {
 }
 #[derive(Clone, Debug, Default)]
 pub struct AccountFilter {
+    pub currency_id: Option<i64>,
     pub category: Option<String>,
     pub account_type_id: Option<i64>,
     pub status: Option<AccountStatus>,
@@ -49,6 +127,7 @@ pub enum AliasPatch {
 }
 #[derive(Clone, Debug)]
 pub enum AccountChange {
+    Currency(CurrencyChange),
     Update {
         name: Option<String>,
         alias: AliasPatch,
@@ -64,6 +143,12 @@ pub enum AccountError {
     InvalidType,
     InvalidInput,
     Closed,
+    InvalidCurrency,
+    CurrencyExists,
+    CurrencyInactive,
+    PrimaryCurrency,
+    LastCurrency,
+    NonzeroBalance,
 }
 #[async_trait]
 pub trait AccountStore: Send + Sync {
@@ -76,6 +161,7 @@ pub trait AccountStore: Send + Sync {
         name: &str,
         alias: Option<&str>,
         account_type_id: i64,
+        currencies: &[CurrencySetup],
     ) -> Result<Account, AccountError>;
     async fn change(
         &self,
@@ -104,7 +190,8 @@ impl Accounts {
         Self { store }
     }
     pub async fn list(&self, user: i64, f: AccountFilter) -> Result<Vec<Account>, AccountError> {
-        if f.account_type_id.is_some_and(|id| id <= 0)
+        if f.currency_id.is_some_and(|id| id <= 0)
+            || f.account_type_id.is_some_and(|id| id <= 0)
             || f.category
                 .as_deref()
                 .is_some_and(|c| !matches!(c, "transactional" | "savings"))
@@ -128,14 +215,41 @@ impl Accounts {
         name: &str,
         alias: Option<&str>,
         type_id: i64,
+        currencies: &[CurrencySetup],
     ) -> Result<Account, AccountError> {
         if type_id <= 0 {
             return Err(AccountError::InvalidInput);
         }
+        validate_currencies(currencies)?;
         let name = normalize_text(name, 150)?;
         let alias = normalize_alias(alias)?;
         self.store
-            .create(user, &name, alias.as_deref(), type_id)
+            .create(user, &name, alias.as_deref(), type_id, currencies)
+            .await
+    }
+    pub async fn currency(
+        &self,
+        user: i64,
+        id: i64,
+        change: CurrencyChange,
+    ) -> Result<Account, AccountError> {
+        let currency_id = match &change {
+            CurrencyChange::Add(v) => {
+                validate_money(&v.opening_balance, 4)?;
+                if v.is_primary {
+                    return Err(AccountError::InvalidInput);
+                }
+                v.currency_id
+            }
+            CurrencyChange::Reactivate(id)
+            | CurrencyChange::MakePrimary(id)
+            | CurrencyChange::Deactivate(id) => *id,
+        };
+        if id <= 0 || currency_id <= 0 {
+            return Err(AccountError::InvalidInput);
+        }
+        self.store
+            .change(user, id, AccountChange::Currency(change))
             .await
     }
     pub async fn update(
@@ -209,6 +323,43 @@ mod tests {
             Err(AccountError::InvalidInput)
         );
     }
+    #[test]
+    fn currency_selection_and_decimal_validation() {
+        for raw in [
+            "",
+            " ",
+            "1e2",
+            "NaN",
+            "+1",
+            "1.",
+            ".1",
+            "--1",
+            "1.00001",
+            "1000000000000000",
+            "-1000000000000000",
+        ] {
+            assert_eq!(parse_money(raw), Err(AccountError::InvalidInput), "{raw}");
+        }
+        for raw in ["0", "-0", "-25.00", "999999999999999.9999", "1.230000"] {
+            assert!(parse_money(raw).is_ok(), "{raw}");
+        }
+        assert!(validate_money(&parse_money("1.23000").unwrap(), 2).is_ok());
+        assert!(validate_money(&parse_money("1.231").unwrap(), 2).is_err());
+        assert!(validate_money(&parse_money("1.1").unwrap(), 0).is_err());
+        assert!(validate_currencies(&[]).is_err());
+        for values in [
+            vec![CurrencySetup::zero(1, false)],
+            vec![CurrencySetup::zero(1, true), CurrencySetup::zero(2, true)],
+            vec![CurrencySetup::zero(1, true), CurrencySetup::zero(1, false)],
+            vec![CurrencySetup::zero(0, true)],
+        ] {
+            assert!(validate_currencies(&values).is_err());
+        }
+        assert!(
+            validate_currencies(&[CurrencySetup::zero(1, true), CurrencySetup::zero(2, false)])
+                .is_ok()
+        );
+    }
     #[derive(Default)]
     struct Recording(Mutex<Vec<String>>);
     #[async_trait]
@@ -232,6 +383,7 @@ mod tests {
             name: &str,
             alias: Option<&str>,
             type_id: i64,
+            _: &[CurrencySetup],
         ) -> Result<Account, AccountError> {
             assert_eq!(
                 (user, name, alias, type_id),
@@ -264,6 +416,7 @@ mod tests {
                         }
                     }
                 }
+                AccountChange::Currency(_) => unreachable!(),
                 AccountChange::SetStatus(s) => {
                     assert_eq!(s, AccountStatus::Closed);
                     "close"
@@ -278,11 +431,15 @@ mod tests {
         let store = Arc::new(Recording::default());
         let accounts = Accounts::new(store.clone());
         assert_eq!(
-            accounts.create(42, " ", None, 9).await,
+            accounts
+                .create(42, " ", None, 9, &[CurrencySetup::zero(1, true)])
+                .await,
             Err(AccountError::InvalidInput)
         );
         assert_eq!(
-            accounts.create(42, "Wallet", None, 0).await,
+            accounts
+                .create(42, "Wallet", None, 0, &[CurrencySetup::zero(1, true)])
+                .await,
             Err(AccountError::InvalidInput)
         );
         assert_eq!(accounts.get(42, 0).await, Err(AccountError::InvalidInput));
@@ -326,7 +483,15 @@ mod tests {
         );
         assert!(store.0.lock().unwrap().is_empty());
         assert_eq!(
-            accounts.create(42, " Wallet ", Some(" Cash "), 9).await,
+            accounts
+                .create(
+                    42,
+                    " Wallet ",
+                    Some(" Cash "),
+                    9,
+                    &[CurrencySetup::zero(1, true)]
+                )
+                .await,
             Err(AccountError::Storage)
         );
         assert_eq!(accounts.get(42, 7).await, Err(AccountError::NotFound));
@@ -337,7 +502,8 @@ mod tests {
                     AccountFilter {
                         category: Some("savings".into()),
                         account_type_id: Some(9),
-                        status: Some(AccountStatus::Inactive)
+                        status: Some(AccountStatus::Inactive),
+                        currency_id: None,
                     }
                 )
                 .await,
