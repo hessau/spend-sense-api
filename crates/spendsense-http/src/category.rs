@@ -343,6 +343,7 @@ mod tests {
             profiles: None,
             oidc: None,
             reference_data: None,
+            accounts: None,
             categories: Some(Arc::new(Categories::new(Arc::new(Store)))),
         });
         // This fixture exercises routing/extraction, not JWT verification.

@@ -7,13 +7,14 @@ use utoipa_scalar::{Scalar, Servable};
 #[openapi(
     info(
         title = "SpendSense API", version = "0.1.0",
-        description = "All API responses carry a server-generated x-request-id header. JSON successes use data; errors use error with code, message, request_id, and optional fields. Unknown routes return 404 not_found; unsupported methods return 405 method_not_allowed. Profile GET/POST allow pending users; future protected resources enforce 403 profile_required. The API never redirects to onboarding. Use an Auth0 RS256 access token, not an ID token."
+        description = "All API responses carry a server-generated x-request-id header. JSON successes use data; errors use error with code, message, request_id, and optional fields. Unknown routes return 404 not_found; unsupported methods return 405 method_not_allowed. Profile GET/POST allow pending users; Category, reference-data and account resources enforce 403 profile_required. The API never redirects to onboarding. Use an Auth0 RS256 access token, not an ID token."
     ),
-    paths(crate::live, crate::ready, crate::profile::get_profile, crate::profile::complete_profile),
+    paths(crate::live, crate::ready, crate::profile::get_profile, crate::profile::complete_profile, crate::account::list, crate::account::create, crate::account::detail, crate::account::update, crate::account::deactivate, crate::account::reactivate, crate::account::close),
     modifiers(&BearerSecurity),
     tags(
         (name = "Health", description = "Public process/database checks"),
-        (name = "Profile", description = "Authenticated provisioning/completion")
+        (name = "Profile", description = "Authenticated provisioning/completion"),
+        (name = "Accounts", description = "Caller-owned financial account metadata and lifecycle")
     )
 )]
 struct ApiDoc;

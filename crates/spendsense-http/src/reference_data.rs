@@ -138,6 +138,7 @@ mod tests {
             oidc: None,
             categories: None,
             reference_data: Some(Arc::new(ReferenceData::new(Arc::new(FakeStore { fail })))),
+            accounts: None,
         })
     }
 

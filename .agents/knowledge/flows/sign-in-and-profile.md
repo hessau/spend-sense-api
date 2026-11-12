@@ -1,6 +1,6 @@
 # Sign-in and local profile onboarding
 
-Last verified: 2026-10-03
+Last verified: 2026-11-09
 
 The current API has no credential or password endpoint. The local [profile test page](../../../dev/profile-test.html) sends the browser to Auth0 Universal Login using authorization code with PKCE. It creates a random verifier and state, stores them temporarily in session storage, requests the configured API audience and `openid profile email` scopes, then checks the returned state and exchanges the code for an access token. It keeps the token in the page's input field and sends it as `Authorization: Bearer ...` to the profile routes. The page can also accept a pasted token. This page is served only when `APP_ENV=local` by [`main`](../../../crates/spendsense-http/src/main.rs).
 
@@ -12,4 +12,6 @@ The browser calls [GET /v1/me/profile](../api/endpoints/get__v1__me__profile.md)
 
 Every guarded request checks the persisted user's completeness. Only authenticated profile GET and POST can proceed while fields are missing; other guarded routes receive JSON `403 profile_required` without a redirect. The frontend decides whether and where to navigate after `needs_profile` or `profile_required`. This is verified by [middleware tests](../../../crates/spendsense-http/src/auth.rs); category routes are now registered under the same gate; its category paths are covered by the predicate test and router composition.
 
-The [HTTP router](../../../crates/spendsense-http/src/lib.rs) registers health, profile GET/POST, currency/account-type reference data, and five protected category-management endpoints. See [category rules](../domains/categories/rules.md) and [GET categories](../api/endpoints/get__v1__categories.md). Accounts and transactions remain future work; sign-in/profile provisioning behavior is unchanged. Verification on 2026-10-03: the full workspace tests passed; no live Auth0 tenant was tested.
+The [HTTP router](../../../crates/spendsense-http/src/lib.rs) registers health, profile GET/POST, currency/account-type reference data, and five protected category-management endpoints. See [category rules](../domains/categories/rules.md) and [GET categories](../api/endpoints/get__v1__categories.md). Account metadata/lifecycle is implemented; currencies/transactions remain future work. Sign-in/profile provisioning behavior is unchanged. Verification on 2026-10-03: the full workspace tests passed; no live Auth0 tenant was tested.
+
+After profile completion, [account creation](../api/endpoints/post__v1__accounts.md) resolves the active current self Person and assigns it server-side. It returns 409 self_person_required when the Person is missing/inactive/deleted; it never creates another Person as a fallback. Financial accounts are separate from local login provisioning. All account routes share the existing completed-profile gate. See [rules](../domains/accounts/rules.md), [HTTP](../../../crates/spendsense-http/src/account.rs) and [adapter](../../../crates/spendsense-postgres/src/account.rs).

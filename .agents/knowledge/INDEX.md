@@ -6,6 +6,14 @@ As discovery questions are answered, list each new page below under its area wit
 
 ## API
 
+- [GET /v1/accounts](api/endpoints/get__v1__accounts.md) — Account metadata/lifecycle contract.
+- [POST /v1/accounts](api/endpoints/post__v1__accounts.md) — Account metadata/lifecycle contract.
+- [GET /v1/accounts/{accountId}](api/endpoints/get__v1__accounts__param-accountid.md) — Account metadata/lifecycle contract.
+- [PATCH /v1/accounts/{accountId}](api/endpoints/patch__v1__accounts__param-accountid.md) — Account metadata/lifecycle contract.
+- [POST /v1/accounts/{accountId}/deactivate](api/endpoints/post__v1__accounts__param-accountid__deactivate.md) — Account metadata/lifecycle contract.
+- [POST /v1/accounts/{accountId}/reactivate](api/endpoints/post__v1__accounts__param-accountid__reactivate.md) — Account metadata/lifecycle contract.
+- [POST /v1/accounts/{accountId}/close](api/endpoints/post__v1__accounts__param-accountid__close.md) — Account metadata/lifecycle contract.
+
 - [GET /v1/currencies](api/endpoints/get__v1__currencies.md) — Authenticated shared currency options.
 - [GET /v1/account-types](api/endpoints/get__v1__account-types.md) — Authenticated shared account-type options.
 - [API response documentation coverage](api/documentation-coverage.md) — Generated schemas, operation coverage and maintenance limits.
@@ -22,6 +30,8 @@ As discovery questions are answered, list each new page below under its area wit
 
 ## Domains
 
+- [Account rules](domains/accounts/rules.md) — Ownership, metadata, filtering and terminal closure.
+
 - [Category rules](domains/categories/rules.md) — Ownership, names, lifecycle and compatibility.
 
 ## Flows
@@ -29,6 +39,8 @@ As discovery questions are answered, list each new page below under its area wit
 - [Sign-in and local profile onboarding](flows/sign-in-and-profile.md) — Auth0 browser login, first-request account provisioning, completion gate, and self Person creation.
 
 ## Data
+
+- [Account storage](data/tables/account.md) — Schema, owner traversal, locks and preservation.
 
 - [Category storage](data/tables/category.md) — Tables, seeds and constraints.
 

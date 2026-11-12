@@ -2,6 +2,8 @@
 
 Plans created with the [planning skill](../skills/planning/SKILL.md) are listed here. Each entry should link to the plan, show its status, and give a one-line purpose.
 
+- [BE-07: Account management](be-07-account-management.md) — **Complete (metadata/lifecycle increment)**; self-Person ownership, transactional/savings/type/status filters, seven protected operations and terminal closure. Verified 2026-11-09 with 32 unit tests, six database tests, formatting and Clippy. Currencies/balances remain BE-08/09 dependencies; live Auth0/new Scalar browser checks are unverified.
+
 - [Generated API documentation with Utoipa and Scalar](api-documentation.md) — **Complete**; generated HTTP schemas, explicit endpoint/error contracts, public Scalar UI, and verification. Live Auth0 browser testing remains unverified.
 
 - [Automatic account provisioning and linked Person creation](automatic-account-provisioning.md) — **In progress**; first-request local account creation, per-request completion gate, existing POST profile completion, and one linked self Person. The API returns JSON and leaves navigation to the frontend.

@@ -1,3 +1,5 @@
+mod account;
+use spendsense_app::account::Accounts;
 mod auth;
 mod category;
 pub mod config;
@@ -38,6 +40,7 @@ pub struct AppState {
     oidc: Option<Arc<Oidc>>,
     categories: Option<Arc<Categories>>,
     reference_data: Option<Arc<ReferenceData>>,
+    accounts: Option<Arc<Accounts>>,
 }
 
 pub fn router(readiness: Arc<Readiness>) -> Router {
@@ -48,6 +51,7 @@ pub fn router(readiness: Arc<Readiness>) -> Router {
             oidc: None,
             categories: None,
             reference_data: None,
+            accounts: None,
         }),
         Router::new(),
     )
@@ -59,6 +63,7 @@ pub fn router_with_auth(
     oidc: Arc<Oidc>,
     categories: Arc<Categories>,
     reference_data: Arc<ReferenceData>,
+    accounts: Arc<Accounts>,
 ) -> Router {
     let state = Arc::new(AppState {
         readiness,
@@ -66,6 +71,7 @@ pub fn router_with_auth(
         oidc: Some(oidc),
         categories: Some(categories),
         reference_data: Some(reference_data),
+        accounts: Some(accounts),
     });
     let protected = Router::new()
         .route(
@@ -73,6 +79,7 @@ pub fn router_with_auth(
             get(profile::get_profile).post(profile::complete_profile),
         )
         .merge(category::routes())
+        .merge(account::routes())
         .route("/v1/currencies", get(reference_data::currencies))
         .route("/v1/account-types", get(reference_data::account_types))
         .route_layer(middleware::from_fn_with_state(
@@ -194,6 +201,46 @@ mod tests {
         }
     }
 
+    struct UnusedAccounts;
+    #[async_trait]
+    impl spendsense_app::account::AccountStore for UnusedAccounts {
+        async fn list(
+            &self,
+            _: i64,
+            _: spendsense_app::account::AccountFilter,
+        ) -> Result<Vec<spendsense_app::account::Account>, spendsense_app::account::AccountError>
+        {
+            unreachable!()
+        }
+        async fn get(
+            &self,
+            _: i64,
+            _: i64,
+        ) -> Result<Option<spendsense_app::account::Account>, spendsense_app::account::AccountError>
+        {
+            unreachable!()
+        }
+        async fn create(
+            &self,
+            _: i64,
+            _: &str,
+            _: Option<&str>,
+            _: i64,
+        ) -> Result<spendsense_app::account::Account, spendsense_app::account::AccountError>
+        {
+            unreachable!()
+        }
+        async fn change(
+            &self,
+            _: i64,
+            _: i64,
+            _: spendsense_app::account::AccountChange,
+        ) -> Result<spendsense_app::account::Account, spendsense_app::account::AccountError>
+        {
+            unreachable!()
+        }
+    }
+
     struct UnusedCategories;
     #[async_trait]
     impl spendsense_app::category::CategoryStore for UnusedCategories {
@@ -285,6 +332,7 @@ mod tests {
             Arc::new(crate::oidc::test_stub()),
             Arc::new(Categories::new(Arc::new(UnusedCategories))),
             Arc::new(ReferenceData::new(Arc::new(TestReferenceData))),
+            Arc::new(Accounts::new(Arc::new(UnusedAccounts))),
         );
         let missing = app
             .clone()
@@ -326,6 +374,13 @@ mod tests {
             .unwrap();
         assert_eq!(invalid.status(), StatusCode::UNAUTHORIZED);
         for (method, uri) in [
+            ("GET", "/v1/accounts"),
+            ("POST", "/v1/accounts"),
+            ("GET", "/v1/accounts/1"),
+            ("PATCH", "/v1/accounts/1"),
+            ("POST", "/v1/accounts/1/deactivate"),
+            ("POST", "/v1/accounts/1/reactivate"),
+            ("POST", "/v1/accounts/1/close"),
             ("GET", "/v1/categories"),
             ("POST", "/v1/categories"),
             ("PATCH", "/v1/categories/1"),
@@ -475,6 +530,7 @@ mod tests {
                 oidc: None,
                 categories: None,
                 reference_data: None,
+                accounts: None,
             }),
             Router::new().route("/sample", post(sample)),
         );
@@ -521,6 +577,7 @@ mod tests {
                 oidc: None,
                 categories: None,
                 reference_data: None,
+                accounts: None,
             }),
             Router::new().route("/fails", get(fails)),
         );
@@ -583,6 +640,7 @@ mod tests {
             Arc::new(crate::oidc::test_stub()),
             Arc::new(Categories::new(Arc::new(UnusedCategories))),
             Arc::new(ReferenceData::new(Arc::new(TestReferenceData))),
+            Arc::new(Accounts::new(Arc::new(UnusedAccounts))),
         );
         for path in ["/docs", "/openapi.json"] {
             let response = app
@@ -657,7 +715,7 @@ mod tests {
         let spec = json(response).await;
         assert_eq!(spec["openapi"], "3.1.0");
         assert_local_references(&spec, &spec);
-        assert_eq!(spec["paths"].as_object().unwrap().len(), 3);
+        assert_eq!(spec["paths"].as_object().unwrap().len(), 8);
         let expected = [
             ("/v1/health/live", "get", vec!["200"]),
             ("/v1/health/ready", "get", vec!["200", "503"]),
@@ -709,7 +767,86 @@ mod tests {
                 .count()
             })
             .sum();
-        assert_eq!(operation_count, 4);
+        assert_eq!(operation_count, 11);
+        for (path, method, statuses) in [
+            (
+                "/v1/accounts",
+                "get",
+                vec!["200", "400", "401", "403", "500"],
+            ),
+            (
+                "/v1/accounts",
+                "post",
+                vec!["201", "400", "401", "403", "409", "500"],
+            ),
+            (
+                "/v1/accounts/{accountId}",
+                "get",
+                vec!["200", "400", "401", "403", "404", "500"],
+            ),
+            (
+                "/v1/accounts/{accountId}",
+                "patch",
+                vec!["200", "400", "401", "403", "404", "409", "500"],
+            ),
+            (
+                "/v1/accounts/{accountId}/deactivate",
+                "post",
+                vec!["200", "400", "401", "403", "404", "409", "500"],
+            ),
+            (
+                "/v1/accounts/{accountId}/reactivate",
+                "post",
+                vec!["200", "400", "401", "403", "404", "409", "500"],
+            ),
+            (
+                "/v1/accounts/{accountId}/close",
+                "post",
+                vec!["200", "400", "401", "403", "404", "500"],
+            ),
+        ] {
+            let operation = &spec["paths"][path][method];
+            assert_eq!(
+                operation["security"],
+                serde_json::json!([{"bearer_auth":[]}])
+            );
+            let mut actual: Vec<_> = operation["responses"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            actual.sort();
+            assert_eq!(actual, statuses);
+        }
+        for name in ["CreateAccount", "UpdateAccount"] {
+            assert_eq!(
+                spec["components"]["schemas"][name]["additionalProperties"],
+                false
+            );
+        }
+        let update = &spec["components"]["schemas"]["UpdateAccount"];
+        assert!(
+            update
+                .get("required")
+                .is_none_or(|r| r.as_array().unwrap().is_empty())
+        );
+        let alias = &update["properties"]["alias"];
+        assert!(
+            alias["type"]
+                .as_array()
+                .is_some_and(|types| types.contains(&serde_json::json!("null")))
+        );
+        let response = &spec["components"]["schemas"]["AccountResponse"];
+        assert!(
+            response["required"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!("alias"))
+        );
+        for excluded in ["person_id", "currencies", "balance"] {
+            assert!(response["properties"].get(excluded).is_none());
+        }
         assert_eq!(
             spec["components"]["securitySchemes"]["bearer_auth"]["scheme"],
             "bearer"

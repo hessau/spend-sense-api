@@ -89,3 +89,23 @@ After setting `AUTH0_CLIENT_ID`, restart the API and open the API-served page. C
 ## Tests
 
 Run `make test` to start the PostgreSQL Docker container, ensure a separate `spendsense_test` database exists, and run `cargo test --workspace --locked` against it. Local application data remains in `spendsense`. The target loads `.env` when present and uses `TEST_DATABASE_URL` for tests; set that variable to override the default. SQLx creates a disposable database for the integration test and removes it after a successful run. The PostgreSQL user needs permission to create databases. Run `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets --locked -- -D warnings` for the other workspace checks.
+
+## Account metadata and lifecycle (BE-07 increment)
+
+All seven operations require a Bearer access token and a completed profile:
+GET/POST `/v1/accounts`, GET/PATCH `/v1/accounts/{accountId}`, and POST
+`/v1/accounts/{accountId}/deactivate`, `/reactivate`, `/close`.
+
+Create accepts `{"name":"Wallet","alias":null,"account_type_id":2}`; retrieve
+the real type ID from `/v1/account-types`. The server assigns the active self
+Person. PATCH accepts name, alias and type ID; omitted alias is preserved,
+null/blank clears it. Ownership and status fields are rejected in request DTOs.
+List filters combine `category=transactional|savings`, `account_type_id` and
+`status=active|inactive|closed`; default includes all statuses, ordered by name/ID.
+Missing and foreign accounts share 404. Closure is terminal and preserves the
+row; repeated lifecycle operations are idempotent. Closed metadata is read-only.
+
+Responses contain metadata only, with no currencies or balances. BE-08/09 must
+add currency setup/filtering, opening adjustments and ledger-derived balances;
+BE-08 also needs an upgrade policy for metadata-only accounts. See the
+[account rules](.agents/knowledge/domains/accounts/rules.md) and generated API docs.

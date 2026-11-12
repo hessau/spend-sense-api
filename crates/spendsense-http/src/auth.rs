@@ -263,6 +263,11 @@ mod tests {
         assert!(profile_required(&pending, "/v1/account-types"));
         assert!(!profile_required(&complete, "/v1/accounts"));
         for path in [
+            "/v1/accounts",
+            "/v1/accounts/1",
+            "/v1/accounts/1/deactivate",
+            "/v1/accounts/1/reactivate",
+            "/v1/accounts/1/close",
             "/v1/categories",
             "/v1/categories/1",
             "/v1/categories/1/deactivate",

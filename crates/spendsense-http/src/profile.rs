@@ -209,6 +209,7 @@ mod tests {
             oidc: None,
             categories: None,
             reference_data: None,
+            accounts: None,
         });
         let profile = AuthenticatedProfile {
             identity: Identity {
