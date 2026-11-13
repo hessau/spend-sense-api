@@ -211,6 +211,8 @@ mod tests {
             reference_data: None,
             accounts: None,
             transactions: None,
+            transfers: None,
+            dashboard: None,
         });
         let profile = AuthenticatedProfile {
             identity: Identity {

@@ -19,3 +19,5 @@ See [transaction rules](../transactions/rules.md) and [historical reference test
 Sources: [application model/use cases](../../../../crates/spendsense-app/src/category.rs), [owner-scoped PostgreSQL adapter](../../../../crates/spendsense-postgres/src/category.rs), [HTTP contracts/tests](../../../../crates/spendsense-http/src/category.rs), [real database tests](../../../../crates/spendsense-postgres/tests/categories.rs), [category storage](../../data/tables/category.md).
 
 Verification: application boundary tests, routed HTTP tests and real PostgreSQL integration tests passed. Bearer rejection is tested on all five routes; pending-profile behavior is checked through the existing gate predicate and router composition. No live Auth0 tenant or deployed environment was tested.
+
+Category responses include caller-scoped live transaction_count, preserving closed/inactive account history. Shared counts never include other users. Verified by transfers_reporting database tests.

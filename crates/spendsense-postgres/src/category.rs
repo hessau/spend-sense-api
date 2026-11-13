@@ -3,7 +3,7 @@ use async_trait::async_trait;
 use spendsense_app::category::{
     Category, CategoryChange, CategoryError, CategoryFilter, CategoryStore, CategoryType,
 };
-type Row = (i64, Option<i64>, String, String, String, bool);
+type Row = (i64, Option<i64>, String, String, String, bool, i64);
 fn decode(row: Row) -> Result<Category, CategoryError> {
     let active = match row.4.as_str() {
         "active" => true,
@@ -17,6 +17,7 @@ fn decode(row: Row) -> Result<Category, CategoryError> {
         kind: CategoryType::parse(&row.3).map_err(|_| CategoryError::Storage)?,
         active,
         is_system: row.5,
+        transaction_count: row.6,
     })
 }
 fn map_error(error: sqlx::Error) -> CategoryError {
@@ -42,7 +43,7 @@ impl CategoryStore for Postgres {
         filter: CategoryFilter,
     ) -> Result<Vec<Category>, CategoryError> {
         let rows: Vec<Row> = sqlx::query_as(
-            "SELECT id,user_id,name,type,status,is_system FROM category
+            "SELECT id,user_id,name,type,status,is_system,(SELECT count(*) FROM financial_transaction ft JOIN account a ON a.id=ft.account_id JOIN person p ON p.id=a.person_id WHERE ft.category_id=category.id AND ft.deleted_at IS NULL AND a.deleted_at IS NULL AND p.deleted_at IS NULL AND p.user_id=$1) FROM category
              WHERE deleted_at IS NULL AND (is_system OR user_id=$1)
              AND ($2::text IS NULL OR type=$2) AND ($3::text IS NULL OR status=$3)
              ORDER BY type,lower(name),is_system DESC,id",
@@ -57,7 +58,7 @@ impl CategoryStore for Postgres {
     }
     async fn visible(&self, owner: i64, id: i64) -> Result<Option<Category>, CategoryError> {
         let row: Option<Row> = sqlx::query_as(
-            "SELECT id,user_id,name,type,status,is_system FROM category
+            "SELECT id,user_id,name,type,status,is_system,(SELECT count(*) FROM financial_transaction ft JOIN account a ON a.id=ft.account_id JOIN person p ON p.id=a.person_id WHERE ft.category_id=category.id AND ft.deleted_at IS NULL AND a.deleted_at IS NULL AND p.deleted_at IS NULL AND p.user_id=$2) FROM category
              WHERE id=$1 AND deleted_at IS NULL AND (is_system OR user_id=$2)",
         )
         .bind(id)
@@ -75,7 +76,7 @@ impl CategoryStore for Postgres {
     ) -> Result<Category, CategoryError> {
         let row: Row = sqlx::query_as(
             "INSERT INTO category(user_id,name,type) VALUES ($1,$2,$3)
-             RETURNING id,user_id,name,type,status,is_system",
+             RETURNING id,user_id,name,type,status,is_system,0::bigint",
         )
         .bind(owner)
         .bind(name)
@@ -92,7 +93,7 @@ impl CategoryStore for Postgres {
         change: CategoryChange,
     ) -> Result<Category, CategoryError> {
         let mut tx = self.pool.begin().await.map_err(map_error)?;
-        let row:Option<Row>=sqlx::query_as("SELECT id,user_id,name,type,status,is_system FROM category WHERE id=$1 AND deleted_at IS NULL AND (is_system OR user_id=$2) FOR UPDATE")
+        let row:Option<Row>=sqlx::query_as("SELECT id,user_id,name,type,status,is_system,(SELECT count(*) FROM financial_transaction ft JOIN account a ON a.id=ft.account_id JOIN person p ON p.id=a.person_id WHERE ft.category_id=category.id AND ft.deleted_at IS NULL AND a.deleted_at IS NULL AND p.deleted_at IS NULL AND p.user_id=$2) FROM category WHERE id=$1 AND deleted_at IS NULL AND (is_system OR user_id=$2) FOR UPDATE")
             .bind(id).bind(owner).fetch_optional(&mut *tx).await.map_err(map_error)?;
         let current = decode(row.ok_or(CategoryError::NotFound)?)?;
         if current.is_system {
@@ -121,7 +122,7 @@ impl CategoryStore for Postgres {
              updated_at=CASE WHEN name IS DISTINCT FROM COALESCE($3::text,name)
              OR status IS DISTINCT FROM COALESCE($4::text,status) OR type IS DISTINCT FROM COALESCE($5::text,type) THEN now() ELSE updated_at END
              WHERE id=$1 AND user_id=$2 AND NOT is_system AND deleted_at IS NULL
-             RETURNING id,user_id,name,type,status,is_system")
+             RETURNING id,user_id,name,type,status,is_system,(SELECT count(*) FROM financial_transaction ft JOIN account a ON a.id=ft.account_id JOIN person p ON p.id=a.person_id WHERE ft.category_id=category.id AND ft.deleted_at IS NULL AND a.deleted_at IS NULL AND p.deleted_at IS NULL AND p.user_id=$2)")
             .bind(id).bind(owner).bind(name).bind(status).bind(kind)
             .fetch_optional(&mut *tx).await.map_err(map_error)?;
         let result = decode(row.ok_or(CategoryError::NotFound)?)?;

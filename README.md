@@ -148,8 +148,8 @@ and rerun startup migrations using your usual PostgreSQL administration workflow
 Do not reset a database containing data you need to keep. `make test` uses isolated
 SQLx databases and does not reset application data.
 
-Nonzero balances must remain active until BE-09 adjustments or BE-10 transfers can
-bring them to zero. Public transaction CRUD/history is pending BE-09. See the
+Nonzero balances must remain active until adjustments or transfers bring them to zero.
+Public transaction CRUD/history is available under `/v1/transactions`. See the
 [account rules](.agents/knowledge/domains/accounts/rules.md) and generated `/docs`.
 
 ## Transactions (BE-09)
@@ -193,7 +193,7 @@ PATCH uses absolute values. Omitted fields retain their values; null clears only
 {"type":"adjustment","category_id":null,"adjustment_direction":"decrease"}
 ```
 
-No-op updates preserve `updated_at`. Concurrent PATCH uses the last committed edit; there is no version/If-Match precondition. Unknown input fields (including ownership, opening and audit fields) are rejected. Description is trimmed, 1–300 Unicode scalar values with no controls; optional notes allow newlines, reject NUL, and are limited to 4,000 scalar values. Transaction dates require RFC3339 offsets and are returned/stored as UTC instants. Reporting timezone/calendar boundaries remain a BE-11 decision.
+No-op updates preserve `updated_at`. Concurrent PATCH uses the last committed edit; there is no version/If-Match precondition. Unknown input fields (including ownership, opening and audit fields) are rejected. Description is trimmed, 1–300 Unicode scalar values with no controls; optional notes allow newlines, reject NUL, and are limited to 4,000 scalar values. Transaction dates require RFC3339 offsets and are returned/stored as UTC instants. Reporting boundaries use UTC; clients send explicit RFC3339 offsets.
 
 List filters are optional and combine with AND: `account_id`, `currency_id`, `category_id`, `type`, `from` (inclusive instant), `to` (exclusive instant). Date-only values and `from >= to` are invalid. All IDs are positive. Example:
 
@@ -203,6 +203,110 @@ GET /v1/transactions?account_id=1&currency_id=1&type=expense&category_id=5&from=
 
 `limit` defaults to 50 (1–100); `offset` defaults to 0 (nonnegative i64). `sort` is `date_desc` (default) or `date_asc`; ties use transaction ID in the same direction. Foreign account/category filters return empty results. Deleted rows never appear. The list returns `{"data":[...],"pagination":{"limit":50,"offset":0,"has_more":true}}`; no total count. Offset pages can shift during concurrent inserts/edits/deletions; clients should refresh after mutations.
 
-Validation/extraction errors return 400; missing/foreign resources 404; lifecycle, opening, category-history, idempotency and bounded concurrent-move conflicts 409. The existing 401/403 profile guard and 500 envelope apply. Generated details and schemas are available at `/docs` and `/openapi.json`. Dashboard/report endpoints and transfers remain later increments; reports must exclude deleted rows and exclude adjustments from income/expense totals.
+Validation/extraction errors return 400; missing/foreign resources 404; lifecycle, opening, category-history, idempotency and bounded concurrent-move conflicts 409. The existing 401/403 profile guard and 500 envelope apply. Generated details and schemas are available at `/docs` and `/openapi.json`. Transfers and dashboard reporting are available as documented below. Reports exclude deleted rows, transfers and adjustments from income/expense totals.
 
 Verify with the existing PostgreSQL test setup (`make test`), `cargo fmt --all -- --check`, and `cargo clippy --workspace --all-targets --locked -- -D warnings`. The transaction suite covers exact reconciliation, two-owner isolation, filters/pagination, original-snapshot retries, lifecycle/category races, pre-BE09 migration preservation, and query plans over 20,000 synthetic rows. Test databases are isolated; live Auth0/frontend deployment is not established by these checks.
+
+
+## Transfers
+
+All four operations require a completed authenticated profile:
+
+| Method | Route | Result |
+| --- | --- | --- |
+| POST | `/v1/transfers` | 201 transfer or original create snapshot replay |
+| GET | `/v1/transfers/{transferId}` | 200 transfer |
+| PATCH | `/v1/transfers/{transferId}` | 200 updated transfer |
+| DELETE | `/v1/transfers/{transferId}` | 204; repeated owned deletion succeeds |
+
+Create requires exactly one `Idempotency-Key` header, with the same syntax as ordinary
+transactions. Keys are durable and scoped to the user and operation (`transfers` has
+its own namespace). Normalized amounts, rates and UTC instants compare semantically.
+Identical retries return the original create snapshot even after editing/deletion;
+changed content returns 409 `idempotency_conflict`. Failed operations retain no receipt.
+
+```json
+{
+  "source_account_id": 1,
+  "source_currency_id": 1,
+  "source_amount": "100.00",
+  "destination_account_id": 2,
+  "destination_currency_id": 2,
+  "destination_amount": "5.00",
+  "exchange_rate": "0.05",
+  "transfer_date": "2026-11-13T10:00:00-06:00",
+  "description": "Move to savings",
+  "notes": null
+}
+```
+
+Both amounts and the exchange rate are required decimal strings. Rates mean destination
+units per source unit, with up to ten decimal places and a value greater than zero and
+less than 10^10. The destination amount must equal source amount times rate, rounded
+half up to the destination currency's decimal places. Same-currency transfers require
+equal amounts and a rate of 1. Both accounts must be different, owned and active, with
+active currency positions and an active self Person; negative resulting balances are
+allowed. Monetary amounts obey the same positive/precision rules as transactions.
+
+PATCH merges provided fields into the current transfer and validates the complete
+result. Omission retains fields; explicit null clears only description and notes.
+An empty patch, unknown fields and null required fields return 400. Descriptions are
+optional trimmed text, 1–300 characters when supplied; notes allow at most 4,000.
+Dates require an RFC3339 offset. Results use `data`, containing the request fields plus
+`id`, `source_transaction_id`, `destination_transaction_id`, `created_at`, `updated_at`.
+Decimal values are strings and timestamps are UTC.
+
+Each operation commits both `transfer_out`/`transfer_in` movements atomically. History
+includes each movement's nullable `transfer_id`, allowing the client to open the combined
+operation. History type filters accept both movement types. Ordinary transaction create
+cannot create movements; ordinary PATCH/DELETE rejects them with 409 `transfer_immutable`.
+Edit or delete through the transfer endpoint. All old and new positions must be writable
+for transfer edits/deletion. Missing/foreign resources return 404, invalid input/rates 400,
+lifecycle conflicts 409, and storage failure 500. Financial request failures emit a
+structured warning without amounts, tokens or notes. A failed transfer changes no balances.
+
+## Dashboard
+
+`GET /v1/dashboard/summary` requires a completed authenticated profile. Optional
+`account_id`, `currency_id`, `from`, and `to` combine with AND. Positive IDs are required;
+foreign IDs produce empty results. Dates require RFC3339 offsets, `from` is inclusive,
+`to` exclusive, and `from < to`. Omitted dates mean all recorded history; calendar-day
+selectors should send their selected UTC boundaries. Unknown query parameters return 400.
+
+The 200 `data` object contains:
+
+- `timezone`: `UTC`.
+- `account_balances`: current lifetime balances for active account/currency positions,
+  with `account_id`, `currency_id`, `currency_code`, `balance`.
+- `balances_by_currency`: sums of those positions by currency, with `currency_id`,
+  `currency_code`, `balance`. Different currencies are never combined.
+- `period_totals`: `currency_id`, `currency_code`, `income`, `expenses` for the period.
+- `spending_by_category`: `category_id`, `category_name`, `currency_id`, `amount`.
+- `recent_transactions`: at most ten matching transactions, newest date/ID first,
+  with the same fields as transaction history.
+
+Account/currency filters apply to every component. Date filters apply to period totals,
+category spending and recent transactions; current balances always use lifetime history.
+Period data includes historical inactive/closed accounts and inactive currencies/categories.
+Soft-deleted movements are excluded everywhere. Transfers and adjustments affect balances
+but never income, expense or category spending. Currencies with matching non-income/expense
+movements can appear with zero income/expense totals. An empty dataset returns empty arrays.
+All monetary values are decimal strings. One repeatable-read snapshot keeps all components
+consistent during concurrent writes. The route uses standard 400/401/403/500 envelopes.
+
+Category responses also expose `transaction_count`: the caller's live associated transactions,
+including historical closed/inactive accounts, excluding deleted records. Shared-category
+counts never include other users' transactions. Account details can load recent history via
+`GET /v1/transactions?account_id=...&limit=10`.
+
+The forward migration `20261113000000_transfers.sql` adds transfer ownership, pair foreign
+keys, exact amounts/rates, immutable links, one movement per direction, deferred complete-pair
+validation and durable receipts. Existing transaction indexes cover dashboard/history filters;
+`transfer(user_id,id)` supports transfer ownership traversal. No existing finance data is reset.
+
+Verification on 2026-11-13: PostgreSQL 16.4 integration tests cover CRUD/reconciliation,
+two-user isolation, concurrent retries, rollback on second-movement failures, precision,
+historical filters, category counts and database constraints. A local 20,000-movement fixture
+measured dashboard 13 ms and list 1 ms, with an indexed history query; these figures are
+observations, not deployment latency guarantees. Live Auth0 and frontend/deployed integration
+remain unverified.

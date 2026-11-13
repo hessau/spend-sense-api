@@ -22,6 +22,19 @@ fn kind_schema() -> utoipa::openapi::schema::Object {
         .enum_values(Some(["income", "expense", "adjustment"]))
         .build()
 }
+fn history_kind_schema() -> utoipa::openapi::schema::Object {
+    use utoipa::openapi::schema::{ObjectBuilder, Type};
+    ObjectBuilder::new()
+        .schema_type(Type::String)
+        .enum_values(Some([
+            "income",
+            "expense",
+            "adjustment",
+            "transfer_in",
+            "transfer_out",
+        ]))
+        .build()
+}
 fn direction_schema() -> utoipa::openapi::schema::Object {
     use utoipa::openapi::schema::{ObjectBuilder, SchemaType, Type};
     ObjectBuilder::new()
@@ -67,7 +80,7 @@ pub(crate) struct CreateTransaction {
     description: String,
     notes: Option<String>,
 }
-fn date(s: &str) -> Result<DateTime<Utc>, TransactionError> {
+pub(crate) fn date(s: &str) -> Result<DateTime<Utc>, TransactionError> {
     DateTime::parse_from_rfc3339(s)
         .map(|d| d.to_utc())
         .map_err(|_| TransactionError::InvalidInput)
@@ -108,7 +121,7 @@ impl ValidateInput for CreateTransaction {
 }
 // Deserialization runs only for present keys: explicit null is accepted only if T is Option.
 #[derive(Clone, Debug, Default)]
-enum Input<T> {
+pub(crate) enum Input<T> {
     #[default]
     Missing,
     Value(T),
@@ -119,7 +132,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Input<T> {
     }
 }
 impl<T> Input<T> {
-    fn optional(self) -> Option<T> {
+    pub(crate) fn optional(self) -> Option<T> {
         match self {
             Self::Missing => None,
             Self::Value(v) => Some(v),
@@ -127,7 +140,7 @@ impl<T> Input<T> {
     }
 }
 impl<T> Input<Option<T>> {
-    fn nullable(self) -> NullablePatch<T> {
+    pub(crate) fn nullable(self) -> NullablePatch<T> {
         match self {
             Self::Missing => NullablePatch::Keep,
             Self::Value(v) => NullablePatch::Set(v),
@@ -220,7 +233,7 @@ pub(crate) struct ListQuery {
     currency_id: Option<i64>,
     category_id: Option<i64>,
     #[serde(rename = "type")]
-    #[param(rename="type",schema_with=kind_schema)]
+    #[param(rename="type",schema_with=history_kind_schema)]
     kind: Option<String>,
     from: Option<String>,
     to: Option<String>,
@@ -240,7 +253,7 @@ impl ListQuery {
             kind: self
                 .kind
                 .as_deref()
-                .map(TransactionType::parse)
+                .map(TransactionType::parse_stored)
                 .transpose()?,
             from: self.from.as_deref().map(date).transpose()?,
             to: self.to.as_deref().map(date).transpose()?,
@@ -259,10 +272,12 @@ impl ListQuery {
 #[derive(Serialize, utoipa::ToSchema)]
 pub(crate) struct TransactionResponse {
     id: i64,
+    #[schema(required = true)]
+    transfer_id: Option<i64>,
     account_id: i64,
     currency_id: i64,
     #[serde(rename = "type")]
-    #[schema(schema_with=kind_schema)]
+    #[schema(schema_with=history_kind_schema)]
     kind: String,
     #[schema(required = true)]
     category_id: Option<i64>,
@@ -283,6 +298,7 @@ impl From<Transaction> for TransactionResponse {
         let v = t.fields;
         Self {
             id: t.id,
+            transfer_id: t.transfer_id,
             account_id: v.account_id,
             currency_id: v.currency_id,
             kind: v.kind.as_str().into(),
@@ -315,16 +331,16 @@ fn service(state: &AppState) -> &Transactions {
         .as_ref()
         .expect("transaction router has a service")
 }
-fn invalid(id: RequestId) -> ApiError {
+pub(crate) fn invalid(id: RequestId) -> ApiError {
     ApiError::validation(id, fields())
 }
-fn path_id(raw: &str, id: RequestId) -> Result<i64, ApiError> {
+pub(crate) fn path_id(raw: &str, id: RequestId) -> Result<i64, ApiError> {
     raw.parse::<i64>()
         .ok()
         .filter(|i| *i > 0)
         .ok_or_else(|| invalid(id))
 }
-fn key(headers: &HeaderMap, id: RequestId) -> Result<&str, ApiError> {
+pub(crate) fn key(headers: &HeaderMap, id: RequestId) -> Result<&str, ApiError> {
     if headers.get_all("idempotency-key").iter().count() != 1 {
         return Err(invalid(id));
     }
@@ -335,7 +351,8 @@ fn key(headers: &HeaderMap, id: RequestId) -> Result<&str, ApiError> {
     validate_key(key).map_err(|_| invalid(id))?;
     Ok(key)
 }
-fn map_error(e: TransactionError, id: RequestId) -> ApiError {
+pub(crate) fn map_error(e: TransactionError, id: RequestId) -> ApiError {
+    tracing::warn!(error = ?e, "financial request failed");
     let (status, code, message) = match e {
         TransactionError::InvalidInput => return invalid(id),
         TransactionError::Storage => return ApiError::internal(id),
@@ -366,6 +383,11 @@ fn map_error(e: TransactionError, id: RequestId) -> ApiError {
             StatusCode::CONFLICT,
             "currency_inactive",
             "Account currency is not active",
+        ),
+        TransactionError::TransferImmutable => (
+            StatusCode::CONFLICT,
+            "transfer_immutable",
+            "Use the transfer endpoint to change both movements",
         ),
         TransactionError::OpeningImmutable => (
             StatusCode::CONFLICT,
@@ -504,6 +526,7 @@ mod tests {
         .draft()
         .unwrap();
         Transaction {
+            transfer_id: None,
             id: 7,
             fields: d,
             is_opening_balance: false,
@@ -576,6 +599,8 @@ mod tests {
             reference_data: None,
             accounts: None,
             transactions: Some(Arc::new(Transactions::new(Arc::new(Store)))),
+            transfers: None,
+            dashboard: None,
         });
         let profile = AuthenticatedProfile {
             identity: Identity {

@@ -2,39 +2,27 @@
 
 Last verified: 2026-11-13
 
-The implemented backend includes **BE-01/BE-02/BE-04**, **BE-06 category management**, and the agreed **BE-07 account metadata/lifecycle increment** in [section 14.1 of the product requirements](../../../../spendsense-product-requirements.md). This is a code coverage assessment, not verification of a deployed Auth0 tenant or all deployment environments.
+Backend repository features BE-01–04 and BE-06–13 are implemented. BE-05 additional people
+management remains explicitly deferred. Live Auth0 tenant setup and frontend/deployed end-to-end
+acceptance remain external release checks; automated backend tests do not establish those criteria.
 
-| Requirement | Current code |
+| Workstream | Evidence |
 | --- | --- |
-| BE-01: Application foundation | Implemented: the [HTTP composition root](../../../../crates/spendsense-http/src/main.rs) loads environment configuration, connects to PostgreSQL, runs migrations, initializes OIDC, and starts the server. The [router](../../../../crates/spendsense-http/src/lib.rs) has liveness/readiness routes, request IDs, tracing, and JSON success/error envelopes. [Validation](../../../../crates/spendsense-http/src/validation.rs) and [CI](../../../../.github/workflows/backend.yml) are present. |
-| BE-02: OIDC integration and local profiles | Implemented in the backend: [OIDC validation](../../../../crates/spendsense-http/src/oidc.rs) checks JWT signature, issuer, audience, expiration, and subject; [auth middleware](../../../../crates/spendsense-http/src/auth.rs) resolves identities and obtains UserInfo email only for unknown identities; [profile routes](../../../../crates/spendsense-http/src/profile.rs) return and complete the local profile. The [PostgreSQL adapter](../../../../crates/spendsense-postgres/src/lib.rs) atomically provisions users and identities and creates one self Person on profile completion. See the [sign-in flow](../../flows/sign-in-and-profile.md) for details. |
-| BE-03: Authorization and ownership enforcement | Category ownership and cross-user isolation are implemented and tested; Account ownership is implemented in the metadata/lifecycle increment; people and transfer APIs remain pending; BE-09 transaction traversal is implemented. The [router](../../../../crates/spendsense-http/src/lib.rs) applies bearer authentication and the profile gate to categories. |
-| BE-04: Reference data | Implemented in code and automated tests: the [shared reference-data migration](../../../../crates/spendsense-postgres/migrations/20260930000000_reference_data.sql) seeds MXN/USD/EUR and Transactional/Savings; the [PostgreSQL adapter](../../../../crates/spendsense-postgres/src/lib.rs) reads active rows, and the [guarded GET routes](../../../../crates/spendsense-http/src/lib.rs) expose them to completed authenticated users. See [shared reference tables](../../data/tables/reference-data.md). A live Auth0 token request remains unverified. |
-| BE-05 | Linked self Person is implemented; people-management routes remain pending. |
-| BE-06 | [Category routes](../../../../crates/spendsense-http/src/category.rs) and [storage](../../../../crates/spendsense-postgres/src/category.rs) implement seeds, listing, personal creation/name-and-type updates/status transitions, owner isolation, active-name uniqueness and compatibility resolution. BE-09 adds locked transaction-write compatibility, category foreign keys and historical type-change protection; category counts remain deferred. See [rules](../../domains/categories/rules.md). |
-| BE-07 | Metadata/lifecycle foundation: server-assigned active self Person, owner-scoped reads/writes, type/category/status filters and terminal closure. BE-08 adds currency filtering/projections and exact ledger balances. See [account rules](../../domains/accounts/rules.md). |
-| BE-08 | Implemented: required currencies, primary invariant, lifecycle, opening adjustments and independent balances. |
-| BE-09 | Implemented transaction CRUD/history, exact signed balances, receipts and historical category guard; 39 unit tests and 20 real PostgreSQL tests passed; formatting and all-target Clippy passed on 2026-11-13. |
-| BE-10/11 | Transfers and dashboard/report endpoints remain pending. |
+| BE-01/02 | Configuration, migrations, health, request IDs, envelopes, OIDC verification, identity provisioning, pending profiles and atomic self Person creation. |
+| BE-03/04 | Owner-scoped records with two-user isolation; authenticated shared currency/account-type options managed by migrations. |
+| BE-06 | Categories, active-name uniqueness, lifecycle, historical type protection and caller-scoped transaction counts. |
+| BE-07/08 | Self-owned accounts, lifecycle, multi-currency setup, exactly one active primary, opening adjustments and ledger balances. |
+| BE-09 | Ordinary CRUD/history, direction/category rules, combined filters, deterministic pagination and durable receipts. |
+| BE-10 | Atomic transfer CRUD, exact amounts/rates, linked movements, owner isolation and original-snapshot replay. |
+| BE-11 | Snapshot-consistent dashboard balances, period totals, category spending and recent history, UTC filters and separate currency sums. |
+| BE-12/13 | Constraints/indexes, automated validation/ownership/reconciliation/concurrency/rollback/idempotency/history tests and representative performance measurements. |
 
-The repository includes a [local profile test page](../../../../dev/profile-test.html), but no frontend application or FE-01 through FE-14 deliverables. The external Auth0 API/SPA registration described in the [setup instructions](../../../../README.md) cannot be confirmed from repository code.
+Verification: 42 unit/HTTP tests and 25 real PostgreSQL tests pass on PostgreSQL 16.4.
+A 20,000-movement fixture measured dashboard 13 ms and list 1 ms with an indexed history query.
+These local measurements are not deployment guarantees. Docker was unresponsive, so tests used
+an isolated temporary PostgreSQL server at localhost:55432; no application data was reset.
 
-Verification on 2026-10-03: `make test` passed 28 unit tests and three PostgreSQL integration tests; `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets --locked -- -D warnings` passed. The [identity integration test](../../../../crates/spendsense-postgres/tests/database.rs) retains existing identity/profile coverage. The [category integration test](../../../../crates/spendsense-postgres/tests/categories.rs) verifies migration seeds/constraints, visibility, lifecycle, concurrent name conflicts, type edits and atomic rollback. [Routed HTTP tests](../../../../crates/spendsense-http/src/category.rs) verify extraction, validation, response/error contracts, caller ID and request IDs. Pending-profile coverage uses the existing gate predicate plus inspected router composition. No live Auth0 tenant or deployed environment was tested.
-
-## BE-03 ownership assessment
-
-
-The [Person migration](../../../../crates/spendsense-postgres/migrations/20260929000001_person.sql) gives each Person a required `user_id` foreign key and an index on it. [Profile completion](../../../../crates/spendsense-postgres/src/lib.rs) inserts the self Person using the authenticated local user's ID. This establishes the first ownership link, but a foreign key only ensures that a user exists; it does not check which authenticated user is making a request. The current PostgreSQL adapter has identity/profile, category and shared reference-data methods, and the migrations now include [Account](../../data/tables/account.md); BE-08 now provides an adjustment-only financial_transaction foundation; Transfer remains absent.
-
-Account and category adapters now enforce user-scoped reads and mutations with two-user integration coverage and identical missing/foreign 404s. To complete BE-03 as additional resource APIs arrive, add corresponding checks for Person-management and Transaction IDs through the ownership chain in the [requirements](../../../../spendsense-product-requirements.md). Check every referenced resource in multi-resource operations, including both transfer sides. Transaction traversal is implemented in BE-09 with two-owner database coverage.
-
-
-Integration includes public [Scalar/OpenAPI documentation](../../api/documentation-coverage.md) covering health/profile and all seven account operations plus four currency operations. Category and reference-data routes remain excluded.
-
-BE-07 verification on 2026-11-09: `make test` passed 32 unit tests and six PostgreSQL integration tests; formatting and workspace Clippy with warnings denied passed. Sources: [account application](../../../../crates/spendsense-app/src/account.rs), [HTTP](../../../../crates/spendsense-http/src/account.rs), [storage](../../../../crates/spendsense-postgres/src/account.rs) and [database tests](../../../../crates/spendsense-postgres/tests/accounts.rs). Runtime limits are recorded in the [plan](../../../plans/be-07-account-management.md). Earlier test counts above describe the pre-account baseline.
-
-BE-08 verification on 2026-11-12: 34 unit tests and nine PostgreSQL integration tests passed, including currency constraints/ownership/rollback/concurrency; formatting and Clippy with warnings denied passed. Public history APIs and HTTP contract tests are implemented by BE-09, and live Auth0 was not exercised. Sources: [application](../../../../crates/spendsense-app/src/account.rs), [HTTP](../../../../crates/spendsense-http/src/account.rs), [adapter](../../../../crates/spendsense-postgres/src/account.rs), [database tests](../../../../crates/spendsense-postgres/tests/accounts.rs).
-
-BE-09 source: [application](../../../../crates/spendsense-app/src/transaction.rs), [storage](../../../../crates/spendsense-postgres/src/transaction.rs), [HTTP](../../../../crates/spendsense-http/src/transaction.rs), [tests](../../../../crates/spendsense-postgres/tests/transactions.rs). Local tests include original snapshot retries, category/currency/account races and migration preservation. No live Auth0/frontend deployment claim.
-
-Final BE-09 verification on 2026-11-13: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, and `cargo test --workspace --locked` passed (39 unit tests, 20 PostgreSQL integration tests). No live Auth0 tenant/deployed frontend was tested.
+Sources: [requirements](../../../../spendsense-product-requirements.md),
+[rules](../../domains/transfers/rules.md),
+[tests](../../../../crates/spendsense-postgres/tests/transfers_reporting.rs),
+[HTTP contracts](../../../../README.md).

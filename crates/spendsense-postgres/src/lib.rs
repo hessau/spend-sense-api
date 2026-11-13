@@ -1,6 +1,8 @@
 mod account;
 mod category;
+mod dashboard;
 mod transaction;
+mod transfer;
 
 use async_trait::async_trait;
 use spendsense_app::{

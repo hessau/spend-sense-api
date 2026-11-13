@@ -7,11 +7,13 @@ use utoipa_scalar::{Scalar, Servable};
 #[openapi(
     info(
         title = "SpendSense API", version = "0.1.0",
-        description = "All API responses carry a server-generated x-request-id header. JSON successes use data; errors use error with code, message, request_id, and optional fields. Unknown routes return 404 not_found; unsupported methods return 405 method_not_allowed. Profile GET/POST allow pending users; Category, reference-data, account and transaction resources enforce 403 profile_required. The API never redirects to onboarding. Use an Auth0 RS256 access token, not an ID token."
+        description = "All API responses carry a server-generated x-request-id header. JSON successes use data; errors use error with code, message, request_id, and optional fields. Unknown routes return 404 not_found; unsupported methods return 405 method_not_allowed. Profile GET/POST allow pending users; Category, reference-data, account, transaction, transfer and dashboard resources enforce 403 profile_required. The API never redirects to onboarding. Use an Auth0 RS256 access token, not an ID token."
     ),
-    paths(crate::transaction::list,crate::transaction::create,crate::transaction::detail,crate::transaction::update,crate::transaction::delete,crate::live, crate::ready, crate::profile::get_profile, crate::profile::complete_profile, crate::account::list, crate::account::create, crate::account::detail, crate::account::update, crate::account::deactivate, crate::account::reactivate, crate::account::close, crate::account::add_currency, crate::account::reactivate_currency, crate::account::make_primary, crate::account::deactivate_currency),
+    paths(crate::transfer::create,crate::transfer::detail,crate::transfer::update,crate::transfer::delete,crate::dashboard::summary,crate::transaction::list,crate::transaction::create,crate::transaction::detail,crate::transaction::update,crate::transaction::delete,crate::live, crate::ready, crate::profile::get_profile, crate::profile::complete_profile, crate::account::list, crate::account::create, crate::account::detail, crate::account::update, crate::account::deactivate, crate::account::reactivate, crate::account::close, crate::account::add_currency, crate::account::reactivate_currency, crate::account::make_primary, crate::account::deactivate_currency),
     modifiers(&BearerSecurity),
     tags(
+        (name = "Transfers", description = "Atomic caller-owned money movements"),
+        (name = "Dashboard", description = "Currency-separated balances and UTC period summaries"),
         (name = "Transactions", description = "Caller-owned income, expenses and adjustments"),
         (name = "Health", description = "Public process/database checks"),
         (name = "Profile", description = "Authenticated provisioning/completion"),

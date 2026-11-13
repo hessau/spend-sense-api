@@ -1,4 +1,6 @@
+mod dashboard;
 mod transaction;
+mod transfer;
 use spendsense_app::transaction::Transactions;
 mod account;
 use spendsense_app::account::Accounts;
@@ -44,6 +46,8 @@ pub struct AppState {
     reference_data: Option<Arc<ReferenceData>>,
     accounts: Option<Arc<Accounts>>,
     transactions: Option<Arc<Transactions>>,
+    transfers: Option<Arc<dyn spendsense_app::transfer::TransferStore>>,
+    dashboard: Option<Arc<dyn spendsense_app::dashboard::DashboardStore>>,
 }
 
 pub fn router(readiness: Arc<Readiness>) -> Router {
@@ -56,6 +60,8 @@ pub fn router(readiness: Arc<Readiness>) -> Router {
             reference_data: None,
             accounts: None,
             transactions: None,
+            transfers: None,
+            dashboard: None,
         }),
         Router::new(),
     )
@@ -71,6 +77,31 @@ pub fn router_with_auth(
     accounts: Arc<Accounts>,
     transactions: Arc<Transactions>,
 ) -> Router {
+    router_with_services(
+        readiness,
+        profiles,
+        oidc,
+        categories,
+        reference_data,
+        accounts,
+        transactions,
+        None,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn router_with_services(
+    readiness: Arc<Readiness>,
+    profiles: Arc<UserProfiles>,
+    oidc: Arc<Oidc>,
+    categories: Arc<Categories>,
+    reference_data: Arc<ReferenceData>,
+    accounts: Arc<Accounts>,
+    transactions: Arc<Transactions>,
+    transfers: Option<Arc<dyn spendsense_app::transfer::TransferStore>>,
+    dashboard: Option<Arc<dyn spendsense_app::dashboard::DashboardStore>>,
+) -> Router {
     let state = Arc::new(AppState {
         readiness,
         profiles: Some(profiles),
@@ -79,8 +110,10 @@ pub fn router_with_auth(
         reference_data: Some(reference_data),
         accounts: Some(accounts),
         transactions: Some(transactions),
+        transfers,
+        dashboard,
     });
-    let protected = Router::new()
+    let mut protected = Router::new()
         .route(
             "/v1/me/profile",
             get(profile::get_profile).post(profile::complete_profile),
@@ -89,11 +122,17 @@ pub fn router_with_auth(
         .merge(account::routes())
         .merge(transaction::routes())
         .route("/v1/currencies", get(reference_data::currencies))
-        .route("/v1/account-types", get(reference_data::account_types))
-        .route_layer(middleware::from_fn_with_state(
-            state.clone(),
-            auth::require_auth,
-        ));
+        .route("/v1/account-types", get(reference_data::account_types));
+    if state.transfers.is_some() {
+        protected = protected.merge(transfer::routes());
+    }
+    if state.dashboard.is_some() {
+        protected = protected.merge(dashboard::routes());
+    }
+    let protected = protected.route_layer(middleware::from_fn_with_state(
+        state.clone(),
+        auth::require_auth,
+    ));
     build_router(state, protected)
 }
 
@@ -210,6 +249,56 @@ mod tests {
     }
 
     struct UnusedTransactions;
+    #[async_trait]
+    impl spendsense_app::transfer::TransferStore for UnusedTransactions {
+        async fn create_transfer(
+            &self,
+            _: i64,
+            _: &str,
+            _: spendsense_app::transfer::TransferDraft,
+        ) -> Result<spendsense_app::transfer::Transfer, spendsense_app::transaction::TransactionError>
+        {
+            unreachable!()
+        }
+        async fn get_transfer(
+            &self,
+            _: i64,
+            _: i64,
+        ) -> Result<spendsense_app::transfer::Transfer, spendsense_app::transaction::TransactionError>
+        {
+            unreachable!()
+        }
+        async fn update_transfer(
+            &self,
+            _: i64,
+            _: i64,
+            _: spendsense_app::transfer::TransferPatch,
+        ) -> Result<spendsense_app::transfer::Transfer, spendsense_app::transaction::TransactionError>
+        {
+            unreachable!()
+        }
+        async fn delete_transfer(
+            &self,
+            _: i64,
+            _: i64,
+        ) -> Result<(), spendsense_app::transaction::TransactionError> {
+            unreachable!()
+        }
+    }
+    #[async_trait]
+    impl spendsense_app::dashboard::DashboardStore for UnusedTransactions {
+        async fn dashboard(
+            &self,
+            _: i64,
+            _: spendsense_app::transaction::TransactionFilter,
+        ) -> Result<
+            spendsense_app::dashboard::DashboardSummary,
+            spendsense_app::transaction::TransactionError,
+        > {
+            unreachable!()
+        }
+    }
+
     #[async_trait]
     impl spendsense_app::transaction::TransactionStore for UnusedTransactions {
         async fn list(
@@ -388,7 +477,7 @@ mod tests {
 
     #[tokio::test]
     async fn profile_routes_require_bearer_access_token() {
-        let app = router_with_auth(
+        let app = router_with_services(
             Arc::new(Readiness::new(Arc::new(TestDatabase(true)))),
             Arc::new(UserProfiles::new(Arc::new(TestIdentities))),
             Arc::new(crate::oidc::test_stub()),
@@ -396,6 +485,8 @@ mod tests {
             Arc::new(ReferenceData::new(Arc::new(TestReferenceData))),
             Arc::new(Accounts::new(Arc::new(UnusedAccounts))),
             Arc::new(Transactions::new(Arc::new(UnusedTransactions))),
+            Some(Arc::new(UnusedTransactions)),
+            Some(Arc::new(UnusedTransactions)),
         );
         let missing = app
             .clone()
@@ -448,6 +539,11 @@ mod tests {
             ("PATCH", "/v1/accounts/1/currencies/2"),
             ("POST", "/v1/accounts/1/currencies/2/make-primary"),
             ("POST", "/v1/accounts/1/currencies/2/deactivate"),
+            ("POST", "/v1/transfers"),
+            ("GET", "/v1/transfers/1"),
+            ("PATCH", "/v1/transfers/1"),
+            ("DELETE", "/v1/transfers/1"),
+            ("GET", "/v1/dashboard/summary"),
             ("GET", "/v1/transactions"),
             ("POST", "/v1/transactions"),
             ("GET", "/v1/transactions/1"),
@@ -604,6 +700,8 @@ mod tests {
                 reference_data: None,
                 accounts: None,
                 transactions: None,
+                transfers: None,
+                dashboard: None,
             }),
             Router::new().route("/sample", post(sample)),
         );
@@ -652,6 +750,8 @@ mod tests {
                 reference_data: None,
                 accounts: None,
                 transactions: None,
+                transfers: None,
+                dashboard: None,
             }),
             Router::new().route("/fails", get(fails)),
         );
@@ -790,7 +890,7 @@ mod tests {
         let spec = json(response).await;
         assert_eq!(spec["openapi"], "3.1.0");
         assert_local_references(&spec, &spec);
-        assert_eq!(spec["paths"].as_object().unwrap().len(), 14);
+        assert_eq!(spec["paths"].as_object().unwrap().len(), 17);
         for (path, method, expected) in [
             (
                 "/v1/transactions",
@@ -915,7 +1015,7 @@ mod tests {
                 .count()
             })
             .sum();
-        assert_eq!(operation_count, 20);
+        assert_eq!(operation_count, 25);
         for (path, method, statuses) in [
             (
                 "/v1/accounts",

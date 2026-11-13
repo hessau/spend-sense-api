@@ -76,3 +76,13 @@ As discovery questions are answered, list each new page below under its area wit
 ## Testing
 
 - [GitHub Actions checks](testing/github-actions.md) — Purpose of `.github/workflows/backend.yml`, the checks it runs, and local equivalents.
+
+## Transfers and reporting
+
+- [POST /v1/transfers](api/endpoints/post__v1__transfers.md) — Contract and access rules.
+- [GET /v1/transfers/{transferId}](api/endpoints/get__v1__transfers__param-transferid.md) — Contract and access rules.
+- [PATCH /v1/transfers/{transferId}](api/endpoints/patch__v1__transfers__param-transferid.md) — Contract and access rules.
+- [DELETE /v1/transfers/{transferId}](api/endpoints/delete__v1__transfers__param-transferid.md) — Contract and access rules.
+- [GET /v1/dashboard/summary](api/endpoints/get__v1__dashboard__summary.md) — Contract and access rules.
+- [Transfer and reporting rules](domains/transfers/rules.md) — Atomic movements, rates, receipts and UTC boundaries.
+- [Transfer storage](data/tables/transfer.md) — Complete-pair constraints and receipts.

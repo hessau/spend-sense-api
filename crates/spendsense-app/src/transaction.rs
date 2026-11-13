@@ -8,6 +8,8 @@ pub enum TransactionType {
     Income,
     Expense,
     Adjustment,
+    TransferIn,
+    TransferOut,
 }
 impl TransactionType {
     pub fn as_str(self) -> &'static str {
@@ -15,6 +17,15 @@ impl TransactionType {
             Self::Income => "income",
             Self::Expense => "expense",
             Self::Adjustment => "adjustment",
+            Self::TransferIn => "transfer_in",
+            Self::TransferOut => "transfer_out",
+        }
+    }
+    pub fn parse_stored(s: &str) -> Result<Self, TransactionError> {
+        match s {
+            "transfer_in" => Ok(Self::TransferIn),
+            "transfer_out" => Ok(Self::TransferOut),
+            _ => Self::parse(s),
         }
     }
     pub fn parse(s: &str) -> Result<Self, TransactionError> {
@@ -77,6 +88,7 @@ pub struct TransactionDraft {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Transaction {
     pub id: i64,
+    pub transfer_id: Option<i64>,
     pub fields: TransactionDraft,
     pub is_opening_balance: bool,
     pub created_at: DateTime<Utc>,
@@ -223,6 +235,7 @@ pub enum TransactionError {
     OpeningImmutable,
     IdempotencyConflict,
     ConcurrentChange,
+    TransferImmutable,
 }
 #[async_trait]
 pub trait TransactionStore: Send + Sync {

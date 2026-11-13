@@ -753,6 +753,8 @@ mod tests {
             readiness: Arc::new(Readiness::new(Arc::new(Ready))),
             profiles: None,
             transactions: None,
+            transfers: None,
+            dashboard: None,
             oidc: None,
             categories: None,
             reference_data: None,

@@ -5,7 +5,7 @@ use chrono::{DateTime, Utc};
 use spendsense_app::transaction::*;
 use sqlx::{Postgres as Pg, Transaction as Tx};
 
-type Row = (
+pub(crate) type Row = (
     i64,
     i64,
     i64,
@@ -19,16 +19,18 @@ type Row = (
     bool,
     DateTime<Utc>,
     DateTime<Utc>,
+    Option<i64>,
 );
-const FIELDS: &str = "ft.id,ft.account_id,ft.currency_id,ft.type,ft.category_id,ft.adjustment_direction,ft.amount,ft.transaction_date,ft.description,ft.notes,ft.is_opening_balance,ft.created_at,ft.updated_at";
-const OWNED: &str = "FROM financial_transaction ft JOIN account a ON a.id=ft.account_id JOIN person p ON p.id=a.person_id WHERE p.user_id=$1 AND p.deleted_at IS NULL AND a.deleted_at IS NULL";
-fn decode(r: Row) -> Result<Transaction, TransactionError> {
+pub(crate) const FIELDS: &str = "ft.id,ft.account_id,ft.currency_id,ft.type,ft.category_id,ft.adjustment_direction,ft.amount,ft.transaction_date,ft.description,ft.notes,ft.is_opening_balance,ft.created_at,ft.updated_at,ft.transfer_id";
+pub(crate) const OWNED: &str = "FROM financial_transaction ft JOIN account a ON a.id=ft.account_id JOIN person p ON p.id=a.person_id WHERE p.user_id=$1 AND p.deleted_at IS NULL AND a.deleted_at IS NULL";
+pub(crate) fn decode(r: Row) -> Result<Transaction, TransactionError> {
     Ok(Transaction {
         id: r.0,
+        transfer_id: r.13,
         fields: TransactionDraft {
             account_id: r.1,
             currency_id: r.2,
-            kind: TransactionType::parse(&r.3).map_err(|_| TransactionError::Storage)?,
+            kind: TransactionType::parse_stored(&r.3).map_err(|_| TransactionError::Storage)?,
             category_id: r.4,
             adjustment_direction: r
                 .5
@@ -46,8 +48,10 @@ fn decode(r: Row) -> Result<Transaction, TransactionError> {
         updated_at: r.12,
     })
 }
-fn storage(e: sqlx::Error) -> TransactionError {
+pub(crate) fn storage(e: sqlx::Error) -> TransactionError {
     match e.as_database_error().and_then(|e| e.constraint()) {
+        Some("transfer_integrity" | "transfer_immutable") => TransactionError::TransferImmutable,
+        Some("transfer_rate" | "transfer_shape") => TransactionError::InvalidInput,
         Some("transaction_opening_immutable") => TransactionError::OpeningImmutable,
         Some("transaction_currency_state") => TransactionError::CurrencyInactive,
         Some("transaction_category_unavailable") => TransactionError::InvalidCategory,
@@ -58,7 +62,7 @@ fn storage(e: sqlx::Error) -> TransactionError {
         _ => TransactionError::Storage,
     }
 }
-async fn lock_accounts(
+pub(crate) async fn lock_accounts(
     tx: &mut Tx<'_, Pg>,
     owner: i64,
     ids: &[i64],
@@ -81,7 +85,10 @@ async fn lock_accounts(
     }
     Ok(())
 }
-async fn position(tx: &mut Tx<'_, Pg>, v: &TransactionDraft) -> Result<(), TransactionError> {
+pub(crate) async fn position(
+    tx: &mut Tx<'_, Pg>,
+    v: &TransactionDraft,
+) -> Result<(), TransactionError> {
     let places:Option<i16>=sqlx::query_scalar("SELECT c.decimal_places FROM account_currency ac JOIN currency c ON c.id=ac.currency_id WHERE ac.account_id=$1 AND ac.currency_id=$2 AND ac.status='active' AND ac.deleted_at IS NULL FOR SHARE OF c")
         .bind(v.account_id).bind(v.currency_id).fetch_optional(&mut **tx).await.map_err(storage)?;
     validate_amount(&v.amount, places.ok_or(TransactionError::CurrencyInactive)?)
@@ -240,6 +247,12 @@ impl TransactionStore for Postgres {
                 tx.rollback().await.map_err(storage)?;
                 continue;
             }
+            if matches!(
+                current.fields.kind,
+                TransactionType::TransferIn | TransactionType::TransferOut
+            ) {
+                return Err(TransactionError::TransferImmutable);
+            }
             if current.is_opening_balance {
                 return Err(TransactionError::OpeningImmutable);
             }
@@ -300,6 +313,12 @@ impl TransactionStore for Postgres {
             .await
             .map_err(storage)?;
             let current = decode(row)?;
+            if matches!(
+                current.fields.kind,
+                TransactionType::TransferIn | TransactionType::TransferOut
+            ) {
+                return Err(TransactionError::TransferImmutable);
+            }
             if current.is_opening_balance {
                 return Err(TransactionError::OpeningImmutable);
             }

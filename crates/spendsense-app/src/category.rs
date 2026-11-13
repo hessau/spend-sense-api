@@ -29,6 +29,7 @@ pub struct Category {
     pub kind: CategoryType,
     pub active: bool,
     pub is_system: bool,
+    pub transaction_count: i64,
 }
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CategoryFilter {

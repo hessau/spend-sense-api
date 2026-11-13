@@ -31,6 +31,7 @@ struct CategoryResponse {
     kind: &'static str,
     status: &'static str,
     is_system: bool,
+    transaction_count: i64,
 }
 impl From<Category> for CategoryResponse {
     fn from(c: Category) -> Self {
@@ -40,6 +41,7 @@ impl From<Category> for CategoryResponse {
             kind: c.kind.as_str(),
             status: if c.active { "active" } else { "inactive" },
             is_system: c.is_system,
+            transaction_count: c.transaction_count,
         }
     }
 }
@@ -281,6 +283,7 @@ mod tests {
     struct Store;
     fn row(name: &str, active: bool) -> Category {
         Category {
+            transaction_count: 0,
             id: 7,
             user_id: Some(42),
             name: name.into(),
@@ -347,6 +350,8 @@ mod tests {
             readiness: Arc::new(Readiness::new(Arc::new(Ready))),
             profiles: None,
             transactions: None,
+            transfers: None,
+            dashboard: None,
             oidc: None,
             reference_data: None,
             accounts: None,
@@ -407,7 +412,7 @@ mod tests {
         assert_eq!(status, StatusCode::CREATED);
         assert_eq!(
             json["data"],
-            serde_json::json!({"id":7,"name":"Food","type":"expense","status":"active","is_system":false})
+            serde_json::json!({"id":7,"name":"Food","type":"expense","status":"active","is_system":false,"transaction_count":0})
         );
         let (status, json) =
             request("PATCH", "/v1/categories/7", r#"{"name":" Groceries "}"#).await;

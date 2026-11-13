@@ -930,6 +930,17 @@ Public transaction/history APIs arrive in BE-09; transfer types arrive in BE-10.
 
 **Done when:** a failed operation never leaves only one transfer movement and successful transfers affect both balances exactly once.
 
+**BE-10 contract resolution (2026-11-13):** `/v1/transfers` POST and
+`/v1/transfers/{transferId}` GET/PATCH/DELETE use snake_case JSON. Both positive
+amounts and a positive decimal-string `exchange_rate` are required. Rate direction
+is destination units per source unit; destination amount must reconcile using
+half-up rounding to destination precision. Same-currency amounts are equal with
+rate 1; accounts must differ. Creates require durable per-user, transfer-scoped
+`Idempotency-Key` receipts with original-snapshot replay. Both movements are atomic
+and exposed in history with `transfer_id`; ordinary transaction mutations reject
+them. PATCH merges fields, clearing only nullable description/notes with null.
+See README Transfers for the complete contract.
+
 #### BE-11: Dashboard and reporting queries
 
 - Return balances grouped by account and currency.
@@ -948,6 +959,15 @@ Public transaction/history APIs arrive in BE-09; transfer types arrive in BE-10.
 - `GET /dashboard/summary`
 
 **Done when:** dashboard totals reconcile with the underlying transaction list for the same filters.
+
+**BE-11 contract resolution (2026-11-13):** `GET /v1/dashboard/summary` accepts
+combined `account_id`, `currency_id`, `from`, `to`. UTC RFC3339 instant boundaries
+are inclusive/exclusive respectively. Current active account/currency balances
+use lifetime history; period totals, category spending and ten recent transactions
+use date filters and preserve inactive/closed historical records. All components
+share one repeatable-read snapshot. Money remains decimal strings grouped by
+currency. See README Dashboard. Category responses now include caller-scoped live
+`transaction_count`.
 
 #### BE-12: Database constraints and performance
 
@@ -1191,6 +1211,16 @@ A feature is not complete when only its frontend or backend portion is finished.
 - Acceptance criteria from the relevant product screen have passed.
 - Financial results reconcile before and after create, update, and delete operations.
 
+### 14.6 Backend repository verification (2026-11-13)
+
+BE-10 and BE-11 are implemented alongside the existing BE-01–04 and BE-06–09.
+BE-12 constraints/indexes and BE-13 automated coverage now include transfers,
+report reconciliation, category counts, ownership, concurrency, rollback, precision,
+and representative query measurements. BE-05 remains explicitly deferred.
+Backend tests do not establish the frontend/deployed feature-completion criteria
+in section 14.5. Live Auth0 tenant configuration and deployed end-to-end validation
+remain external release checks.
+
 ## 15. MVP delivery sequence
 
 These are implementation increments within one MVP release. The release is complete only when all increments and the success criteria above are satisfied.
@@ -1210,10 +1240,10 @@ Resolve these before implementing the affected behavior:
 1. Resolved: profile completion collects first and last names and creates one linked self `Person` before account onboarding.
 2. How should refunds and reimbursements be represented in the MVP?
 3. Resolved (BE-08): reactivate on active/inactive, non-closed accounts when the reference currency is available; preserve history/balance and never create a second opening adjustment.
-4. Which default income and expense categories should be seeded?
-5. Should duplicate user category names be prohibited case-insensitively?
-6. Which timezone determines transaction dates and reporting periods?
-7. May a user exchange currencies within the same account? The transfer rules currently require different accounts.
+4. Resolved (BE-06): income seeds Salary, Freelance, Investments, Other income; expense seeds Housing, Food, Transportation, Utilities, Healthcare, Entertainment, Other expense.
+5. Resolved (BE-06): prohibit duplicate active personal names case-insensitively after trimming, per user and type.
+6. Resolved (BE-11, 2026-11-13): UTC reporting boundaries; APIs accept explicit RFC3339 offsets, inclusive `from` and exclusive `to`.
+7. Resolved (BE-10, 2026-11-13): transfers require different accounts, including cross-currency transfers.
 
 ## 17. Data-model reference
 

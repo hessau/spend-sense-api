@@ -1693,6 +1693,7 @@ dependencies = [
  "async-trait",
  "bigdecimal",
  "chrono",
+ "serde_json",
  "spendsense-app",
  "sqlx",
  "tokio",

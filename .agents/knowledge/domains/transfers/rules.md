@@ -1,0 +1,32 @@
+# Transfer and reporting rules
+
+Last verified: 2026-11-13
+
+Transfers require different owned active accounts, active positions and an active self Person.
+Both positive amounts and rate are explicit exact decimals. Rate means destination units per
+source unit, positive and below 10^10, at most ten decimal places. Destination amount must equal
+source times rate, rounded half up to destination precision. Same-currency amounts match with
+rate 1. Negative balances are permitted. Each create, edit and soft deletion commits both linked
+movements atomically. Edits lock the transfer then sorted old/new parent accounts. Ordinary
+transaction APIs expose transfer_id but reject creation/mutation of transfer movements.
+
+Per-user transfer receipts have their own key namespace. Identical retries replay the original
+create snapshot after edit/deletion; different content conflicts. Failed creates retain no receipt.
+PATCH merges fields; null clears only description/notes. Account/currency lifecycle restrictions
+apply to old and new positions, including deletion. Missing/foreign transfers return 404.
+
+Dashboard account/currency filters affect all components. UTC RFC3339 boundaries use inclusive
+from/exclusive to for period totals, category spending and ten recent rows. Active-position
+balances use lifetime history. Period data includes closed/inactive historical records. Transfers,
+adjustments and deleted rows never contribute to income/expenses. All sums stay separate by
+currency; one repeatable-read snapshot keeps components consistent. Categories expose caller-scoped
+live transaction counts, including inactive/closed accounts.
+
+Sources: [wire contract](../../../../README.md#transfers),
+[application](../../../../crates/spendsense-app/src/transfer.rs),
+[adapter](../../../../crates/spendsense-postgres/src/transfer.rs),
+[dashboard](../../../../crates/spendsense-postgres/src/dashboard.rs),
+[tests](../../../../crates/spendsense-postgres/tests/transfers_reporting.rs).
+
+Tests cover two-user isolation, second-movement create/update/delete rollback, concurrent retries,
+reconciliation, precision, historical filters and constraints. Live Auth0/frontend deployment is unverified.

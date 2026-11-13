@@ -50,3 +50,6 @@ pub mod category;
 pub mod reference_data;
 
 pub mod transaction;
+
+pub mod dashboard;
+pub mod transfer;
