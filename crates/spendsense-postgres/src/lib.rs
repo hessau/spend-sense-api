@@ -1,5 +1,6 @@
 mod account;
 mod category;
+mod transaction;
 
 use async_trait::async_trait;
 use spendsense_app::{

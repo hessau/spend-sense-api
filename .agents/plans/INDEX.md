@@ -12,3 +12,5 @@ Plans created with the [planning skill](../skills/planning/SKILL.md) are listed 
 - [BE-04 authenticated reference data](be-04-reference-data.md) — **Complete**; migration-managed MXN/USD/EUR and two account types behind the existing completed-profile guard, without taking on BE-03 ownership enforcement. Live Auth0 request verification remains open.
 
 - [BE-08: Account currencies and opening balances](be-08-account-currencies-opening-balances.md) — **Complete**; required currency setup, primary/lifecycle invariants, atomic opening adjustments and exact balances. Verified 2026-11-12 with 34 unit tests, nine PostgreSQL integration tests, formatting and Clippy.
+
+- [BE-09: Income, expense, and adjustment transactions](be-09-transactions.md) — **Complete**; five protected CRUD/history operations, exact signed ledger effects, durable create receipts and category history protection. Verified 2026-11-13: 39 unit tests, 20 PostgreSQL integration tests, formatting and all-target Clippy. Live Auth0/frontend deployment remains unverified.

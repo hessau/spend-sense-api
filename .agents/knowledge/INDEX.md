@@ -6,6 +6,12 @@ As discovery questions are answered, list each new page below under its area wit
 
 ## API
 
+- [GET /v1/transactions](api/endpoints/get__v1__transactions.md) — BE-09 transaction contract.
+- [POST /v1/transactions](api/endpoints/post__v1__transactions.md) — BE-09 transaction contract.
+- [GET /v1/transactions/{transactionId}](api/endpoints/get__v1__transactions__param-transactionid.md) — BE-09 transaction contract.
+- [PATCH /v1/transactions/{transactionId}](api/endpoints/patch__v1__transactions__param-transactionid.md) — BE-09 transaction contract.
+- [DELETE /v1/transactions/{transactionId}](api/endpoints/delete__v1__transactions__param-transactionid.md) — BE-09 transaction contract.
+
 - [GET /v1/accounts](api/endpoints/get__v1__accounts.md) — Account metadata, currencies, balances and lifecycle contract.
 - [POST /v1/accounts](api/endpoints/post__v1__accounts.md) — Account metadata, currencies, balances and lifecycle contract.
 - [GET /v1/accounts/{accountId}](api/endpoints/get__v1__accounts__param-accountid.md) — Account metadata, currencies, balances and lifecycle contract.
@@ -34,6 +40,8 @@ As discovery questions are answered, list each new page below under its area wit
 - [POST /v1/accounts/{accountId}/currencies/{currencyId}/deactivate](api/endpoints/post__v1__accounts__param-accountid__currencies__param-currencyid__deactivate.md) — Account currency setup/lifecycle and complete balance projection.
 
 ## Domains
+
+- [Transaction rules](domains/transactions/rules.md) — Exact ledger effects, locks, lifecycle, patches and durable create receipts.
 
 - [Account rules](domains/accounts/rules.md) — Ownership, metadata, filtering and terminal closure.
 

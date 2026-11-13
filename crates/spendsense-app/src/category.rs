@@ -54,6 +54,7 @@ pub enum CategoryError {
     InvalidUpdate,
     Inactive,
     Incompatible,
+    Referenced,
 }
 #[async_trait]
 pub trait CategoryStore: Send + Sync {

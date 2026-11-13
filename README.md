@@ -151,3 +151,58 @@ SQLx databases and does not reset application data.
 Nonzero balances must remain active until BE-09 adjustments or BE-10 transfers can
 bring them to zero. Public transaction CRUD/history is pending BE-09. See the
 [account rules](.agents/knowledge/domains/accounts/rules.md) and generated `/docs`.
+
+## Transactions (BE-09)
+
+All transaction routes require an Auth0 access token and a completed profile. Ownership follows the caller's Person and account. Missing and foreign transaction IDs return the same `404 not_found` response.
+
+| Method | Route | Success |
+| --- | --- | --- |
+| GET | `/v1/transactions` | 200: history and pagination |
+| POST | `/v1/transactions` | 201: created transaction or original creation snapshot replay |
+| GET | `/v1/transactions/{transactionId}` | 200: full transaction |
+| PATCH | `/v1/transactions/{transactionId}` | 200: updated transaction |
+| DELETE | `/v1/transactions/{transactionId}` | 204: empty body; repeated owned deletion also succeeds |
+
+JSON uses snake_case. Amounts are positive plain decimal **strings**, never floats, below `1000000000000000`, with at most the currency's configured decimal places (trailing zeros allowed). Income adds to the account-currency balance; expense subtracts. Adjustments require `adjustment_direction` (`increase` or `decrease`), have no category, and change balances without representing income/expense. Income and expense require a visible compatible category and a null/omitted adjustment direction. Negative balances are allowed.
+
+Example POST body (send `Authorization: Bearer …`, `Content-Type: application/json`, and `Idempotency-Key: income-2026-11-12-001`):
+
+```json
+{
+  "account_id": 1,
+  "currency_id": 1,
+  "type": "income",
+  "category_id": 1,
+  "amount": "1250.00",
+  "transaction_date": "2026-11-12T10:00:00-06:00",
+  "description": "Salary",
+  "notes": null
+}
+```
+
+`Idempotency-Key` is required for POST: 1–128 ASCII letters, digits or `-_.:`. Keys are scoped to the caller and transaction creation, retained indefinitely. Retrying the same normalized content returns the original creation snapshot with status 201, even if that transaction was later edited/deleted. It never resurrects a row or reapplies a balance effect. Decimal scale, timezone offset and trimmed description normalize before comparison. Different content with the same key returns `409 idempotency_conflict`; failed creates roll back their key reservation. Request IDs are newly generated for every request/replay. Clients should retain one key per intended create and retry with that key after a network failure.
+
+Writes require an active self Person, an active account and an active account-currency position. Closed accounts are read-only. Moving a transaction requires both old and new positions to be active and owned. History remains readable for inactive/closed accounts and inactive categories/currencies. Newly assigned categories must be active; an unchanged inactive historical category may be retained on edits. Historically referenced category types cannot change, including references from deleted transactions (`409 category_type_referenced`). Existing BE-08 configuration may still create opening entries on inactive, nonclosed accounts.
+
+Opening adjustments are included in history with `is_opening_balance: true` and are read-only (`409 opening_balance_immutable`). Correct an opening with a new adjustment. A currency position must be reactivated before editing/deleting history that affects it. Account balance responses always sum live rows; deletion soft-deletes the source row without a compensating row.
+
+PATCH uses absolute values. Omitted fields retain their values; null clears only `category_id`, `adjustment_direction` and `notes`. Null on required fields and empty patches are invalid. The complete resulting transaction must satisfy all rules. For example, changing income to a decrease adjustment requires:
+
+```json
+{"type":"adjustment","category_id":null,"adjustment_direction":"decrease"}
+```
+
+No-op updates preserve `updated_at`. Concurrent PATCH uses the last committed edit; there is no version/If-Match precondition. Unknown input fields (including ownership, opening and audit fields) are rejected. Description is trimmed, 1–300 Unicode scalar values with no controls; optional notes allow newlines, reject NUL, and are limited to 4,000 scalar values. Transaction dates require RFC3339 offsets and are returned/stored as UTC instants. Reporting timezone/calendar boundaries remain a BE-11 decision.
+
+List filters are optional and combine with AND: `account_id`, `currency_id`, `category_id`, `type`, `from` (inclusive instant), `to` (exclusive instant). Date-only values and `from >= to` are invalid. All IDs are positive. Example:
+
+```text
+GET /v1/transactions?account_id=1&currency_id=1&type=expense&category_id=5&from=2026-11-01T00%3A00%3A00Z&to=2026-12-01T00%3A00%3A00Z&limit=50&offset=0&sort=date_desc
+```
+
+`limit` defaults to 50 (1–100); `offset` defaults to 0 (nonnegative i64). `sort` is `date_desc` (default) or `date_asc`; ties use transaction ID in the same direction. Foreign account/category filters return empty results. Deleted rows never appear. The list returns `{"data":[...],"pagination":{"limit":50,"offset":0,"has_more":true}}`; no total count. Offset pages can shift during concurrent inserts/edits/deletions; clients should refresh after mutations.
+
+Validation/extraction errors return 400; missing/foreign resources 404; lifecycle, opening, category-history, idempotency and bounded concurrent-move conflicts 409. The existing 401/403 profile guard and 500 envelope apply. Generated details and schemas are available at `/docs` and `/openapi.json`. Dashboard/report endpoints and transfers remain later increments; reports must exclude deleted rows and exclude adjustments from income/expense totals.
+
+Verify with the existing PostgreSQL test setup (`make test`), `cargo fmt --all -- --check`, and `cargo clippy --workspace --all-targets --locked -- -D warnings`. The transaction suite covers exact reconciliation, two-owner isolation, filters/pagination, original-snapshot retries, lifecycle/category races, pre-BE09 migration preservation, and query plans over 20,000 synthetic rows. Test databases are isolated; live Auth0/frontend deployment is not established by these checks.

@@ -210,6 +210,7 @@ mod tests {
             categories: None,
             reference_data: None,
             accounts: None,
+            transactions: None,
         });
         let profile = AuthenticatedProfile {
             identity: Identity {

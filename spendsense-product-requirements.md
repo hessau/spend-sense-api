@@ -906,6 +906,9 @@ Public transaction/history APIs arrive in BE-09; transfer types arrive in BE-10.
 
 **Done when:** all transaction mutations produce the expected account-currency balance and deleted transactions no longer affect reports.
 
+**BE-09 contract resolution (2026-11-12):** use `/v1/transactions` routes and snake_case JSON (`adjustment_direction` maps to the conceptual `adjustmentDirection`). Creates require a durable per-user `Idempotency-Key`; retries return the original creation snapshot and conflicting content returns 409. Ordinary financial writes require active accounts/self Person and active old/new currency positions. Opening entries are visible but read-only; correct them with a new adjustment. Adjustments are uncategorized; income/expense require compatible categories. Ordinary rows may change type/account/currency through atomic resulting-state validation. PATCH omission retains fields; explicit null clears only category/direction/notes. History uses combined instant filters (`from` inclusive, `to` exclusive, RFC3339 offsets), deterministic date/ID sorting, limit 1–100/default 50 and nonnegative offset/default 0. Offset pages may shift during concurrent mutations. Stored UTC instants do not resolve BE-11 reporting timezone. See README Transactions for the full wire/error/replay contract.
+
+
 #### BE-10: Transfers
 
 - Implement the `Transfer` entity and linked transaction movements.

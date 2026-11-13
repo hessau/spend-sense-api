@@ -131,6 +131,11 @@ fn service(state: &AppState) -> &Categories {
 }
 fn map_error(error: CategoryError, id: RequestId) -> ApiError {
     let (status, code, message) = match error {
+        CategoryError::Referenced => (
+            StatusCode::CONFLICT,
+            "category_type_referenced",
+            "A historically used category cannot change type",
+        ),
         CategoryError::Storage => return ApiError::internal(id),
         CategoryError::InvalidName => return invalid("name", id),
         CategoryError::InvalidType => return invalid("type", id),
@@ -341,6 +346,7 @@ mod tests {
         let state = Arc::new(AppState {
             readiness: Arc::new(Readiness::new(Arc::new(Ready))),
             profiles: None,
+            transactions: None,
             oidc: None,
             reference_data: None,
             accounts: None,

@@ -39,7 +39,7 @@ const SELECT: &str =
         array_agg(x.is_primary ORDER BY x.currency_id) primaries,
         array_agg(x.balance ORDER BY x.currency_id) balances
     FROM (SELECT ac.currency_id,c.code,c.name,c.decimal_places,ac.status,ac.is_primary,
-        COALESCE((SELECT SUM(CASE WHEN ft.adjustment_direction='increase' THEN ft.amount ELSE -ft.amount END)
+        COALESCE((SELECT SUM(CASE WHEN ft.type='income' THEN ft.amount WHEN ft.type='expense' THEN -ft.amount WHEN ft.type='adjustment' AND ft.adjustment_direction='increase' THEN ft.amount WHEN ft.type='adjustment' AND ft.adjustment_direction='decrease' THEN -ft.amount END)
             FROM financial_transaction ft WHERE ft.account_id=ac.account_id AND ft.currency_id=ac.currency_id
             AND ft.deleted_at IS NULL),0) balance
         FROM account_currency ac JOIN currency c ON c.id=ac.currency_id

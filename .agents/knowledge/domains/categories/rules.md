@@ -1,6 +1,6 @@
 # Category rules
 
-Last verified: 2026-10-03
+Last verified: 2026-11-13
 
 System categories are visible to all authenticated users with complete profiles and immutable through public category routes. Personal categories are visible and writable only by their owner. HTTP derives the owner from the authenticated local user; clients cannot choose `user_id`, `is_system`, or status in create/PATCH bodies. Invisible or missing resources produce the same 404; visible system mutations produce 403.
 
@@ -12,7 +12,9 @@ Deactivation retains the row and ID, sets `inactive`, and makes the category una
 
 `Categories::compatible` accepts a caller-visible active category of an explicit expected income/expense type. It rejects hidden/missing, inactive and mismatched categories. It does not infer transaction direction or handle transfer/adjustment category requirements.
 
-Transactions do not exist yet. BE-09 must implement transaction-write integration, consistency/locking, foreign keys, counts and historical-reference tests. Before transaction writes ship, BE-09 must guard actual category type changes on historically referenced rows, including soft-deleted transactions, under a locking strategy shared with transaction writes. This future guard is not implemented in BE-06. Current responses intentionally omit associated-transaction counts.
+BE-09 transaction writes validate category selection under a SHARE lock in the ledger transaction. Newly assigned categories require active status and matching income/expense type; adjustments have no category. Unchanged inactive categories may remain on same-type edits. The category adapter locks before a separate reference query and rejects actual type changes when any live or soft-deleted transaction references the row (409 category_type_referenced). Name edits, same-type updates and deactivation/reactivation remain allowed. A database trigger also guards direct SQL type changes; post-lock-wait behavior is covered by a real PostgreSQL race test. Associated-transaction counts remain deferred.
+
+See [transaction rules](../transactions/rules.md) and [historical reference tests](../../../../crates/spendsense-postgres/tests/categories.rs).
 
 Sources: [application model/use cases](../../../../crates/spendsense-app/src/category.rs), [owner-scoped PostgreSQL adapter](../../../../crates/spendsense-postgres/src/category.rs), [HTTP contracts/tests](../../../../crates/spendsense-http/src/category.rs), [real database tests](../../../../crates/spendsense-postgres/tests/categories.rs), [category storage](../../data/tables/category.md).
 

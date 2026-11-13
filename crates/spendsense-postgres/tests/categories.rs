@@ -320,3 +320,121 @@ async fn category_contract(pool: PgPool) {
         assert!(sqlx::query(query).execute(&pool).await.is_err());
     }
 }
+
+#[sqlx::test(migrations = false)]
+async fn historically_used_category_type_is_protected(pool: PgPool) {
+    use spendsense_app::{
+        account::{Accounts, CurrencySetup},
+        identity::CompleteFields,
+        transaction::*,
+    };
+    let db = Arc::new(Postgres::from_pool(pool.clone()));
+    db.migrate().await.unwrap();
+    let identity = Identity {
+        issuer: "https://category-history.test/".into(),
+        subject: "history".into(),
+    };
+    let u = db
+        .provision(&identity, "history@example.com")
+        .await
+        .unwrap()
+        .id;
+    db.complete(
+        &identity,
+        &CompleteFields {
+            username: "history".into(),
+            first_name: "History".into(),
+            last_name: "Test".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let a = Accounts::new(db.clone())
+        .create(u, "Wallet", None, 1, &[CurrencySetup::zero(1, true)])
+        .await
+        .unwrap();
+    let categories = Categories::new(db.clone());
+    let category = categories
+        .create(u, "Personal", CategoryType::Expense)
+        .await
+        .unwrap();
+    let svc = Transactions::new(db.clone());
+    let t = svc
+        .create(
+            u,
+            "expense",
+            TransactionDraft {
+                account_id: a.id,
+                currency_id: 1,
+                kind: TransactionType::Expense,
+                category_id: Some(category.id),
+                adjustment_direction: None,
+                amount: 10.into(),
+                transaction_date: chrono::Utc::now(),
+                description: "Expense".into(),
+                notes: None,
+            },
+        )
+        .await
+        .unwrap();
+    for deleted in [false, true] {
+        if deleted {
+            svc.delete(u, t.id).await.unwrap();
+        }
+        assert_eq!(
+            categories
+                .update(u, category.id, None, Some(CategoryType::Income))
+                .await,
+            Err(CategoryError::Referenced)
+        );
+        assert!(
+            categories
+                .update(u, category.id, Some("Renamed"), Some(CategoryType::Expense))
+                .await
+                .is_ok()
+        );
+        assert!(
+            sqlx::query("UPDATE category SET type='income' WHERE id=$1")
+                .bind(category.id)
+                .execute(&pool)
+                .await
+                .is_err()
+        );
+    }
+    categories.set_active(u, category.id, false).await.unwrap();
+    // Recreate another row using a new category and exercise a raw SQL type-edit wait.
+    let c = categories
+        .create(u, "Raced", CategoryType::Income)
+        .await
+        .unwrap();
+    let mut writer = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM category WHERE id=$1 FOR SHARE")
+        .bind(c.id)
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    let worker_pool = pool.clone();
+    let id = c.id;
+    let task = tokio::spawn(async move {
+        sqlx::query("UPDATE category SET type='expense' WHERE id=$1")
+            .bind(id)
+            .execute(&worker_pool)
+            .await
+    });
+    let start = std::time::Instant::now();
+    loop {
+        let waiting:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND pid<>pg_backend_pid())").fetch_one(&pool).await.unwrap();
+        if waiting {
+            break;
+        }
+        assert!(start.elapsed().as_secs() < 10);
+        tokio::task::yield_now().await;
+    }
+    sqlx::query("INSERT INTO financial_transaction(account_id,currency_id,type,category_id,amount,description) VALUES($1,1,'income',$2,1,'Concurrent')").bind(a.id).bind(c.id).execute(&mut *writer).await.unwrap();
+    writer.commit().await.unwrap();
+    let error = task.await.unwrap().unwrap_err();
+    assert_eq!(
+        error.as_database_error().unwrap().constraint(),
+        Some("category_type_referenced")
+    );
+}

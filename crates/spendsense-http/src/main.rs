@@ -50,6 +50,9 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     ));
     let categories = Arc::new(spendsense_app::category::Categories::new(database.clone()));
     let accounts = Arc::new(spendsense_app::account::Accounts::new(database.clone()));
+    let transactions = Arc::new(spendsense_app::transaction::Transactions::new(
+        database.clone(),
+    ));
     let readiness = Arc::new(Readiness::new(database));
     let listener = tokio::net::TcpListener::bind(config.bind).await?;
     tracing::info!(environment = ?config.environment, address = %listener.local_addr()?, "service started");
@@ -60,6 +63,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         categories,
         reference_data,
         accounts,
+        transactions,
     );
     if config.environment == Environment::Local {
         let auth_config = serde_json::json!({

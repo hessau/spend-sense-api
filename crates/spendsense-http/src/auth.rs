@@ -272,6 +272,8 @@ mod tests {
             "/v1/accounts/1/currencies/2",
             "/v1/accounts/1/currencies/2/make-primary",
             "/v1/accounts/1/currencies/2/deactivate",
+            "/v1/transactions",
+            "/v1/transactions/1",
             "/v1/categories",
             "/v1/categories/1",
             "/v1/categories/1/deactivate",

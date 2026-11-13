@@ -752,6 +752,7 @@ mod tests {
         let state = Arc::new(AppState {
             readiness: Arc::new(Readiness::new(Arc::new(Ready))),
             profiles: None,
+            transactions: None,
             oidc: None,
             categories: None,
             reference_data: None,

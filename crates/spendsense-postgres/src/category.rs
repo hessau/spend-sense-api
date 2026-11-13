@@ -25,6 +25,11 @@ fn map_error(error: sqlx::Error) -> CategoryError {
             && e.constraint() == Some("category_user_active_name_unique")
     }) {
         CategoryError::DuplicateName
+    } else if error
+        .as_database_error()
+        .is_some_and(|e| e.constraint() == Some("category_type_referenced"))
+    {
+        CategoryError::Referenced
     } else {
         CategoryError::Storage
     }
@@ -86,10 +91,10 @@ impl CategoryStore for Postgres {
         id: i64,
         change: CategoryChange,
     ) -> Result<Category, CategoryError> {
-        let current = self
-            .visible(owner, id)
-            .await?
-            .ok_or(CategoryError::NotFound)?;
+        let mut tx = self.pool.begin().await.map_err(map_error)?;
+        let row:Option<Row>=sqlx::query_as("SELECT id,user_id,name,type,status,is_system FROM category WHERE id=$1 AND deleted_at IS NULL AND (is_system OR user_id=$2) FOR UPDATE")
+            .bind(id).bind(owner).fetch_optional(&mut *tx).await.map_err(map_error)?;
+        let current = decode(row.ok_or(CategoryError::NotFound)?)?;
         if current.is_system {
             return Err(CategoryError::SystemImmutable);
         }
@@ -99,6 +104,18 @@ impl CategoryStore for Postgres {
                 (None, Some(if active { "active" } else { "inactive" }), None)
             }
         };
+        if kind.is_some_and(|kind| kind != current.kind.as_str()) {
+            let referenced: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM financial_transaction WHERE category_id=$1)",
+            )
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(map_error)?;
+            if referenced {
+                return Err(CategoryError::Referenced);
+            }
+        }
         let row: Option<Row> = sqlx::query_as(
             "UPDATE category SET name=COALESCE($3::text,name),status=COALESCE($4::text,status),type=COALESCE($5::text,type),
              updated_at=CASE WHEN name IS DISTINCT FROM COALESCE($3::text,name)
@@ -106,7 +123,9 @@ impl CategoryStore for Postgres {
              WHERE id=$1 AND user_id=$2 AND NOT is_system AND deleted_at IS NULL
              RETURNING id,user_id,name,type,status,is_system")
             .bind(id).bind(owner).bind(name).bind(status).bind(kind)
-            .fetch_optional(&self.pool).await.map_err(map_error)?;
-        decode(row.ok_or(CategoryError::NotFound)?)
+            .fetch_optional(&mut *tx).await.map_err(map_error)?;
+        let result = decode(row.ok_or(CategoryError::NotFound)?)?;
+        tx.commit().await.map_err(map_error)?;
+        Ok(result)
     }
 }

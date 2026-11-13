@@ -1,3 +1,5 @@
+mod transaction;
+use spendsense_app::transaction::Transactions;
 mod account;
 use spendsense_app::account::Accounts;
 mod auth;
@@ -41,6 +43,7 @@ pub struct AppState {
     categories: Option<Arc<Categories>>,
     reference_data: Option<Arc<ReferenceData>>,
     accounts: Option<Arc<Accounts>>,
+    transactions: Option<Arc<Transactions>>,
 }
 
 pub fn router(readiness: Arc<Readiness>) -> Router {
@@ -52,11 +55,13 @@ pub fn router(readiness: Arc<Readiness>) -> Router {
             categories: None,
             reference_data: None,
             accounts: None,
+            transactions: None,
         }),
         Router::new(),
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn router_with_auth(
     readiness: Arc<Readiness>,
     profiles: Arc<UserProfiles>,
@@ -64,6 +69,7 @@ pub fn router_with_auth(
     categories: Arc<Categories>,
     reference_data: Arc<ReferenceData>,
     accounts: Arc<Accounts>,
+    transactions: Arc<Transactions>,
 ) -> Router {
     let state = Arc::new(AppState {
         readiness,
@@ -72,6 +78,7 @@ pub fn router_with_auth(
         categories: Some(categories),
         reference_data: Some(reference_data),
         accounts: Some(accounts),
+        transactions: Some(transactions),
     });
     let protected = Router::new()
         .route(
@@ -80,6 +87,7 @@ pub fn router_with_auth(
         )
         .merge(category::routes())
         .merge(account::routes())
+        .merge(transaction::routes())
         .route("/v1/currencies", get(reference_data::currencies))
         .route("/v1/account-types", get(reference_data::account_types))
         .route_layer(middleware::from_fn_with_state(
@@ -201,6 +209,59 @@ mod tests {
         }
     }
 
+    struct UnusedTransactions;
+    #[async_trait]
+    impl spendsense_app::transaction::TransactionStore for UnusedTransactions {
+        async fn list(
+            &self,
+            _: i64,
+            _: spendsense_app::transaction::TransactionFilter,
+        ) -> Result<
+            spendsense_app::transaction::TransactionPage,
+            spendsense_app::transaction::TransactionError,
+        > {
+            unreachable!()
+        }
+        async fn get(
+            &self,
+            _: i64,
+            _: i64,
+        ) -> Result<
+            Option<spendsense_app::transaction::Transaction>,
+            spendsense_app::transaction::TransactionError,
+        > {
+            unreachable!()
+        }
+        async fn create(
+            &self,
+            _: i64,
+            _: &str,
+            _: spendsense_app::transaction::TransactionDraft,
+        ) -> Result<
+            spendsense_app::transaction::Transaction,
+            spendsense_app::transaction::TransactionError,
+        > {
+            unreachable!()
+        }
+        async fn update(
+            &self,
+            _: i64,
+            _: i64,
+            _: spendsense_app::transaction::TransactionPatch,
+        ) -> Result<
+            spendsense_app::transaction::Transaction,
+            spendsense_app::transaction::TransactionError,
+        > {
+            unreachable!()
+        }
+        async fn delete(
+            &self,
+            _: i64,
+            _: i64,
+        ) -> Result<(), spendsense_app::transaction::TransactionError> {
+            unreachable!()
+        }
+    }
     struct UnusedAccounts;
     #[async_trait]
     impl spendsense_app::account::AccountStore for UnusedAccounts {
@@ -334,6 +395,7 @@ mod tests {
             Arc::new(Categories::new(Arc::new(UnusedCategories))),
             Arc::new(ReferenceData::new(Arc::new(TestReferenceData))),
             Arc::new(Accounts::new(Arc::new(UnusedAccounts))),
+            Arc::new(Transactions::new(Arc::new(UnusedTransactions))),
         );
         let missing = app
             .clone()
@@ -386,6 +448,11 @@ mod tests {
             ("PATCH", "/v1/accounts/1/currencies/2"),
             ("POST", "/v1/accounts/1/currencies/2/make-primary"),
             ("POST", "/v1/accounts/1/currencies/2/deactivate"),
+            ("GET", "/v1/transactions"),
+            ("POST", "/v1/transactions"),
+            ("GET", "/v1/transactions/1"),
+            ("PATCH", "/v1/transactions/1"),
+            ("DELETE", "/v1/transactions/1"),
             ("GET", "/v1/categories"),
             ("POST", "/v1/categories"),
             ("PATCH", "/v1/categories/1"),
@@ -536,6 +603,7 @@ mod tests {
                 categories: None,
                 reference_data: None,
                 accounts: None,
+                transactions: None,
             }),
             Router::new().route("/sample", post(sample)),
         );
@@ -583,6 +651,7 @@ mod tests {
                 categories: None,
                 reference_data: None,
                 accounts: None,
+                transactions: None,
             }),
             Router::new().route("/fails", get(fails)),
         );
@@ -646,6 +715,7 @@ mod tests {
             Arc::new(Categories::new(Arc::new(UnusedCategories))),
             Arc::new(ReferenceData::new(Arc::new(TestReferenceData))),
             Arc::new(Accounts::new(Arc::new(UnusedAccounts))),
+            Arc::new(Transactions::new(Arc::new(UnusedTransactions))),
         );
         for path in ["/docs", "/openapi.json"] {
             let response = app
@@ -720,7 +790,80 @@ mod tests {
         let spec = json(response).await;
         assert_eq!(spec["openapi"], "3.1.0");
         assert_local_references(&spec, &spec);
-        assert_eq!(spec["paths"].as_object().unwrap().len(), 12);
+        assert_eq!(spec["paths"].as_object().unwrap().len(), 14);
+        for (path, method, expected) in [
+            (
+                "/v1/transactions",
+                "get",
+                vec!["200", "400", "401", "403", "500"],
+            ),
+            (
+                "/v1/transactions",
+                "post",
+                vec!["201", "400", "401", "403", "404", "409", "500"],
+            ),
+            (
+                "/v1/transactions/{transactionId}",
+                "get",
+                vec!["200", "400", "401", "403", "404", "500"],
+            ),
+            (
+                "/v1/transactions/{transactionId}",
+                "patch",
+                vec!["200", "400", "401", "403", "404", "409", "500"],
+            ),
+            (
+                "/v1/transactions/{transactionId}",
+                "delete",
+                vec!["204", "400", "401", "403", "404", "409", "500"],
+            ),
+        ] {
+            let operation = &spec["paths"][path][method];
+            assert_eq!(
+                operation["security"],
+                serde_json::json!([{"bearer_auth":[]} ])
+            );
+            let mut statuses: Vec<_> = operation["responses"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            statuses.sort();
+            assert_eq!(statuses, expected);
+        }
+        let header = &spec["paths"]["/v1/transactions"]["post"]["parameters"][0];
+        assert_eq!(header["name"], "Idempotency-Key");
+        assert_eq!(header["in"], "header");
+        assert_eq!(header["required"], true);
+        let create = &spec["components"]["schemas"]["CreateTransaction"];
+        assert_eq!(create["additionalProperties"], false);
+        assert_eq!(create["properties"]["amount"]["type"], "string");
+        assert_eq!(
+            create["properties"]["type"]["enum"],
+            serde_json::json!(["income", "expense", "adjustment"])
+        );
+        let patch = &spec["components"]["schemas"]["PatchTransaction"];
+        assert!(
+            patch
+                .get("required")
+                .is_none_or(|v| v.as_array().unwrap().is_empty())
+        );
+        assert_eq!(patch["properties"]["amount"]["type"], "string");
+        assert_eq!(
+            patch["properties"]["adjustment_direction"]["enum"],
+            serde_json::json!(["increase", "decrease", null])
+        );
+        let response = &spec["components"]["schemas"]["TransactionResponse"];
+        assert_eq!(response["properties"]["amount"]["type"], "string");
+        let list = &spec["components"]["schemas"]["TransactionListEnvelope"];
+        assert!(list["properties"].get("pagination").is_some());
+        assert!(
+            spec["paths"]["/v1/transactions/{transactionId}"]["delete"]["responses"]["204"]
+                .get("content")
+                .is_none()
+        );
+
         let expected = [
             ("/v1/health/live", "get", vec!["200"]),
             ("/v1/health/ready", "get", vec!["200", "503"]),
@@ -772,7 +915,7 @@ mod tests {
                 .count()
             })
             .sum();
-        assert_eq!(operation_count, 15);
+        assert_eq!(operation_count, 20);
         for (path, method, statuses) in [
             (
                 "/v1/accounts",

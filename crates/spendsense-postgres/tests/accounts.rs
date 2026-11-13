@@ -783,15 +783,30 @@ async fn currencies_openings_and_lifecycle(pool: PgPool) {
         .currency(user, a.id, C::Reactivate(eur))
         .await
         .unwrap();
-    // Deletion excludes the entry from balances without removing audit history.
+    // Simulate a pre-BE09 tombstone to retain the legacy balance/index regression.
+    // BE09 rejects new edits to opening entries; its dedicated tests assert that.
+    let mut legacy = pool.begin().await.unwrap();
+    sqlx::query(
+        "ALTER TABLE financial_transaction DISABLE TRIGGER financial_transaction_write_guard",
+    )
+    .execute(&mut *legacy)
+    .await
+    .unwrap();
     sqlx::query(
         "UPDATE financial_transaction SET deleted_at=now() WHERE account_id=$1 AND currency_id=$2",
     )
     .bind(a.id)
     .bind(mxn)
-    .execute(&pool)
+    .execute(&mut *legacy)
     .await
     .unwrap();
+    sqlx::query(
+        "ALTER TABLE financial_transaction ENABLE TRIGGER financial_transaction_write_guard",
+    )
+    .execute(&mut *legacy)
+    .await
+    .unwrap();
+    legacy.commit().await.unwrap();
     let a = accounts.get(user, a.id).await.unwrap();
     assert!(
         a.currencies
@@ -999,5 +1014,89 @@ async fn concurrent_currency_mutations(pool: PgPool) {
             .filter(|v| v.is_primary && v.status == "active")
             .count(),
         1
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn transaction_history_cannot_change_inactive_position_balance(pool: PgPool) {
+    use spendsense_app::{
+        account::{AccountChange, CurrencyChange, CurrencySetup},
+        transaction::*,
+    };
+    let db = Arc::new(Postgres::from_pool(pool.clone()));
+    db.migrate().await.unwrap();
+    let u = owner(&db, "history", true).await;
+    let a = Accounts::new(db.clone())
+        .create(
+            u,
+            "Wallet",
+            None,
+            1,
+            &[CurrencySetup::zero(1, true), CurrencySetup::zero(2, false)],
+        )
+        .await
+        .unwrap();
+    let svc = Transactions::new(db.clone());
+    let v = |kind| TransactionDraft {
+        account_id: a.id,
+        currency_id: 2,
+        kind,
+        category_id: Some(if kind == TransactionType::Income {
+            1
+        } else {
+            5
+        }),
+        adjustment_direction: None,
+        amount: 10.into(),
+        transaction_date: chrono::Utc::now(),
+        description: "History".into(),
+        notes: None,
+    };
+    let i = svc
+        .create(u, "i", v(TransactionType::Income))
+        .await
+        .unwrap();
+    svc.create(u, "e", v(TransactionType::Expense))
+        .await
+        .unwrap();
+    db.change(
+        u,
+        a.id,
+        AccountChange::Currency(CurrencyChange::Deactivate(2)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        svc.delete(u, i.id).await,
+        Err(TransactionError::CurrencyInactive)
+    );
+    assert_eq!(
+        svc.update(
+            u,
+            i.id,
+            TransactionPatch {
+                amount: Some(20.into()),
+                ..Default::default()
+            }
+        )
+        .await,
+        Err(TransactionError::CurrencyInactive)
+    );
+    db.change(
+        u,
+        a.id,
+        AccountChange::Currency(CurrencyChange::Reactivate(2)),
+    )
+    .await
+    .unwrap();
+    svc.delete(u, i.id).await.unwrap();
+    assert_eq!(
+        db.change(
+            u,
+            a.id,
+            AccountChange::Currency(CurrencyChange::Deactivate(2))
+        )
+        .await,
+        Err(AccountError::NonzeroBalance)
     );
 }
