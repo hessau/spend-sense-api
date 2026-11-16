@@ -8,7 +8,7 @@ use spendsense_app::Readiness;
 use spendsense_http::{
     config::{Config, Environment},
     oidc::Oidc,
-    router_with_services,
+    router_with_card_services,
 };
 use spendsense_postgres::Postgres;
 use std::{error::Error, io, sync::Arc};
@@ -56,7 +56,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let readiness = Arc::new(Readiness::new(database.clone()));
     let listener = tokio::net::TcpListener::bind(config.bind).await?;
     tracing::info!(environment = ?config.environment, address = %listener.local_addr()?, "service started");
-    let mut app = router_with_services(
+    let mut app = router_with_card_services(
         readiness,
         profiles,
         oidc,
@@ -64,6 +64,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         reference_data,
         accounts,
         transactions,
+        Some(database.clone()),
         Some(database.clone()),
         Some(database.clone()),
     );

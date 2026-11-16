@@ -1,6 +1,39 @@
 # SpendSense API
 
-Rust API for the [SpendSense MVP](spendsense-product-requirements.md). BE-01 provides the service foundation. BE-02 adds OIDC access-token validation and local profile creation. Finance routes follow in later backend increments.
+Rust API for the [SpendSense MVP](spendsense-product-requirements.md). Includes OIDC/profile onboarding, owned accounts/currencies, transactions/transfers, reporting and the credit-card extension.
+
+## Feature proposals
+
+- [Credit cards, installments, and monthly payments](docs/proposals/credit-card-installments.md) — Implemented backend contract and frontend planning guide, with ERD, billing/payment rules and acceptance scenarios. Checked examples are in [credit-card-contracts.json](docs/fixtures/credit-card-contracts.json); frontend/deployed integration remains external.
+
+## Credit cards and monthly payments
+
+Create a Credit Card reference type account with exactly one zero-opening currency, credit_card_settings and Idempotency-Key. Discover actual reference IDs from the API. Settings contain optional positive credit_limit, closing_day (1–31), due_days_after_close (1–90), and an IANA billing_timezone. Limit-only edits use expected_version; calendar/currency/type identity remains fixed.
+
+A $12,000 purchase in 12 installments creates one $12,000 expense and twelve $1,000 principal portions. A monthly bill combines regular purchases with current/older installment portions. Payments are transfers, and allocation to a closed bill does not move money again. Exceeding a configured limit succeeds with credit_limit_exceeded/blocking=false; frontend offers Go back / Record anyway using the actual projected excess. Cancellation sends no purchase save. Preview and committed impacts can differ under concurrency; display the saved result and refetch summary.
+
+| Operation | Route |
+| --- | --- |
+| Read/update settings | GET/PATCH /v1/accounts/{accountId}/credit-card-settings |
+| Preview expense credit | POST /v1/accounts/{accountId}/credit-impact-preview |
+| Preview exact schedule | POST /v1/accounts/{accountId}/installment-preview |
+| List/read plans | GET /v1/accounts/{accountId}/installment-plans; GET /v1/installment-plans/{planId} |
+| List/read bill | GET /v1/accounts/{accountId}/statements; GET /v1/statements/{statementId} |
+| Bill breakdown | GET /v1/statements/{statementId}/items |
+| Close reviewed bill | POST /v1/statements/{statementId}/close |
+| Pay/list allocations | POST/GET /v1/statements/{statementId}/payments |
+| Allocate incoming transfer | POST /v1/statements/{statementId}/payment-allocations |
+| Discover unused funds | GET /v1/accounts/{accountId}/unallocated-card-payments |
+| Actual obligations/estimate | GET /v1/accounts/{accountId}/credit-card-summary |
+| Due-month commitments | GET /v1/accounts/{accountId}/installment-forecast |
+
+Use /openapi.json for complete schemas/errors and [20 checked examples](docs/fixtures/credit-card-contracts.json) for frontend mocks. Money is decimal strings; billing dates are local date-only values. Summary separates next_payment (earliest unpaid closed bill) from open_statement (estimate), total_debt and future principal. Forecast accepts from_month=YYYY-MM and months=1..24 (default 12), preserving each due date. Null limit/next bill is different from zero. Capabilities include blocked reasons.
+
+Manual-close runbook: after the full local closing day, fetch the draft and review its item/version snapshot, then POST {"expected_version":N} to close. A stale version requires refetch/review; an already-closed retry is safe. Closing atomically creates only the immediate next draft. To catch up missed periods, explicitly review/close each ended draft. GET never closes or creates periods; there is no automatic scheduler in this version.
+
+Payment/allocation writes require their own stable Idempotency-Key. A combined payment uses source_account_id, amount and transfer_date (offset required), optional description/notes, and cannot exceed bill remainder. Intentional excess uses an ordinary incoming transfer; assign it manually later. One immutable allocation is allowed per bill/transfer pair. Retry the original key after timeout and refetch current status afterward. Allocated transfers and planned/billed financial fields cannot be edited/deleted; descriptions/notes can change on purchases without rewriting bill snapshots.
+
+Initial limits: one currency/card, zero-debt onboarding, monthly interest-free 2–120 installments. Refunds/reversals, existing-debt imports, early-payoff rescheduling, interest/minimum payments, calendar changes and automatic allocation/closing are deferred. No frontend source or deployment is included. Apply the full migration set through normal startup/deployment; no application database was migrated during implementation. Preserve historical bills and use forward fixes rather than deleting records to roll back.
 
 ## Architecture
 
@@ -16,7 +49,7 @@ Future finance rules belong in the application core, with persistence and identi
 
 ## Run locally
 
-Requires Rust and PostgreSQL. For a local database, run `docker compose up -d postgres`. Copy `.env.example` to `.env` and load it in your shell (`set -a; source .env; set +a`), then run `cargo run -p spendsense-http`. The service fails startup if it cannot connect or migrate. Migrations create the local `app_user`, `user_identity`, and `person` tables. Later backend increments add finance tables.
+Requires Rust and PostgreSQL. For a local database, run `docker compose up -d postgres`. Copy `.env.example` to `.env` and load it in your shell (`set -a; source .env; set +a`), then run `cargo run -p spendsense-http`. The service fails startup if it cannot connect or migrate. Migrations create the local `app_user`, `user_identity`, and `person` tables. Migrations also create finance, card schedule, statement and payment tables.
 
 | Variable | Purpose | Default |
 | --- | --- | --- |

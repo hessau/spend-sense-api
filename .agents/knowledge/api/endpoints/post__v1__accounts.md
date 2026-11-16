@@ -1,5 +1,7 @@
 # POST /v1/accounts
 
+Credit extension verified 2026-11-15: creation additionally accepts credit_card_settings (credit_limit decimal string or null, closing_day, due_days_after_close, billing_timezone). Credit cards require a valid Idempotency-Key, one zero-opening primary currency and settings; non-card requests retain their existing body shape. Settings are forbidden for non-card types. Keyed successful requests replay the original account/settings result after later mutations; changed normalized intent returns 409 idempotency_conflict. Account responses include nullable credit_card_settings. Financial billing/plan/payment/reporting flows are implemented; see [card rules](../../domains/credit-cards/rules.md). Sources: [HTTP](../../../../crates/spendsense-http/src/account.rs), [adapter](../../../../crates/spendsense-postgres/src/account.rs), [card DB tests](../../../../crates/spendsense-postgres/tests/credit_cards.rs).
+
 Last verified: 2026-11-12
 
 Requires name, account_type_id and nonempty currencies with distinct currency_id values and exactly one is_primary=true. Optional alias; each opening_balance defaults to decimal string 0, opening_balance_at accepts RFC3339 offset/default server UTC. Returns 201; account, positions and nonzero opening adjustments commit atomically. Rejects client ownership/status. Unavailable type/currency returns 400; missing active self Person returns 409 self_person_required.

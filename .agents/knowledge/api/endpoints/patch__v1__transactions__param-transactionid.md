@@ -1,5 +1,7 @@
 # PATCH /v1/transactions/{transactionId}
 
+Installment extension verified 2026-11-15: planned purchases permit description/notes only; financial fields, category, date, account/currency and deletion remain immutable (409 installment_purchase_immutable). Allowed ordinary expense edits return target-card credit impact and nonblocking warnings using replacement arithmetic, not double subtraction. A successful update does not rewrite saved create receipts. Sources: [adapter](../../../../crates/spendsense-postgres/src/transaction.rs), [tests](../../../../crates/spendsense-postgres/tests/installments.rs).
+
 Last verified: 2026-11-13
 
 Requires bearer authentication and completed profile.

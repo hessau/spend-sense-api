@@ -1,5 +1,6 @@
 mod account;
 mod category;
+mod credit_card;
 mod dashboard;
 mod transaction;
 mod transfer;

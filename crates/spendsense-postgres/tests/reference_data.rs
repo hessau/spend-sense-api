@@ -25,7 +25,7 @@ async fn seeded_reference_data_is_stable_and_retirement_is_filtered(pool: PgPool
             .iter()
             .map(|row| row.category.as_str())
             .collect::<Vec<_>>(),
-        vec!["savings", "transactional"]
+        vec!["credit", "savings", "transactional"]
     );
     assert!(
         sqlx::query("INSERT INTO currency (name, code) VALUES ('Duplicate', 'USD')")
@@ -46,7 +46,7 @@ async fn seeded_reference_data_is_stable_and_retirement_is_filtered(pool: PgPool
             .is_err()
     );
     assert!(
-        sqlx::query("INSERT INTO account_type (name, category) VALUES ('Other', 'credit')")
+        sqlx::query("INSERT INTO account_type (name, category) VALUES ('Other', 'unknown')")
             .execute(&pool)
             .await
             .is_err()
@@ -67,6 +67,6 @@ async fn seeded_reference_data_is_stable_and_retirement_is_filtered(pool: PgPool
         .await
         .unwrap();
     assert_eq!(database.currencies().await.unwrap().len(), 2);
-    assert_eq!(database.account_types().await.unwrap().len(), 1);
+    assert_eq!(database.account_types().await.unwrap().len(), 2);
     pool.close().await;
 }

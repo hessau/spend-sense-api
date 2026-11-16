@@ -111,6 +111,12 @@ pub struct Account {
     pub account_type_name: String,
     pub category: String,
     pub status: AccountStatus,
+    pub credit_card_settings: Option<crate::credit_card::CardSettings>,
+}
+#[derive(Clone, Debug, Default)]
+pub struct AccountCreateOptions {
+    pub key: Option<String>,
+    pub card_settings: Option<crate::credit_card::CardSettings>,
 }
 #[derive(Clone, Debug, Default)]
 pub struct AccountFilter {
@@ -149,6 +155,10 @@ pub enum AccountError {
     PrimaryCurrency,
     LastCurrency,
     NonzeroBalance,
+    CardConfiguration,
+    CardImmutable,
+    CardObligations,
+    IdempotencyConflict,
 }
 #[async_trait]
 pub trait AccountStore: Send + Sync {
@@ -163,6 +173,21 @@ pub trait AccountStore: Send + Sync {
         account_type_id: i64,
         currencies: &[CurrencySetup],
     ) -> Result<Account, AccountError>;
+    async fn create_configured(
+        &self,
+        user_id: i64,
+        name: &str,
+        alias: Option<&str>,
+        account_type_id: i64,
+        currencies: &[CurrencySetup],
+        options: AccountCreateOptions,
+    ) -> Result<Account, AccountError> {
+        if options.card_settings.is_some() || options.key.is_some() {
+            return Err(AccountError::Storage);
+        }
+        self.create(user_id, name, alias, account_type_id, currencies)
+            .await
+    }
     async fn change(
         &self,
         user_id: i64,
@@ -194,7 +219,7 @@ impl Accounts {
             || f.account_type_id.is_some_and(|id| id <= 0)
             || f.category
                 .as_deref()
-                .is_some_and(|c| !matches!(c, "transactional" | "savings"))
+                .is_some_and(|c| !matches!(c, "transactional" | "savings" | "credit"))
         {
             return Err(AccountError::InvalidInput);
         }
@@ -217,14 +242,48 @@ impl Accounts {
         type_id: i64,
         currencies: &[CurrencySetup],
     ) -> Result<Account, AccountError> {
+        self.create_configured(
+            user,
+            name,
+            alias,
+            type_id,
+            currencies,
+            AccountCreateOptions::default(),
+        )
+        .await
+    }
+    pub async fn create_configured(
+        &self,
+        user: i64,
+        name: &str,
+        alias: Option<&str>,
+        type_id: i64,
+        currencies: &[CurrencySetup],
+        options: AccountCreateOptions,
+    ) -> Result<Account, AccountError> {
         if type_id <= 0 {
             return Err(AccountError::InvalidInput);
         }
         validate_currencies(currencies)?;
         let name = normalize_text(name, 150)?;
         let alias = normalize_alias(alias)?;
+        if let Some(key) = options.key.as_deref() {
+            crate::transaction::validate_key(key).map_err(|_| AccountError::InvalidInput)?;
+        }
+        if let Some(settings) = &options.card_settings {
+            settings
+                .validate(4)
+                .map_err(|_| AccountError::CardConfiguration)?;
+            if options.key.is_none()
+                || settings.version != 1
+                || currencies.len() != 1
+                || !currencies[0].opening_balance.is_zero()
+            {
+                return Err(AccountError::CardConfiguration);
+            }
+        }
         self.store
-            .create(user, &name, alias.as_deref(), type_id, currencies)
+            .create_configured(user, &name, alias.as_deref(), type_id, currencies, options)
             .await
     }
     pub async fn currency(

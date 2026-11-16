@@ -1,3 +1,4 @@
+mod credit_card;
 mod dashboard;
 mod transaction;
 mod transfer;
@@ -102,6 +103,33 @@ pub fn router_with_services(
     transfers: Option<Arc<dyn spendsense_app::transfer::TransferStore>>,
     dashboard: Option<Arc<dyn spendsense_app::dashboard::DashboardStore>>,
 ) -> Router {
+    router_with_card_services(
+        readiness,
+        profiles,
+        oidc,
+        categories,
+        reference_data,
+        accounts,
+        transactions,
+        transfers,
+        dashboard,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn router_with_card_services(
+    readiness: Arc<Readiness>,
+    profiles: Arc<UserProfiles>,
+    oidc: Arc<Oidc>,
+    categories: Arc<Categories>,
+    reference_data: Arc<ReferenceData>,
+    accounts: Arc<Accounts>,
+    transactions: Arc<Transactions>,
+    transfers: Option<Arc<dyn spendsense_app::transfer::TransferStore>>,
+    dashboard: Option<Arc<dyn spendsense_app::dashboard::DashboardStore>>,
+    cards: Option<Arc<dyn spendsense_app::credit_card::CardStore>>,
+) -> Router {
     let state = Arc::new(AppState {
         readiness,
         profiles: Some(profiles),
@@ -128,6 +156,9 @@ pub fn router_with_services(
     }
     if state.dashboard.is_some() {
         protected = protected.merge(dashboard::routes());
+    }
+    if let Some(cards) = cards {
+        protected = protected.merge(credit_card::routes().layer(axum::Extension(cards)));
     }
     let protected = protected.route_layer(middleware::from_fn_with_state(
         state.clone(),
@@ -433,6 +464,36 @@ mod tests {
         }
     }
 
+    #[async_trait]
+    impl spendsense_app::credit_card::CardStore for UnusedTransactions {
+        async fn settings(
+            &self,
+            _: i64,
+            _: i64,
+        ) -> Result<spendsense_app::credit_card::CardSettings, spendsense_app::credit_card::CardError>
+        {
+            unreachable!()
+        }
+        async fn update_settings(
+            &self,
+            _: i64,
+            _: i64,
+            _: spendsense_app::credit_card::SettingsChange,
+        ) -> Result<spendsense_app::credit_card::CardSettings, spendsense_app::credit_card::CardError>
+        {
+            unreachable!()
+        }
+        async fn credit_preview(
+            &self,
+            _: i64,
+            _: spendsense_app::credit_card::CreditPreviewInput,
+        ) -> Result<
+            spendsense_app::credit_card::CreditPreview,
+            spendsense_app::credit_card::CardError,
+        > {
+            unreachable!()
+        }
+    }
     struct TestIdentities;
 
     struct TestReferenceData;
@@ -477,7 +538,7 @@ mod tests {
 
     #[tokio::test]
     async fn profile_routes_require_bearer_access_token() {
-        let app = router_with_services(
+        let app = router_with_card_services(
             Arc::new(Readiness::new(Arc::new(TestDatabase(true)))),
             Arc::new(UserProfiles::new(Arc::new(TestIdentities))),
             Arc::new(crate::oidc::test_stub()),
@@ -487,7 +548,29 @@ mod tests {
             Arc::new(Transactions::new(Arc::new(UnusedTransactions))),
             Some(Arc::new(UnusedTransactions)),
             Some(Arc::new(UnusedTransactions)),
+            Some(Arc::new(UnusedTransactions)),
         );
+        for (method, path) in [
+            ("GET", "/v1/accounts/7/credit-card-settings"),
+            ("PATCH", "/v1/accounts/7/credit-card-settings"),
+            ("POST", "/v1/accounts/7/credit-impact-preview"),
+            ("POST", "/v1/accounts/7/installment-preview"),
+            ("GET", "/v1/accounts/7/installment-plans"),
+            ("GET", "/v1/installment-plans/51"),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        }
         let missing = app
             .clone()
             .oneshot(
@@ -890,8 +973,38 @@ mod tests {
         let spec = json(response).await;
         assert_eq!(spec["openapi"], "3.1.0");
         assert_local_references(&spec, &spec);
-        assert_eq!(spec["paths"].as_object().unwrap().len(), 17);
+        assert_eq!(spec["paths"].as_object().unwrap().len(), 31);
         for (path, method, expected) in [
+            (
+                "/v1/accounts/{accountId}/installment-preview",
+                "post",
+                vec!["200", "400", "401", "403", "404", "409", "500"],
+            ),
+            (
+                "/v1/accounts/{accountId}/installment-plans",
+                "get",
+                vec!["200", "400", "401", "403", "404", "500"],
+            ),
+            (
+                "/v1/installment-plans/{planId}",
+                "get",
+                vec!["200", "400", "401", "403", "404", "500"],
+            ),
+            (
+                "/v1/accounts/{accountId}/credit-card-settings",
+                "get",
+                vec!["200", "400", "401", "403", "404", "500"],
+            ),
+            (
+                "/v1/accounts/{accountId}/credit-card-settings",
+                "patch",
+                vec!["200", "400", "401", "403", "404", "409", "500"],
+            ),
+            (
+                "/v1/accounts/{accountId}/credit-impact-preview",
+                "post",
+                vec!["200", "400", "401", "403", "404", "409", "500"],
+            ),
             (
                 "/v1/transactions",
                 "get",
@@ -1015,7 +1128,11 @@ mod tests {
                 .count()
             })
             .sum();
-        assert_eq!(operation_count, 25);
+        assert_eq!(operation_count, 41);
+        let account_key = &spec["paths"]["/v1/accounts"]["post"]["parameters"][0];
+        assert_eq!(account_key["name"], "Idempotency-Key");
+        assert_eq!(account_key["in"], "header");
+        assert_eq!(account_key["required"], false);
         for (path, method, statuses) in [
             (
                 "/v1/accounts",

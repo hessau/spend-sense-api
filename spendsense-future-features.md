@@ -19,7 +19,7 @@ The [SpendSense MVP Product Requirements Document](spendsense-product-requiremen
 | F-06 | Split transactions | Candidate | — | — |
 | F-07 | Savings account details | Candidate | — | — |
 | F-08 | Investment accounts | Candidate | — | — |
-| F-09 | Credit accounts and statements | Candidate | — | — |
+| F-09 | Credit accounts and statements | Backend implemented; frontend integration pending | 2026-11-15 | Full statements, payments and due-month forecast |
 | F-10 | Loan accounts | Candidate | — | — |
 | F-11 | Recurring transactions | Candidate | — | — |
 | F-12 | Bank and credit-card integrations | Candidate | — | — |
@@ -59,21 +59,19 @@ The [SpendSense MVP Product Requirements Document](spendsense-product-requiremen
 - Define how deposits, withdrawals, gains, losses, and valuation adjustments affect balances.
 - Decide whether performance is based on entered values or market prices. Automatic market-price tracking is deferred.
 
-### 2.3 Credit accounts and statements
+### 2.3 Credit accounts, installments, and statements
 
-Credit account behavior must be defined before the account type is offered. The user-facing balance should represent the amount owed, but charges, fees, interest, payments, credits, and refunds need an explicit transaction-direction mapping. A payment must link the source asset account to the credit account without inflating income or expenses.
+Detailed product/frontend/backend requirements and the proposed ERD are maintained in [Credit cards, installments, and monthly payments](docs/proposals/credit-card-installments.md). That document supersedes the earlier candidate statement fields/statuses here. The backend implementation and checked wire examples are now available; frontend/deployed integration remains pending. See README for final routes and release limitations.
 
-**Credit configuration:** annual interest rate, statement cut day, and payment due day.
+**Agreed behavior:** record the full purchase as an expense immediately. Installment schedules determine monthly billed portions. Show the upcoming payment as regular purchases plus installments from current and older purchases. Record card payments as transfers without creating another expense.
 
-**Statement fields:** statement date, payment due date, currency, total balance, minimum payment, previous balance, payments received, new charges, interest charged, fees charged, and status.
+**Agreed credit-limit policy (2026-11-13):** track the configured limit and available credit. A financed purchase consumes credit for its full price immediately; actual incoming payments release credit. When a purchase would exceed the limit, show “This purchase would put your card $500.00 MXN over its configured credit limit. Record it anyway?” with **Go back** and **Record anyway** actions. Use the actual projected excess/currency. Exceeding the limit alone must not prevent recording the purchase, and cancelling the warning must persist nothing. No configured limit means no limit warning; an exact-limit purchase does not exceed the limit.
 
-**Proposed statuses:** `pending`, `paid_minimum`, `paid_full`, and `overdue`.
+**Backend scope:** optional exact decimal credit limit, authoritative credit-impact preview and nonblocking success warnings, schedule generation, immutable statement/item persistence, payment allocations, consistency/concurrency guards, and card-specific lifecycle rules. Strict limit enforcement is excluded. Lowering the limit below recorded debt is allowed and updates the over-limit state without changing debt.
 
-**Backend work:** create, retrieve, update, and soft-delete statements; validate the credit account and enabled currency; enforce status transitions and unique statement periods; define how payments, fees, and interest relate to transactions.
+**Frontend scope:** optional limit setting; debt/available-credit/over-limit display; regular and installment purchase previews and warning confirmation; statement breakdowns and payment history; partial payments; future monthly commitments. Warning confirmation applies to the reviewed draft, not later changed purchase inputs. Credit-impact and schedule calculations come from the backend.
 
-**Frontend work:** show statement history, details, status, minimum payment, and due date; support manual entry if chosen; distinguish statement values from the live account balance.
-
-**Open questions:** Are statements entered manually or calculated? How do partial payments change status? Can one account have separate statements per currency? How are late fees and interest recorded? What does statement reconciliation require?
+**Accepted initial scope:** full statements/payment tracking; one currency; zero-debt onboarding; 2–120 monthly interest-free portions; whole local closing day; due offset 1–90 calendar days; manual closed-bill allocations with visible prepayments/excess. Calendar edits are deferred while limit edits remain available. Refunds/reversals, imports, early-payoff rescheduling, minimum payments, interest, bank reconciliation and shared multi-currency limits remain deferred. Frontend warning/modal, refresh and deployed integration checks remain pending.
 
 ### 2.4 Loan accounts
 

@@ -1,5 +1,7 @@
 # GET /v1/transactions/{transactionId}
 
+Installment extension verified 2026-11-15: detail includes nullable plan identity/count/first date, null operation-specific credit_impact and empty warnings, preserving the full expense amount. Saved schedule detail is available through GET /v1/installment-plans/{planId}. Sources: [adapter](../../../../crates/spendsense-postgres/src/transaction.rs), [tests](../../../../crates/spendsense-postgres/tests/installments.rs).
+
 Last verified: 2026-11-13
 
 Requires bearer authentication and completed profile.

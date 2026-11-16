@@ -1,7 +1,13 @@
 # Shared reference tables
 
-Last verified: 2026-09-30
+Last verified: 2026-11-15
 
 The [reference-data migration](../../../../crates/spendsense-postgres/migrations/20260930000000_reference_data.sql) creates `currency`, `account_category`, and `account_type`. None has `user_id`: the rows are deployment-managed shared choices. This does not make their API routes public; the [protected router](../../../../crates/spendsense-http/src/lib.rs) and [auth middleware](../../../../crates/spendsense-http/src/auth.rs) require a completed authenticated profile.
 
 `currency.code` is unique and three uppercase letters, `decimal_places` is 0–4, and names are nonblank. MXN, USD, and EUR start at 2. `account_category.code` initially contains `transactional` and `savings`; `account_type.category` references it, and `(category,name)` is unique. Initial types are Transactional and Savings. The [adapter queries](../../../../crates/spendsense-postgres/src/lib.rs) omit rows with `deleted_at` set. Deployment migrations make later changes and should retire referenced rows rather than delete them. [Integration tests](../../../../crates/spendsense-postgres/tests/reference_data.rs) verify seeds, constraints, reruns, and filtering.
+
+The [account adapter](../../../../crates/spendsense-postgres/src/account.rs), `check_type`, accepts non-retired types in transactional, savings and credit. Credit creation requires settings/key/one zero-opening currency; unrestricted conversion into/out of credit is rejected. Type names are not restricted to seed names. Application/HTTP filtering and HTTP configured creation are connected; installment/billing/payment/reporting integration is implemented; see card rules.
+
+The [card foundation migration](../../../../crates/spendsense-postgres/migrations/20261115000000_credit_card_foundation.sql) adds credit/Credit Card without changing seed IDs/history. Generic reference reads return the third category. Card account HTTP setup and filtering are connected; installment, statement, payment and reporting flows are implemented, with frontend/deployed checks remaining external. [Card billing storage](credit-card-billing.md) records current verification and limitations.
+
+The account balance projection applies the same signed ledger calculation to every type: expenses and outgoing transfers subtract, income and incoming transfers add. The [dashboard](../../../../crates/spendsense-postgres/src/dashboard.rs) likewise does not distinguish account types in balances. There is no credit-card-specific balance treatment in these projections. Configured credit cards use negative balances for debt through these existing projections; obligation/forecast reporting remains separate from full-purchase spending.

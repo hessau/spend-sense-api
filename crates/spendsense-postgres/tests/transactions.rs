@@ -753,7 +753,15 @@ async fn migration_preserves_opening_history(pool: PgPool) {
     previous.run(&pool).await.unwrap();
     let db = Arc::new(Postgres::from_pool(pool.clone()));
     let u = owner(&db, "legacy").await;
-    let a = account(&db, u, "Legacy").await;
+    // Do not run the current account adapter against a pre-feature schema.
+    let mut tx = pool.begin().await.unwrap();
+    let a: i64 = sqlx::query_scalar("INSERT INTO account(name,account_type_id,person_id) SELECT 'Legacy',1,id FROM person WHERE user_id=$1 AND is_self RETURNING account.id")
+        .bind(u).fetch_one(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO account_currency(account_id,currency_id,is_primary) VALUES($1,1,true),($1,2,false)")
+        .bind(a).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO financial_transaction(account_id,currency_id,type,adjustment_direction,amount,transaction_date,description,is_opening_balance) VALUES($1,1,'adjustment','increase',100,now(),'Opening balance',true)")
+        .bind(a).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
     let before:(i64,BigDecimal,DateTime<Utc>,bool)=sqlx::query_as("SELECT id,amount,transaction_date,is_opening_balance FROM financial_transaction WHERE account_id=$1").bind(a).fetch_one(&pool).await.unwrap();
     all.run(&pool).await.unwrap();
     all.run(&pool).await.unwrap();

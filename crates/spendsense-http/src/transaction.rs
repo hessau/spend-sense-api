@@ -79,6 +79,7 @@ pub(crate) struct CreateTransaction {
     transaction_date: String,
     description: String,
     notes: Option<String>,
+    installment_plan: Option<crate::credit_card::InstallmentPlanInput>,
 }
 pub(crate) fn date(s: &str) -> Result<DateTime<Utc>, TransactionError> {
     DateTime::parse_from_rfc3339(s)
@@ -112,7 +113,12 @@ fn fields() -> Vec<FieldError> {
 }
 impl ValidateInput for CreateTransaction {
     fn validate(&self) -> Vec<FieldError> {
-        if self.draft().is_ok() {
+        if self.draft().is_ok()
+            && self
+                .installment_plan
+                .as_ref()
+                .is_none_or(|p| self.kind == "expense" && p.input().is_ok())
+        {
             vec![]
         } else {
             fields()
@@ -273,6 +279,11 @@ impl ListQuery {
 pub(crate) struct TransactionResponse {
     id: i64,
     #[schema(required = true)]
+    installment_plan: Option<crate::credit_card::PlanSummaryResponse>,
+    #[schema(required = true)]
+    credit_impact: Option<crate::credit_card::CreditImpactResponse>,
+    warnings: Vec<crate::credit_card::WarningResponse>,
+    #[schema(required = true)]
     transfer_id: Option<i64>,
     account_id: i64,
     currency_id: i64,
@@ -298,6 +309,16 @@ impl From<Transaction> for TransactionResponse {
         let v = t.fields;
         Self {
             id: t.id,
+            installment_plan: t.installment_plan.map(Into::into),
+            credit_impact: t.credit_impact.map(Into::into),
+            warnings: t
+                .warnings
+                .into_iter()
+                .map(|w| crate::credit_card::WarningResponse {
+                    code: w.as_str(),
+                    blocking: false,
+                })
+                .collect(),
             transfer_id: t.transfer_id,
             account_id: v.account_id,
             currency_id: v.currency_id,
@@ -354,6 +375,7 @@ pub(crate) fn key(headers: &HeaderMap, id: RequestId) -> Result<&str, ApiError> 
 pub(crate) fn map_error(e: TransactionError, id: RequestId) -> ApiError {
     tracing::warn!(error = ?e, "financial request failed");
     let (status, code, message) = match e {
+        TransactionError::Card(e) => return crate::credit_card::map_error(e, id),
         TransactionError::InvalidInput => return invalid(id),
         TransactionError::Storage => return ApiError::internal(id),
         TransactionError::NotFound => (
@@ -431,7 +453,7 @@ pub(crate) async fn list(
     }))
 }
 
-#[utoipa::path(post,path="/v1/transactions",tag="Transactions",security(("bearer_auth"=[])),params(("Idempotency-Key"=String,Header,description="Required 1-128 ASCII letters/digits or -_.:; reuse for retries of the same create")),request_body(content=CreateTransaction,example=json!({"account_id":1,"currency_id":1,"type":"income","category_id":1,"amount":"1250.00","transaction_date":"2026-11-12T10:00:00-06:00","description":"Salary"})),responses((status=201,description="Created or original creation snapshot replayed. Keys retained indefinitely per user; normalized amounts and UTC instants compare equally.",body=DataEnvelope<TransactionResponse>,example=json!({"data":{"id":7,"account_id":1,"currency_id":1,"type":"income","category_id":1,"adjustment_direction":null,"amount":"1250","transaction_date":"2026-11-12T16:00:00+00:00","description":"Salary","notes":null,"is_opening_balance":false,"created_at":"2026-11-12T16:00:00+00:00","updated_at":"2026-11-12T16:00:00+00:00"}})),(status=400,description="Invalid input or unavailable category",body=crate::error::ErrorEnvelope),(status=401,description="Bearer access token required",body=crate::error::ErrorEnvelope),(status=403,description="profile_required",body=crate::error::ErrorEnvelope),(status=500,description="Internal error",body=crate::error::ErrorEnvelope),(status=404,description="Missing or foreign resource",body=crate::error::ErrorEnvelope),(status=409,description="Lifecycle, opening, idempotency or concurrent-change conflict",body=crate::error::ErrorEnvelope)))]
+#[utoipa::path(post,path="/v1/transactions",tag="Transactions",security(("bearer_auth"=[])),params(("Idempotency-Key"=String,Header,description="Required 1-128 ASCII letters/digits or -_.:; reuse for retries of the same create")),request_body(content=CreateTransaction,example=json!({"account_id":1,"currency_id":1,"type":"income","category_id":1,"amount":"1250.00","transaction_date":"2026-11-12T10:00:00-06:00","description":"Salary"})),responses((status=201,description="Created or original creation snapshot replayed. Keys retained indefinitely per user; normalized amounts and UTC instants compare equally.",body=DataEnvelope<TransactionResponse>,example=json!({"data":{"id":7,"transfer_id":null,"installment_plan":null,"credit_impact":null,"warnings":[],"account_id":1,"currency_id":1,"type":"income","category_id":1,"adjustment_direction":null,"amount":"1250","transaction_date":"2026-11-12T16:00:00+00:00","description":"Salary","notes":null,"is_opening_balance":false,"created_at":"2026-11-12T16:00:00+00:00","updated_at":"2026-11-12T16:00:00+00:00"}})),(status=400,description="Invalid input or unavailable category",body=crate::error::ErrorEnvelope),(status=401,description="Bearer access token required",body=crate::error::ErrorEnvelope),(status=403,description="profile_required",body=crate::error::ErrorEnvelope),(status=500,description="Internal error",body=crate::error::ErrorEnvelope),(status=404,description="Missing or foreign resource",body=crate::error::ErrorEnvelope),(status=409,description="Lifecycle, opening, idempotency or concurrent-change conflict",body=crate::error::ErrorEnvelope)))]
 pub(crate) async fn create(
     State(state): State<Arc<AppState>>,
     Extension(id): Extension<RequestId>,
@@ -441,8 +463,21 @@ pub(crate) async fn create(
 ) -> Result<(StatusCode, Json<DataEnvelope<TransactionResponse>>), ApiError> {
     let k = key(&headers, id.clone())?;
     let v = body.draft().map_err(|e| map_error(e, id.clone()))?;
+    let installment_plan = body
+        .installment_plan
+        .as_ref()
+        .map(|p| p.input())
+        .transpose()
+        .map_err(|e| crate::credit_card::map_error(e, id.clone()))?;
     let t = service(&state)
-        .create(profile.user.id, k, v)
+        .create_with_plan(
+            profile.user.id,
+            k,
+            TransactionCreate {
+                fields: v,
+                installment_plan,
+            },
+        )
         .await
         .map_err(|e| map_error(e, id))?;
     Ok((StatusCode::CREATED, Json(DataEnvelope { data: t.into() })))
@@ -522,11 +557,15 @@ mod tests {
             transaction_date: "2026-11-12T16:00:00Z".into(),
             description: "Income".into(),
             notes: None,
+            installment_plan: None,
         }
         .draft()
         .unwrap();
         Transaction {
             transfer_id: None,
+            installment_plan: None,
+            credit_impact: None,
+            warnings: vec![],
             id: 7,
             fields: d,
             is_opening_balance: false,
@@ -543,6 +582,48 @@ mod tests {
     }
     #[async_trait]
     impl TransactionStore for Store {
+        async fn create_with_plan(
+            &self,
+            u: i64,
+            key: &str,
+            command: TransactionCreate,
+        ) -> Result<Transaction, TransactionError> {
+            if let Some(plan) = command.installment_plan {
+                assert_eq!((u, key), (42, "test-key"));
+                if plan.expected_settings_version != 1 {
+                    return Err(TransactionError::Card(
+                        spendsense_app::credit_card::CardError::VersionConflict,
+                    ));
+                }
+                let mut v = row();
+                v.fields = command.fields;
+                let period = spendsense_app::credit_card::BillingPeriod::containing(
+                    v.fields.transaction_date.date_naive(),
+                    20,
+                    20,
+                )
+                .unwrap();
+                v.installment_plan = Some(spendsense_app::credit_card::PlanSummary {
+                    id: 51,
+                    installment_count: plan.installment_count,
+                    first_billing_date: plan.first_billing_date.unwrap_or(period.closing_date),
+                });
+                let impact = spendsense_app::credit_card::credit_impact(
+                    Some(&20000.into()),
+                    &0.into(),
+                    &(-&v.fields.amount),
+                );
+                if impact.warns() {
+                    v.warnings
+                        .push(spendsense_app::credit_card::CardWarning::CreditLimitExceeded);
+                }
+                v.credit_impact = Some(impact);
+                Ok(v)
+            } else {
+                self.create(u, key, command.fields).await
+            }
+        }
+
         async fn list(
             &self,
             u: i64,
@@ -645,6 +726,42 @@ mod tests {
         (status, json)
     }
     const CREATE: &str = r#"{"account_id":1,"currency_id":1,"type":"income","category_id":1,"amount":"10.00","transaction_date":"2026-11-12T10:00:00-06:00","description":" Income "}"#;
+    #[tokio::test]
+    async fn financed_create_preserves_full_price_and_returns_schedule_identity() {
+        let body = r#"{"account_id":1,"currency_id":1,"type":"expense","category_id":1,"amount":"12000.00","transaction_date":"2026-11-15T12:00:00-06:00","description":"Product","installment_plan":{"installment_count":12,"expected_settings_version":1}}"#;
+        let (status, v) = request("POST", "/v1/transactions", body, true).await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(v["data"]["amount"], "12000");
+        assert_eq!(v["data"]["installment_plan"]["id"], 51);
+        assert_eq!(v["data"]["installment_plan"]["installment_count"], 12);
+        assert_eq!(
+            v["data"]["credit_impact"]["projected_available_credit"],
+            "8000"
+        );
+        let (status, v) = request(
+            "POST",
+            "/v1/transactions",
+            &body.replace("12000.00", "21000.00"),
+            true,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(v["data"]["warnings"][0]["code"], "credit_limit_exceeded");
+        assert_eq!(v["data"]["warnings"][0]["blocking"], false);
+        for invalid in [
+            body.replace(":12,", ":121,"),
+            body.replace("\"expense\"", "\"income\""),
+            body.replace(
+                "\"expected_settings_version\":1",
+                "\"expected_settings_version\":0",
+            ),
+        ] {
+            assert_eq!(
+                request("POST", "/v1/transactions", &invalid, true).await.0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+    }
     #[tokio::test]
     async fn routed_contract() {
         let (s, j) = request("POST", "/v1/transactions", CREATE, true).await;

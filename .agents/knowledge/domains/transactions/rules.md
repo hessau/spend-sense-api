@@ -1,6 +1,10 @@
 # Transaction rules
 
-Last verified: 2026-11-13
+Last verified: 2026-11-15
+
+Credit-card extension: POST optionally accepts installment_plan on a card expense only, with count, optional first billing date and expected settings version. One full expense, exact schedule and original response metadata commit atomically with the receipt. No future expense rows are generated. Live reads/history/dashboard project plan identity in their existing SQL statement. Create and allowed edit results include operation credit impact/warnings; live reads use null impact/empty warnings. Original retry metadata is restored, not recalculated; legacy empty metadata yields additive defaults.
+
+Planned sources cannot change financial fields, category, account/currency/date or deletion state; description/notes remain editable. Parent locks and database guards enforce the same immutability. Card manual purchases cannot be future-dated or precede their first tracked billing cycle. Card income, adjustments and outgoing transfers are unsupported. Credit excess produces nonblocking warnings and never a limit rejection. Closed billed sources have the same protected financial/category/deletion fields, while closed labels remain immutable snapshots. [Card rules](../credit-cards/rules.md) describe statement/payment/reporting semantics.
 
 Income adds, expense subtracts, adjustments use increase/decrease direction. Amounts are positive exact decimals below 10^15 and must respect the selected currency precision. Negative balances are allowed. Income/expense require caller-visible compatible categories; adjustments are uncategorized and require direction, other types forbid direction. Description is trimmed 1–300 Unicode scalar values without controls. Notes allow newlines, reject NUL and are limited to 4,000 scalar values.
 
@@ -14,6 +18,6 @@ POST requires a per-user create Idempotency-Key (1–128 ASCII letters/digits or
 
 UTC instants use RFC3339 offsets. Filters combine date/type/account/currency/category; from inclusive, to exclusive; default page limit 50/max100, offset0; order transaction_date/id descending or ascending. Offset pages shift under concurrent changes. Reporting boundaries use UTC; clients send explicit RFC3339 offsets.
 
-Database reconciliation, isolation, retries, migrations and lock races passed. Full workspace verification passed: 42 unit/HTTP tests, 25 PostgreSQL integration tests, formatting and all-target Clippy with warnings denied. No live Auth0/frontend/deployment verification.
+Full workspace verification passed 96 tests (20 app, 36 HTTP, 40 PostgreSQL), including atomic installment rollback, concurrent retries, original metadata replay and existing financial regressions. Warnings-denied workspace Clippy and formatting pass. No live Auth0/frontend/deployment verification.
 
 Sources: [application](../../../../crates/spendsense-app/src/transaction.rs), [PostgreSQL](../../../../crates/spendsense-postgres/src/transaction.rs), [HTTP](../../../../crates/spendsense-http/src/transaction.rs), [database tests](../../../../crates/spendsense-postgres/tests/transactions.rs).

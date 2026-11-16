@@ -20,13 +20,17 @@ pub(crate) type Row = (
     DateTime<Utc>,
     DateTime<Utc>,
     Option<i64>,
+    Option<serde_json::Value>,
 );
-pub(crate) const FIELDS: &str = "ft.id,ft.account_id,ft.currency_id,ft.type,ft.category_id,ft.adjustment_direction,ft.amount,ft.transaction_date,ft.description,ft.notes,ft.is_opening_balance,ft.created_at,ft.updated_at,ft.transfer_id";
+pub(crate) const FIELDS: &str = "ft.id,ft.account_id,ft.currency_id,ft.type,ft.category_id,ft.adjustment_direction,ft.amount,ft.transaction_date,ft.description,ft.notes,ft.is_opening_balance,ft.created_at,ft.updated_at,ft.transfer_id,(SELECT jsonb_build_array(cp.id,cp.installment_count,cp.first_billing_date) FROM installment_plan cp WHERE cp.purchase_transaction_id=ft.id)";
 pub(crate) const OWNED: &str = "FROM financial_transaction ft JOIN account a ON a.id=ft.account_id JOIN person p ON p.id=a.person_id WHERE p.user_id=$1 AND p.deleted_at IS NULL AND a.deleted_at IS NULL";
 pub(crate) fn decode(r: Row) -> Result<Transaction, TransactionError> {
     Ok(Transaction {
         id: r.0,
         transfer_id: r.13,
+        installment_plan: decode_plan(r.14)?,
+        credit_impact: None,
+        warnings: vec![],
         fields: TransactionDraft {
             account_id: r.1,
             currency_id: r.2,
@@ -50,6 +54,19 @@ pub(crate) fn decode(r: Row) -> Result<Transaction, TransactionError> {
 }
 pub(crate) fn storage(e: sqlx::Error) -> TransactionError {
     match e.as_database_error().and_then(|e| e.constraint()) {
+        Some("card_allocated_transfer_immutable") => {
+            TransactionError::Card(spendsense_app::credit_card::CardError::AllocationConflict)
+        }
+        Some("card_billed_purchase_immutable") => {
+            TransactionError::Card(spendsense_app::credit_card::CardError::BilledPurchaseImmutable)
+        }
+        Some("card_purchase_period") => {
+            TransactionError::Card(spendsense_app::credit_card::CardError::ClosedPeriod)
+        }
+        Some("card_planned_purchase_immutable") => {
+            TransactionError::Card(spendsense_app::credit_card::CardError::ImmutablePurchase)
+        }
+        Some("card_installment_integrity" | "card_movement_type") => TransactionError::InvalidInput,
         Some("transfer_integrity" | "transfer_immutable") => TransactionError::TransferImmutable,
         Some("transfer_rate" | "transfer_shape") => TransactionError::InvalidInput,
         Some("transaction_opening_immutable") => TransactionError::OpeningImmutable,
@@ -111,17 +128,20 @@ async fn category(
     Ok(())
 }
 // All nullable inputs are explicit JSON null; normalized money/time compare semantically.
-const REQUEST: &str = "jsonb_build_object('account_id',$3::bigint,'currency_id',$4::bigint,'type',$5::text,'category_id',$6::bigint,'adjustment_direction',$7::text,'amount',$8::text,'transaction_date',$9::text,'description',$10::text,'notes',$11::text)";
+const REQUEST: &str = "jsonb_build_object('account_id',$3::bigint,'currency_id',$4::bigint,'type',$5::text,'category_id',$6::bigint,'adjustment_direction',$7::text,'amount',$8::text,'transaction_date',$9::text,'description',$10::text,'notes',$11::text) || CASE WHEN $12::jsonb IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('installment_plan',$12::jsonb) END";
 async fn reserve(
     tx: &mut Tx<'_, Pg>,
     owner: i64,
     key: &str,
     v: &TransactionDraft,
+    plan: Option<&spendsense_app::credit_card::PlanInput>,
 ) -> Result<Option<Transaction>, TransactionError> {
+    let plan_json=plan.map(|p|serde_json::json!({"installment_count":p.installment_count,
+        "first_billing_date":p.first_billing_date,"expected_settings_version":p.expected_settings_version}));
     let amount = v.amount.normalized().to_plain_string();
     let date = v.transaction_date.to_rfc3339();
     let inserted=sqlx::query(&format!("INSERT INTO transaction_create_receipt(user_id,key,request) VALUES($1,$2,{REQUEST}) ON CONFLICT(user_id,key) DO NOTHING"))
-        .bind(owner).bind(key).bind(v.account_id).bind(v.currency_id).bind(v.kind.as_str()).bind(v.category_id).bind(v.adjustment_direction.map(AdjustmentDirection::as_str)).bind(&amount).bind(&date).bind(&v.description).bind(&v.notes)
+        .bind(owner).bind(key).bind(v.account_id).bind(v.currency_id).bind(v.kind.as_str()).bind(v.category_id).bind(v.adjustment_direction.map(AdjustmentDirection::as_str)).bind(&amount).bind(&date).bind(&v.description).bind(&v.notes).bind(&plan_json)
         .execute(&mut **tx).await.map_err(storage)?.rows_affected();
     if inserted == 1 {
         return Ok(None);
@@ -140,6 +160,7 @@ async fn reserve(
     .bind(date)
     .bind(&v.description)
     .bind(&v.notes)
+    .bind(&plan_json)
     .fetch_one(&mut **tx)
     .await
     .map_err(storage)?;
@@ -148,7 +169,17 @@ async fn reserve(
     }
     let r:Row=sqlx::query_as(&format!("SELECT {FIELDS} FROM transaction_create_receipt r CROSS JOIN LATERAL jsonb_populate_record(NULL::financial_transaction,r.snapshot) ft WHERE r.user_id=$1 AND r.key=$2"))
         .bind(owner).bind(key).fetch_one(&mut **tx).await.map_err(storage)?;
-    Ok(Some(decode(r)?))
+    let metadata: serde_json::Value = sqlx::query_scalar(
+        "SELECT response_metadata FROM transaction_create_receipt WHERE user_id=$1 AND key=$2",
+    )
+    .bind(owner)
+    .bind(key)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(storage)?;
+    let mut result = decode(r)?;
+    restore_metadata(&mut result, metadata)?;
+    Ok(Some(result))
 }
 #[async_trait]
 impl TransactionStore for Postgres {
@@ -196,25 +227,121 @@ impl TransactionStore for Postgres {
         key: &str,
         v: TransactionDraft,
     ) -> Result<Transaction, TransactionError> {
+        self.create_with_plan(
+            owner,
+            key,
+            TransactionCreate {
+                fields: v,
+                installment_plan: None,
+            },
+        )
+        .await
+    }
+    async fn create_with_plan(
+        &self,
+        owner: i64,
+        key: &str,
+        command: TransactionCreate,
+    ) -> Result<Transaction, TransactionError> {
         validate_key(key)?;
-        let v = normalize_draft(v)?;
+        let v = normalize_draft(command.fields)?;
+        let plan = command.installment_plan;
+        if plan.is_some() && v.kind != TransactionType::Expense {
+            return Err(TransactionError::InvalidInput);
+        }
         let mut tx = self.pool.begin().await.map_err(storage)?;
-        if let Some(replay) = reserve(&mut tx, owner, key, &v).await? {
+        if let Some(replay) = reserve(&mut tx, owner, key, &v, plan.as_ref()).await? {
             tx.commit().await.map_err(storage)?;
             return Ok(replay);
         }
         lock_accounts(&mut tx, owner, &[v.account_id]).await?;
         position(&mut tx, &v).await?;
         category(&mut tx, owner, &v, None).await?;
+        let is_card: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM credit_card_settings WHERE account_id=$1)",
+        )
+        .bind(v.account_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(storage)?;
+        if plan.is_some() && !is_card {
+            return Err(TransactionError::InvalidInput);
+        }
+        let mut schedule = Vec::new();
+        let mut impact = None;
+        if is_card {
+            if v.kind != TransactionType::Expense {
+                return Err(TransactionError::InvalidInput);
+            }
+            let settings = crate::credit_card::read_settings(&mut tx, owner, v.account_id)
+                .await
+                .map_err(TransactionError::Card)?;
+            let (balance,places,local_date,tracked_start):(BigDecimal,i16,chrono::NaiveDate,chrono::NaiveDate)=sqlx::query_as(
+                "SELECT COALESCE((SELECT SUM(CASE WHEN ft.type IN ('income','transfer_in') OR
+                    (ft.type='adjustment' AND ft.adjustment_direction='increase') THEN ft.amount ELSE -ft.amount END)
+                    FROM financial_transaction ft WHERE ft.account_id=cc.account_id AND ft.currency_id=$2 AND ft.deleted_at IS NULL),0),
+                    c.decimal_places,($3::timestamptz AT TIME ZONE cc.billing_timezone)::date,
+                    card_period_start((cc.created_at AT TIME ZONE cc.billing_timezone)::date,cc.closing_day)
+                FROM credit_card_settings cc JOIN currency c ON c.id=$2 WHERE cc.account_id=$1")
+                .bind(v.account_id).bind(v.currency_id).bind(v.transaction_date).fetch_one(&mut *tx).await.map_err(storage)?;
+            if local_date < tracked_start {
+                return Err(TransactionError::Card(
+                    spendsense_app::credit_card::CardError::ClosedPeriod,
+                ));
+            }
+            if let Some(input) = &plan {
+                let period = spendsense_app::credit_card::BillingPeriod::containing(
+                    local_date,
+                    settings.closing_day,
+                    settings.due_days_after_close,
+                )
+                .map_err(TransactionError::Card)?;
+                schedule = spendsense_app::credit_card::build_schedule(
+                    &v.amount, places, input, &settings, local_date, &period,
+                )
+                .map_err(TransactionError::Card)?;
+            }
+            impact = Some(spendsense_app::credit_card::credit_impact(
+                settings.credit_limit.as_ref(),
+                &balance,
+                &(&balance - &v.amount),
+            ));
+        }
         let r:Row=sqlx::query_as(&format!("INSERT INTO financial_transaction AS ft(account_id,currency_id,type,category_id,adjustment_direction,amount,transaction_date,description,notes) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING {FIELDS}"))
             .bind(v.account_id).bind(v.currency_id).bind(v.kind.as_str()).bind(v.category_id).bind(v.adjustment_direction.map(AdjustmentDirection::as_str)).bind(&v.amount).bind(v.transaction_date).bind(&v.description).bind(&v.notes)
             .fetch_one(&mut *tx).await.map_err(storage)?;
-        sqlx::query("UPDATE transaction_create_receipt r SET transaction_id=ft.id,snapshot=to_jsonb(ft) FROM financial_transaction ft WHERE r.user_id=$1 AND r.key=$2 AND ft.id=$3")
-            .bind(owner).bind(key).bind(r.0).execute(&mut *tx).await.map_err(storage)?;
-        let result = decode(r)?;
+        let mut result = decode(r)?;
+        if let Some(input) = &plan {
+            let first = schedule
+                .first()
+                .ok_or(TransactionError::InvalidInput)?
+                .scheduled_billing_date;
+            let id:i64=sqlx::query_scalar("INSERT INTO installment_plan(purchase_transaction_id,installment_count,first_billing_date) VALUES($1,$2,$3) RETURNING id")
+                .bind(result.id).bind(i16::try_from(input.installment_count).map_err(|_|TransactionError::InvalidInput)?)
+                .bind(first).fetch_one(&mut *tx).await.map_err(storage)?;
+            for row in schedule {
+                sqlx::query("INSERT INTO installment(installment_plan_id,installment_number,principal_amount,scheduled_billing_date) VALUES($1,$2,$3,$4)")
+                    .bind(id).bind(i16::try_from(row.installment_number).map_err(|_|TransactionError::InvalidInput)?)
+                    .bind(row.principal_amount).bind(row.scheduled_billing_date).execute(&mut *tx).await.map_err(storage)?;
+            }
+            result.installment_plan = Some(spendsense_app::credit_card::PlanSummary {
+                id,
+                installment_count: input.installment_count,
+                first_billing_date: first,
+            });
+        }
+        result.credit_impact = impact;
+        if result.credit_impact.as_ref().is_some_and(|v| v.warns()) {
+            result
+                .warnings
+                .push(spendsense_app::credit_card::CardWarning::CreditLimitExceeded);
+        }
+        sqlx::query("UPDATE transaction_create_receipt r SET transaction_id=ft.id,snapshot=to_jsonb(ft),response_metadata=$4 FROM financial_transaction ft WHERE r.user_id=$1 AND r.key=$2 AND ft.id=$3")
+            .bind(owner).bind(key).bind(result.id).bind(response_metadata(&result)).execute(&mut *tx).await.map_err(storage)?;
         tx.commit().await.map_err(storage)?;
         Ok(result)
     }
+
     async fn update(
         &self,
         owner: i64,
@@ -257,6 +384,16 @@ impl TransactionStore for Postgres {
                 return Err(TransactionError::OpeningImmutable);
             }
             let next = p.clone().apply_to(current.fields.clone())?;
+            if current.installment_plan.is_some() {
+                let mut allowed = current.fields.clone();
+                allowed.description = next.description.clone();
+                allowed.notes = next.notes.clone();
+                if next != allowed {
+                    return Err(TransactionError::Card(
+                        spendsense_app::credit_card::CardError::ImmutablePurchase,
+                    ));
+                }
+            }
             position(&mut tx, &current.fields).await?;
             position(&mut tx, &next).await?;
             category(&mut tx, owner, &next, Some(&current.fields)).await?;
@@ -264,10 +401,12 @@ impl TransactionStore for Postgres {
                 tx.commit().await.map_err(storage)?;
                 return Ok(current);
             }
+            let impact = expense_impact(&mut tx, &next, Some(&current.fields)).await?;
             let r:Row=sqlx::query_as(&format!("UPDATE financial_transaction ft SET account_id=$2,currency_id=$3,type=$4,category_id=$5,adjustment_direction=$6,amount=$7,transaction_date=$8,description=$9,notes=$10,updated_at=now() WHERE ft.id=$1 RETURNING {FIELDS}"))
                 .bind(id).bind(next.account_id).bind(next.currency_id).bind(next.kind.as_str()).bind(next.category_id).bind(next.adjustment_direction.map(AdjustmentDirection::as_str)).bind(next.amount).bind(next.transaction_date).bind(next.description).bind(next.notes)
                 .fetch_one(&mut *tx).await.map_err(storage)?;
-            let result = decode(r)?;
+            let mut result = decode(r)?;
+            set_impact(&mut result, impact);
             tx.commit().await.map_err(storage)?;
             return Ok(result);
         }
@@ -322,6 +461,11 @@ impl TransactionStore for Postgres {
             if current.is_opening_balance {
                 return Err(TransactionError::OpeningImmutable);
             }
+            if current.installment_plan.is_some() {
+                return Err(TransactionError::Card(
+                    spendsense_app::credit_card::CardError::ImmutablePurchase,
+                ));
+            }
             position(&mut tx, &current.fields).await?;
             sqlx::query(
                 "UPDATE financial_transaction SET deleted_at=now(),updated_at=now() WHERE id=$1",
@@ -335,4 +479,136 @@ impl TransactionStore for Postgres {
         }
         Err(TransactionError::ConcurrentChange)
     }
+}
+
+pub(crate) fn decode_plan(
+    value: Option<serde_json::Value>,
+) -> Result<Option<spendsense_app::credit_card::PlanSummary>, TransactionError> {
+    value
+        .map(|v| {
+            let (id, installment_count, first_billing_date): (i64, u16, chrono::NaiveDate) =
+                serde_json::from_value(v).map_err(|_| TransactionError::Storage)?;
+            Ok(spendsense_app::credit_card::PlanSummary {
+                id,
+                installment_count,
+                first_billing_date,
+            })
+        })
+        .transpose()
+}
+fn response_metadata(v: &Transaction) -> serde_json::Value {
+    let plan = v
+        .installment_plan
+        .as_ref()
+        .map(|p| (p.id, p.installment_count, p.first_billing_date));
+    let impact = v.credit_impact.as_ref().map(|c| {
+        (
+            c.credit_limit
+                .as_ref()
+                .map(|v| v.normalized().to_plain_string()),
+            c.current_balance.normalized().to_plain_string(),
+            c.projected_balance.normalized().to_plain_string(),
+            c.available_credit
+                .as_ref()
+                .map(|v| v.normalized().to_plain_string()),
+            c.projected_available_credit
+                .as_ref()
+                .map(|v| v.normalized().to_plain_string()),
+            c.projected_over_limit_amount
+                .as_ref()
+                .map(|v| v.normalized().to_plain_string()),
+        )
+    });
+    serde_json::json!({"installment_plan":plan,"credit_impact":impact,"warnings":v.warnings.iter().map(|w|w.as_str()).collect::<Vec<_>>()})
+}
+fn restore_metadata(
+    v: &mut Transaction,
+    metadata: serde_json::Value,
+) -> Result<(), TransactionError> {
+    v.installment_plan = decode_plan(
+        metadata
+            .get("installment_plan")
+            .filter(|x| !x.is_null())
+            .cloned(),
+    )?;
+    type Snapshot = (
+        Option<String>,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let parse = |value: String| {
+        value
+            .parse::<BigDecimal>()
+            .map_err(|_| TransactionError::Storage)
+    };
+    v.credit_impact = metadata
+        .get("credit_impact")
+        .filter(|x| !x.is_null())
+        .map(|x| {
+            let (limit, current, projected, available, projected_available, excess): Snapshot =
+                serde_json::from_value(x.clone()).map_err(|_| TransactionError::Storage)?;
+            Ok::<_, TransactionError>(spendsense_app::credit_card::CreditImpact {
+                credit_limit: limit.map(&parse).transpose()?,
+                current_balance: parse(current)?,
+                projected_balance: parse(projected)?,
+                available_credit: available.map(&parse).transpose()?,
+                projected_available_credit: projected_available.map(&parse).transpose()?,
+                projected_over_limit_amount: excess.map(&parse).transpose()?,
+            })
+        })
+        .transpose()?;
+    let warnings: Vec<String> = metadata
+        .get("warnings")
+        .map(|x| serde_json::from_value(x.clone()))
+        .transpose()
+        .map_err(|_| TransactionError::Storage)?
+        .unwrap_or_default();
+    v.warnings = warnings
+        .into_iter()
+        .map(|w| match w.as_str() {
+            "credit_limit_exceeded" => {
+                Ok(spendsense_app::credit_card::CardWarning::CreditLimitExceeded)
+            }
+            _ => Err(TransactionError::Storage),
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(())
+}
+
+async fn expense_impact(
+    tx: &mut Tx<'_, Pg>,
+    next: &TransactionDraft,
+    previous: Option<&TransactionDraft>,
+) -> Result<Option<spendsense_app::credit_card::CreditImpact>, TransactionError> {
+    if next.kind != TransactionType::Expense {
+        return Ok(None);
+    }
+    let row:Option<(Option<BigDecimal>,BigDecimal)>=sqlx::query_as("SELECT cc.credit_limit,
+        COALESCE((SELECT SUM(CASE WHEN ft.type IN ('income','transfer_in') OR (ft.type='adjustment' AND ft.adjustment_direction='increase') THEN ft.amount ELSE -ft.amount END)
+        FROM financial_transaction ft WHERE ft.account_id=cc.account_id AND ft.currency_id=$2 AND ft.deleted_at IS NULL),0)
+        FROM credit_card_settings cc WHERE cc.account_id=$1")
+        .bind(next.account_id).bind(next.currency_id).fetch_optional(&mut **tx).await.map_err(storage)?;
+    Ok(row.map(|(limit, balance)| {
+        let old = previous
+            .filter(|p| {
+                p.account_id == next.account_id
+                    && p.currency_id == next.currency_id
+                    && p.kind == TransactionType::Expense
+            })
+            .map(|p| p.amount.clone())
+            .unwrap_or_else(|| BigDecimal::from(0));
+        let projected = &balance + old - &next.amount;
+        spendsense_app::credit_card::credit_impact(limit.as_ref(), &balance, &projected)
+    }))
+}
+fn set_impact(v: &mut Transaction, impact: Option<spendsense_app::credit_card::CreditImpact>) {
+    v.credit_impact = impact;
+    v.warnings = if v.credit_impact.as_ref().is_some_and(|v| v.warns()) {
+        vec![spendsense_app::credit_card::CardWarning::CreditLimitExceeded]
+    } else {
+        vec![]
+    };
 }

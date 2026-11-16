@@ -1,5 +1,7 @@
 # GET /v1/transactions
 
+Installment extension verified 2026-11-15: each result additionally includes nullable installment_plan identity/first date/count, null operation-specific credit_impact and empty warnings. Plan identity is projected in the existing SQL statement; schedules do not add history expense rows. Full original purchase amount remains visible. Sources: [adapter](../../../../crates/spendsense-postgres/src/transaction.rs), [tests](../../../../crates/spendsense-postgres/tests/installments.rs).
+
 Last verified: 2026-11-13
 
 Requires bearer authentication and completed profile.

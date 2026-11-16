@@ -1,0 +1,1102 @@
+{
+  "cases": [
+    {
+      "idempotency_key": null,
+      "method": "GET",
+      "name": "card_settings",
+      "path": "/v1/accounts/7/credit-card-settings",
+      "request": null,
+      "response": {
+        "data": {
+          "billing_timezone": "America/Mexico_City",
+          "closing_day": 20,
+          "credit_limit": "20000",
+          "due_days_after_close": 20,
+          "version": 1
+        }
+      },
+      "status": 200,
+      "verification": "routed_mock"
+    },
+    {
+      "idempotency_key": null,
+      "method": "POST",
+      "name": "over_limit_regular_preview",
+      "path": "/v1/accounts/7/credit-impact-preview",
+      "request": {
+        "amount": "1000",
+        "currency_id": 2
+      },
+      "response": {
+        "data": {
+          "account_id": 7,
+          "credit_impact": {
+            "available_credit": "500",
+            "credit_limit": "20000",
+            "current_balance": "-19500",
+            "projected_available_credit": "0",
+            "projected_balance": "-20500",
+            "projected_over_limit_amount": "500"
+          },
+          "currency_code": "MXN",
+          "currency_id": 2,
+          "warnings": [
+            {
+              "blocking": false,
+              "code": "credit_limit_exceeded"
+            }
+          ]
+        }
+      },
+      "status": 200,
+      "verification": "routed_mock"
+    },
+    {
+      "idempotency_key": null,
+      "method": "POST",
+      "name": "twelve_installment_preview",
+      "path": "/v1/accounts/7/installment-preview",
+      "request": {
+        "amount": "12000",
+        "currency_id": 2,
+        "expected_settings_version": 1,
+        "installment_count": 12,
+        "transaction_date": "2026-11-15T12:00:00-06:00"
+      },
+      "response": {
+        "data": {
+          "account_id": 7,
+          "credit_impact": {
+            "available_credit": "500",
+            "credit_limit": "20000",
+            "current_balance": "-19500",
+            "projected_available_credit": "0",
+            "projected_balance": "-31500",
+            "projected_over_limit_amount": "11500"
+          },
+          "currency_code": "MXN",
+          "currency_id": 2,
+          "installments": [
+            {
+              "billed_statement_id": null,
+              "closing_date": "2026-11-20",
+              "due_date": "2026-12-10",
+              "id": null,
+              "installment_number": 1,
+              "principal_amount": "1000",
+              "scheduled_billing_date": "2026-11-20"
+            },
+            {
+              "billed_statement_id": null,
+              "closing_date": "2026-12-20",
+              "due_date": "2027-01-09",
+              "id": null,
+              "installment_number": 2,
+              "principal_amount": "1000",
+              "scheduled_billing_date": "2026-12-20"
+            },
+            {
+              "billed_statement_id": null,
+              "closing_date": "2027-01-20",
+              "due_date": "2027-02-09",
+              "id": null,
+              "installment_number": 3,
+              "principal_amount": "1000",
+              "scheduled_billing_date": "2027-01-20"
+            },
+            {
+              "billed_statement_id": null,
+              "closing_date": "2027-02-20",
+              "due_date": "2027-03-12",
+              "id": null,
+              "installment_number": 4,
+              "principal_amount": "1000",
+              "scheduled_billing_date": "2027-02-20"
+            },
+            {
+              "billed_statement_id": null,
+              "closing_date": "2027-03-20",
+              "due_date": "2027-04-09",
+              "id": null,
+              "installment_number": 5,
+              "principal_amount": "1000",
+              "scheduled_billing_date": "2027-03-20"
+            },
+            {
+              "billed_statement_id": null,
+              "closing_date": "2027-04-20",
+              "due_date": "2027-05-10",
+              "id": null,
+              "installment_number": 6,
+              "principal_amount": "1000",
+              "scheduled_billing_date": "2027-04-20"
+            },
+            {
+              "billed_statement_id": null,
+              "closing_date": "2027-05-20",
+              "due_date": "2027-06-09",
+              "id": null,
+              "installment_number": 7,
+              "principal_amount": "1000",
+              "scheduled_billing_date": "2027-05-20"
+            },
+            {
+              "billed_statement_id": null,
+              "closing_date": "2027-06-20",
+              "due_date": "2027-07-10",
+              "id": null,
+              "installment_number": 8,
+              "principal_amount": "1000",
+              "scheduled_billing_date": "2027-06-20"
+            },
+            {
+              "billed_statement_id": null,
+              "closing_date": "2027-07-20",
+              "due_date": "2027-08-09",
+              "id": null,
+              "installment_number": 9,
+              "principal_amount": "1000",
+              "scheduled_billing_date": "2027-07-20"
+            },
+            {
+              "billed_statement_id": null,
+              "closing_date": "2027-08-20",
+              "due_date": "2027-09-09",
+              "id": null,
+              "installment_number": 10,
+              "principal_amount": "1000",
+              "scheduled_billing_date": "2027-08-20"
+            },
+            {
+              "billed_statement_id": null,
+              "closing_date": "2027-09-20",
+              "due_date": "2027-10-10",
+              "id": null,
+              "installment_number": 11,
+              "principal_amount": "1000",
+              "scheduled_billing_date": "2027-09-20"
+            },
+            {
+              "billed_statement_id": null,
+              "closing_date": "2027-10-20",
+              "due_date": "2027-11-09",
+              "id": null,
+              "installment_number": 12,
+              "principal_amount": "1000",
+              "scheduled_billing_date": "2027-10-20"
+            }
+          ],
+          "purchase_amount": "12000",
+          "settings_version": 1,
+          "warnings": [
+            {
+              "blocking": false,
+              "code": "credit_limit_exceeded"
+            }
+          ]
+        }
+      },
+      "status": 200,
+      "verification": "routed_mock"
+    },
+    {
+      "idempotency_key": null,
+      "method": "GET",
+      "name": "saved_plan",
+      "path": "/v1/installment-plans/51",
+      "request": null,
+      "response": {
+        "data": {
+          "account_id": 7,
+          "currency_code": "MXN",
+          "currency_id": 2,
+          "description": "Product",
+          "first_billing_date": "2026-11-20",
+          "id": 51,
+          "installment_count": 12,
+          "installments": [
+            {
+              "billed_statement_id": null,
+              "closing_date": "2026-11-20",
+              "due_date": "2026-12-10",
+              "id": 600,
+              "installment_number": 1,
+              "principal_amount": "1000",
+              "scheduled_billing_date": "2026-11-20"
+            },
+            {
+              "billed_statement_id": null,
+              "closing_date": "2026-12-20",
+              "due_date": "2027-01-09",
+              "id": 601,
+              "installment_number": 2,
+              "principal_amount": "1000",
+              "scheduled_billing_date": "2026-12-20"
+            },
+            {
+              "billed_statement_id": null,
+              "closing_date": "2027-01-20",
+              "due_date": "2027-02-09",
+              "id": 602,
+              "installment_number": 3,
+              "principal_amount": "1000",
+              "scheduled_billing_date": "2027-01-20"
+            },
+            {
+              "billed_statement_id": null,
+              "closing_date": "2027-02-20",
+              "due_date": "2027-03-12",
+              "id": 603,
+              "installment_number": 4,
+              "principal_amount": "1000",
+              "scheduled_billing_date": "2027-02-20"
+            },
+            {
+              "billed_statement_id": null,
+              "closing_date": "2027-03-20",
+              "due_date": "2027-04-09",
+              "id": 604,
+              "installment_number": 5,
+              "principal_amount": "1000",
+              "scheduled_billing_date": "2027-03-20"
+            },
+            {
+              "billed_statement_id": null,
+              "closing_date": "2027-04-20",
+              "due_date": "2027-05-10",
+              "id": 605,
+              "installment_number": 6,
+              "principal_amount": "1000",
+              "scheduled_billing_date": "2027-04-20"
+            },
+            {
+              "billed_statement_id": null,
+              "closing_date": "2027-05-20",
+              "due_date": "2027-06-09",
+              "id": 606,
+              "installment_number": 7,
+              "principal_amount": "1000",
+              "scheduled_billing_date": "2027-05-20"
+            },
+            {
+              "billed_statement_id": null,
+              "closing_date": "2027-06-20",
+              "due_date": "2027-07-10",
+              "id": 607,
+              "installment_number": 8,
+              "principal_amount": "1000",
+              "scheduled_billing_date": "2027-06-20"
+            },
+            {
+              "billed_statement_id": null,
+              "closing_date": "2027-07-20",
+              "due_date": "2027-08-09",
+              "id": 608,
+              "installment_number": 9,
+              "principal_amount": "1000",
+              "scheduled_billing_date": "2027-07-20"
+            },
+            {
+              "billed_statement_id": null,
+              "closing_date": "2027-08-20",
+              "due_date": "2027-09-09",
+              "id": 609,
+              "installment_number": 10,
+              "principal_amount": "1000",
+              "scheduled_billing_date": "2027-08-20"
+            },
+            {
+              "billed_statement_id": null,
+              "closing_date": "2027-09-20",
+              "due_date": "2027-10-10",
+              "id": 610,
+              "installment_number": 11,
+              "principal_amount": "1000",
+              "scheduled_billing_date": "2027-09-20"
+            },
+            {
+              "billed_statement_id": null,
+              "closing_date": "2027-10-20",
+              "due_date": "2027-11-09",
+              "id": 611,
+              "installment_number": 12,
+              "principal_amount": "1000",
+              "scheduled_billing_date": "2027-10-20"
+            }
+          ],
+          "purchase_amount": "12000",
+          "purchase_transaction_id": 101,
+          "status": "active"
+        }
+      },
+      "status": 200,
+      "verification": "routed_mock"
+    },
+    {
+      "idempotency_key": null,
+      "method": "GET",
+      "name": "draft_statement",
+      "path": "/v1/statements/81",
+      "request": null,
+      "response": {
+        "data": {
+          "account_id": 7,
+          "allocated_payments": "0",
+          "billing_timezone": "America/Mexico_City",
+          "calculated_at": "2026-11-15T12:00:00+00:00",
+          "can_close": true,
+          "capabilities": {
+            "allocate_payment": {
+              "allowed": false,
+              "blocked_reason": "statement_not_closed"
+            },
+            "close": {
+              "allowed": true,
+              "blocked_reason": null
+            },
+            "record_payment": {
+              "allowed": false,
+              "blocked_reason": "statement_not_closed"
+            }
+          },
+          "closed_at": null,
+          "closing_date": "2025-02-20",
+          "currency_code": "MXN",
+          "currency_id": 2,
+          "due_date": "2025-03-12",
+          "id": 81,
+          "is_overdue": false,
+          "item_count": 1,
+          "payment_status": null,
+          "period_end_exclusive": "2025-02-21",
+          "period_start": "2025-01-21",
+          "remaining_payment": null,
+          "statement_total": "3800",
+          "status": "draft",
+          "version": 3
+        }
+      },
+      "status": 200,
+      "verification": "routed_mock"
+    },
+    {
+      "idempotency_key": null,
+      "method": "GET",
+      "name": "closed_statement",
+      "path": "/v1/statements/82",
+      "request": null,
+      "response": {
+        "data": {
+          "account_id": 7,
+          "allocated_payments": "0",
+          "billing_timezone": "America/Mexico_City",
+          "calculated_at": "2026-11-15T12:00:00+00:00",
+          "can_close": false,
+          "capabilities": {
+            "allocate_payment": {
+              "allowed": true,
+              "blocked_reason": null
+            },
+            "close": {
+              "allowed": false,
+              "blocked_reason": "statement_closed"
+            },
+            "record_payment": {
+              "allowed": true,
+              "blocked_reason": null
+            }
+          },
+          "closed_at": "2026-11-15T12:00:00+00:00",
+          "closing_date": "2025-02-20",
+          "currency_code": "MXN",
+          "currency_id": 2,
+          "due_date": "2025-03-12",
+          "id": 82,
+          "is_overdue": true,
+          "item_count": 1,
+          "payment_status": "unpaid",
+          "period_end_exclusive": "2025-02-21",
+          "period_start": "2025-01-21",
+          "remaining_payment": "3800",
+          "statement_total": "3800",
+          "status": "closed",
+          "version": 3
+        }
+      },
+      "status": 200,
+      "verification": "routed_mock"
+    },
+    {
+      "idempotency_key": null,
+      "method": "GET",
+      "name": "installment_bill_item",
+      "path": "/v1/statements/82/items?limit=1",
+      "request": null,
+      "response": {
+        "data": [
+          {
+            "billed_amount": "1000",
+            "description": "Product",
+            "id": 901,
+            "installment_count": 12,
+            "installment_id": 600,
+            "installment_number": 1,
+            "installment_plan_id": 51,
+            "purchase_amount": "12000",
+            "purchase_transaction_id": 101,
+            "scheduled_billing_date": "2025-02-20",
+            "statement_id": 82
+          }
+        ],
+        "pagination": {
+          "has_more": false,
+          "limit": 1,
+          "offset": 0
+        },
+        "statement_id": 82,
+        "statement_version": 3
+      },
+      "status": 200,
+      "verification": "routed_mock"
+    },
+    {
+      "idempotency_key": "partial-payment",
+      "method": "POST",
+      "name": "partial_payment",
+      "path": "/v1/statements/82/payments",
+      "request": {
+        "amount": "2000",
+        "source_account_id": 8,
+        "transfer_date": "2025-02-10T12:00:00-06:00"
+      },
+      "response": {
+        "data": {
+          "allocated_payments": "2000",
+          "allocation": {
+            "amount": "2000",
+            "created_at": "2026-11-15T12:00:00+00:00",
+            "id": 601,
+            "statement_id": 82,
+            "transfer_id": 91
+          },
+          "credit_impact": {
+            "available_credit": "16200",
+            "credit_limit": "20000",
+            "current_balance": "-3800",
+            "projected_available_credit": "18200",
+            "projected_balance": "-1800",
+            "projected_over_limit_amount": "0"
+          },
+          "payment_status": "partially_paid",
+          "remaining_payment": "1800",
+          "statement_total": "3800"
+        }
+      },
+      "status": 201,
+      "verification": "routed_mock"
+    },
+    {
+      "idempotency_key": "full-payment",
+      "method": "POST",
+      "name": "full_payment",
+      "path": "/v1/statements/82/payments",
+      "request": {
+        "amount": "3800",
+        "source_account_id": 8,
+        "transfer_date": "2025-02-10T12:00:00-06:00"
+      },
+      "response": {
+        "data": {
+          "allocated_payments": "3800",
+          "allocation": {
+            "amount": "3800",
+            "created_at": "2026-11-15T12:00:00+00:00",
+            "id": 601,
+            "statement_id": 82,
+            "transfer_id": 91
+          },
+          "credit_impact": {
+            "available_credit": "16200",
+            "credit_limit": "20000",
+            "current_balance": "-3800",
+            "projected_available_credit": "20000",
+            "projected_balance": "0",
+            "projected_over_limit_amount": "0"
+          },
+          "payment_status": "paid",
+          "remaining_payment": "0",
+          "statement_total": "3800"
+        }
+      },
+      "status": 201,
+      "verification": "routed_mock"
+    },
+    {
+      "idempotency_key": "allocate-payment",
+      "method": "POST",
+      "name": "existing_payment_allocation",
+      "path": "/v1/statements/82/payment-allocations",
+      "request": {
+        "amount": "2000",
+        "transfer_id": 91
+      },
+      "response": {
+        "data": {
+          "allocated_payments": "2000",
+          "allocation": {
+            "amount": "2000",
+            "created_at": "2026-11-15T12:00:00+00:00",
+            "id": 601,
+            "statement_id": 82,
+            "transfer_id": 91
+          },
+          "credit_impact": {
+            "available_credit": "16200",
+            "credit_limit": "20000",
+            "current_balance": "-3800",
+            "projected_available_credit": "16200",
+            "projected_balance": "-3800",
+            "projected_over_limit_amount": "0"
+          },
+          "payment_status": "partially_paid",
+          "remaining_payment": "1800",
+          "statement_total": "3800"
+        }
+      },
+      "status": 201,
+      "verification": "routed_mock"
+    },
+    {
+      "idempotency_key": null,
+      "method": "GET",
+      "name": "unallocated_excess",
+      "path": "/v1/accounts/7/unallocated-card-payments",
+      "request": null,
+      "response": {
+        "data": [
+          {
+            "allocated_amount": "3800",
+            "currency_id": 2,
+            "destination_amount": "5000",
+            "source_account_id": 8,
+            "transfer_date": "2025-02-10T12:00:00+00:00",
+            "transfer_id": 91,
+            "unallocated_amount": "1200"
+          }
+        ],
+        "pagination": {
+          "has_more": false,
+          "limit": 50,
+          "offset": 0
+        }
+      },
+      "status": 200,
+      "verification": "routed_mock"
+    },
+    {
+      "idempotency_key": null,
+      "method": "GET",
+      "name": "card_summary",
+      "path": "/v1/accounts/7/credit-card-summary",
+      "request": null,
+      "response": {
+        "data": {
+          "account_id": 7,
+          "available_credit": "3700",
+          "calculated_at": "2026-11-15T12:00:00+00:00",
+          "capabilities": {
+            "allocate_payment": {
+              "allowed": true,
+              "blocked_reason": null
+            },
+            "close_card": {
+              "allowed": false,
+              "blocked_reason": "card_obligations"
+            },
+            "edit_billing_calendar": {
+              "allowed": false,
+              "blocked_reason": "billing_calendar_immutable"
+            },
+            "edit_credit_limit": {
+              "allowed": true,
+              "blocked_reason": null
+            },
+            "record_payment": {
+              "allowed": true,
+              "blocked_reason": null
+            },
+            "record_purchase": {
+              "allowed": true,
+              "blocked_reason": null
+            }
+          },
+          "card_credit": "0",
+          "closing_pending": true,
+          "credit_limit": "20000",
+          "currency_code": "MXN",
+          "currency_id": 2,
+          "is_over_limit": false,
+          "next_payment": {
+            "account_id": 7,
+            "allocated_payments": "0",
+            "billing_timezone": "America/Mexico_City",
+            "calculated_at": "2026-11-15T12:00:00+00:00",
+            "can_close": false,
+            "capabilities": {
+              "allocate_payment": {
+                "allowed": true,
+                "blocked_reason": null
+              },
+              "close": {
+                "allowed": false,
+                "blocked_reason": "statement_closed"
+              },
+              "record_payment": {
+                "allowed": true,
+                "blocked_reason": null
+              }
+            },
+            "closed_at": "2026-11-15T12:00:00+00:00",
+            "closing_date": "2025-01-20",
+            "currency_code": "MXN",
+            "currency_id": 2,
+            "due_date": "2025-02-09",
+            "id": 82,
+            "is_overdue": true,
+            "item_count": 1,
+            "payment_status": "unpaid",
+            "period_end_exclusive": "2025-01-21",
+            "period_start": "2024-12-21",
+            "remaining_payment": "300",
+            "statement_total": "300",
+            "status": "closed",
+            "version": 3
+          },
+          "open_installment_total": "1300",
+          "open_regular_total": "0",
+          "open_statement": {
+            "account_id": 7,
+            "allocated_payments": "0",
+            "billing_timezone": "America/Mexico_City",
+            "calculated_at": "2026-11-15T12:00:00+00:00",
+            "can_close": true,
+            "capabilities": {
+              "allocate_payment": {
+                "allowed": false,
+                "blocked_reason": "statement_not_closed"
+              },
+              "close": {
+                "allowed": true,
+                "blocked_reason": null
+              },
+              "record_payment": {
+                "allowed": false,
+                "blocked_reason": "statement_not_closed"
+              }
+            },
+            "closed_at": null,
+            "closing_date": "2025-03-20",
+            "currency_code": "MXN",
+            "currency_id": 2,
+            "due_date": "2025-04-09",
+            "id": 81,
+            "is_overdue": false,
+            "item_count": 1,
+            "payment_status": null,
+            "period_end_exclusive": "2025-03-21",
+            "period_start": "2025-02-21",
+            "remaining_payment": null,
+            "statement_total": "1300",
+            "status": "draft",
+            "version": 3
+          },
+          "over_limit_amount": "0",
+          "overdue_statement_count": 2,
+          "overdue_statement_total": "4100",
+          "signed_balance": "-16300",
+          "total_debt": "16300",
+          "unallocated_payment_count": 0,
+          "unallocated_payment_total": "0",
+          "unbilled_installment_total": "12200",
+          "unpaid_statement_count": 2,
+          "unpaid_statement_total": "4100"
+        }
+      },
+      "status": 200,
+      "verification": "routed_mock"
+    },
+    {
+      "idempotency_key": null,
+      "method": "GET",
+      "name": "due_month_forecast",
+      "path": "/v1/accounts/7/installment-forecast?from_month=2025-03&months=3",
+      "request": null,
+      "response": {
+        "data": {
+          "account_id": 7,
+          "calculated_at": "2026-11-15T12:00:00+00:00",
+          "currency_code": "MXN",
+          "currency_id": 2,
+          "from_month": "2025-03",
+          "has_more": true,
+          "items": [
+            {
+              "bills": [],
+              "installment_count": 0,
+              "month": "2025-03",
+              "scheduled_principal": "0"
+            },
+            {
+              "bills": [
+                {
+                  "closing_date": "2025-03-20",
+                  "due_date": "2025-04-09",
+                  "installment_count": 2,
+                  "period_end_exclusive": "2025-03-21",
+                  "period_start": "2025-02-21",
+                  "scheduled_principal": "1300",
+                  "statement_id": 81
+                }
+              ],
+              "installment_count": 2,
+              "month": "2025-04",
+              "scheduled_principal": "1300"
+            },
+            {
+              "bills": [
+                {
+                  "closing_date": "2025-04-20",
+                  "due_date": "2025-05-10",
+                  "installment_count": 2,
+                  "period_end_exclusive": "2025-04-21",
+                  "period_start": "2025-03-21",
+                  "scheduled_principal": "1300",
+                  "statement_id": null
+                }
+              ],
+              "installment_count": 2,
+              "month": "2025-05",
+              "scheduled_principal": "1300"
+            }
+          ],
+          "months": 3
+        }
+      },
+      "status": 200,
+      "verification": "routed_mock"
+    },
+    {
+      "idempotency_key": null,
+      "method": "POST",
+      "name": "stale_statement_version",
+      "path": "/v1/statements/81/close",
+      "request": {
+        "expected_version": 2
+      },
+      "response": {
+        "error": {
+          "code": "statement_version_conflict",
+          "message": "Statement changed; refresh and review before closing",
+          "request_id": "fixture-request-id"
+        }
+      },
+      "status": 409,
+      "verification": "routed_mock"
+    },
+    {
+      "idempotency_key": null,
+      "method": "GET",
+      "name": "invalid_forecast_window",
+      "path": "/v1/accounts/7/installment-forecast?months=25",
+      "request": null,
+      "response": {
+        "error": {
+          "code": "validation_error",
+          "fields": [
+            {
+              "field": "input",
+              "message": "Invalid card fields, amount or expected version"
+            }
+          ],
+          "message": "Request validation failed",
+          "request_id": "fixture-request-id"
+        }
+      },
+      "status": 400,
+      "verification": "routed_mock"
+    },
+    {
+      "method": "GET",
+      "name": "no_limit_summary",
+      "path": "/v1/accounts/7/credit-card-summary",
+      "precondition": "credit_limit has been cleared",
+      "response": {
+        "data": {
+          "account_id": 7,
+          "available_credit": null,
+          "calculated_at": "2026-11-15T12:00:00+00:00",
+          "capabilities": {
+            "allocate_payment": {
+              "allowed": true,
+              "blocked_reason": null
+            },
+            "close_card": {
+              "allowed": false,
+              "blocked_reason": "card_obligations"
+            },
+            "edit_billing_calendar": {
+              "allowed": false,
+              "blocked_reason": "billing_calendar_immutable"
+            },
+            "edit_credit_limit": {
+              "allowed": true,
+              "blocked_reason": null
+            },
+            "record_payment": {
+              "allowed": true,
+              "blocked_reason": null
+            },
+            "record_purchase": {
+              "allowed": true,
+              "blocked_reason": null
+            }
+          },
+          "card_credit": "0",
+          "closing_pending": true,
+          "credit_limit": null,
+          "currency_code": "MXN",
+          "currency_id": 2,
+          "is_over_limit": null,
+          "next_payment": {
+            "account_id": 7,
+            "allocated_payments": "0",
+            "billing_timezone": "America/Mexico_City",
+            "calculated_at": "2026-11-15T12:00:00+00:00",
+            "can_close": false,
+            "capabilities": {
+              "allocate_payment": {
+                "allowed": true,
+                "blocked_reason": null
+              },
+              "close": {
+                "allowed": false,
+                "blocked_reason": "statement_closed"
+              },
+              "record_payment": {
+                "allowed": true,
+                "blocked_reason": null
+              }
+            },
+            "closed_at": "2026-11-15T12:00:00+00:00",
+            "closing_date": "2025-01-20",
+            "currency_code": "MXN",
+            "currency_id": 2,
+            "due_date": "2025-02-09",
+            "id": 82,
+            "is_overdue": true,
+            "item_count": 1,
+            "payment_status": "unpaid",
+            "period_end_exclusive": "2025-01-21",
+            "period_start": "2024-12-21",
+            "remaining_payment": "300",
+            "statement_total": "300",
+            "status": "closed",
+            "version": 3
+          },
+          "open_installment_total": "1300",
+          "open_regular_total": "0",
+          "open_statement": {
+            "account_id": 7,
+            "allocated_payments": "0",
+            "billing_timezone": "America/Mexico_City",
+            "calculated_at": "2026-11-15T12:00:00+00:00",
+            "can_close": true,
+            "capabilities": {
+              "allocate_payment": {
+                "allowed": false,
+                "blocked_reason": "statement_not_closed"
+              },
+              "close": {
+                "allowed": true,
+                "blocked_reason": null
+              },
+              "record_payment": {
+                "allowed": false,
+                "blocked_reason": "statement_not_closed"
+              }
+            },
+            "closed_at": null,
+            "closing_date": "2025-03-20",
+            "currency_code": "MXN",
+            "currency_id": 2,
+            "due_date": "2025-04-09",
+            "id": 81,
+            "is_overdue": false,
+            "item_count": 1,
+            "payment_status": null,
+            "period_end_exclusive": "2025-03-21",
+            "period_start": "2025-02-21",
+            "remaining_payment": null,
+            "statement_total": "1300",
+            "status": "draft",
+            "version": 3
+          },
+          "over_limit_amount": null,
+          "overdue_statement_count": 2,
+          "overdue_statement_total": "4100",
+          "signed_balance": "-16300",
+          "total_debt": "16300",
+          "unallocated_payment_count": 0,
+          "unallocated_payment_total": "0",
+          "unbilled_installment_total": "12200",
+          "unpaid_statement_count": 2,
+          "unpaid_statement_total": "4100"
+        }
+      },
+      "status": 200,
+      "verification": "routed_mock"
+    },
+    {
+      "idempotency_key": "new-card",
+      "method": "POST",
+      "name": "zero_debt_card_create",
+      "path": "/v1/accounts",
+      "request": {
+        "account_type_id": 10,
+        "credit_card_settings": {
+          "billing_timezone": "America/Mexico_City",
+          "closing_day": 20,
+          "credit_limit": "20000",
+          "due_days_after_close": 20
+        },
+        "currencies": [
+          {
+            "currency_id": 2,
+            "is_primary": true
+          }
+        ],
+        "name": "Travel"
+      },
+      "response": {
+        "data": {
+          "account_type_id": 10,
+          "account_type_name": "Credit Card",
+          "alias": null,
+          "category": "credit",
+          "credit_card_settings": {
+            "billing_timezone": "America/Mexico_City",
+            "closing_day": 20,
+            "credit_limit": "20000",
+            "due_days_after_close": 20,
+            "version": 1
+          },
+          "currencies": [
+            {
+              "balance": "0.00",
+              "code": "MXN",
+              "currency_id": 2,
+              "decimal_places": 2,
+              "is_primary": true,
+              "name": "Mexican Peso",
+              "status": "active"
+            }
+          ],
+          "id": 7,
+          "name": "Travel",
+          "status": "active"
+        }
+      },
+      "status": 201,
+      "verification": "serialized_dto"
+    },
+    {
+      "idempotency_key": "purchase",
+      "method": "POST",
+      "name": "full_price_financed_purchase",
+      "path": "/v1/transactions",
+      "request": {
+        "account_id": 7,
+        "amount": "12000",
+        "category_id": 1,
+        "currency_id": 2,
+        "description": "Product",
+        "installment_plan": {
+          "expected_settings_version": 1,
+          "installment_count": 12
+        },
+        "transaction_date": "2026-11-15T12:00:00-06:00",
+        "type": "expense"
+      },
+      "response": {
+        "data": {
+          "account_id": 7,
+          "adjustment_direction": null,
+          "amount": "12000",
+          "category_id": 1,
+          "created_at": "2026-11-15T12:00:00+00:00",
+          "credit_impact": {
+            "available_credit": "20000",
+            "credit_limit": "20000",
+            "current_balance": "0",
+            "projected_available_credit": "8000",
+            "projected_balance": "-12000",
+            "projected_over_limit_amount": "0"
+          },
+          "currency_id": 2,
+          "description": "Product",
+          "id": 101,
+          "installment_plan": {
+            "first_billing_date": "2026-11-20",
+            "id": 51,
+            "installment_count": 12
+          },
+          "is_opening_balance": false,
+          "notes": null,
+          "transaction_date": "2026-11-15T18:00:00+00:00",
+          "transfer_id": null,
+          "type": "expense",
+          "updated_at": "2026-11-15T12:00:00+00:00",
+          "warnings": []
+        }
+      },
+      "status": 201,
+      "verification": "serialized_dto"
+    },
+    {
+      "method": "PATCH",
+      "name": "planned_financial_edit_conflict",
+      "path": "/v1/transactions/101",
+      "request": {
+        "amount": "13000"
+      },
+      "response": {
+        "error": {
+          "code": "installment_purchase_immutable",
+          "message": "The purchase cannot be changed",
+          "request_id": "fixture-request-id"
+        }
+      },
+      "status": 409,
+      "verification": "serialized_error"
+    },
+    {
+      "method": "PATCH",
+      "name": "billed_financial_edit_conflict",
+      "path": "/v1/transactions/101",
+      "request": {
+        "amount": "13000"
+      },
+      "response": {
+        "error": {
+          "code": "billed_purchase_immutable",
+          "message": "Billed financial fields cannot be changed",
+          "request_id": "fixture-request-id"
+        }
+      },
+      "status": 409,
+      "verification": "serialized_error"
+    }
+  ],
+  "notes": "Independent mock scenarios, not one connected account timeline. Discover actual currency/account/category IDs from reference endpoints. Timestamp/request IDs are normalized. Persistence/concurrency behavior is verified separately by PostgreSQL integration tests.",
+  "schema_status": "verified_against_serialized_responses"
+}

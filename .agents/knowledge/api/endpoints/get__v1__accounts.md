@@ -1,5 +1,7 @@
 # GET /v1/accounts
 
+Credit extension verified 2026-11-15: category also accepts credit. Account results include nullable credit_card_settings with exact optional limit, calendar/timezone and version, preserving existing currencies/balance fields. See [card rules](../../domains/credit-cards/rules.md); installment/statement/payment/reporting integration is implemented; frontend/deployed verification remains external. Sources: [HTTP](../../../../crates/spendsense-http/src/account.rs), [projection](../../../../crates/spendsense-postgres/src/account.rs).
+
 Last verified: 2026-11-12
 
 Returns owned non-deleted accounts ordered by lower(name), ID. Filters category, account_type_id, status and currency_id combine. currency_id matches active/non-deleted positions and leaves the complete currency array in each response. Default includes all account statuses. No pagination or side effects.

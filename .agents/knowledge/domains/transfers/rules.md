@@ -1,6 +1,6 @@
 # Transfer and reporting rules
 
-Last verified: 2026-11-13
+Last verified: 2026-11-15
 
 Transfers require different owned active accounts, active positions and an active self Person.
 Both positive amounts and rate are explicit exact decimals. Rate means destination units per
@@ -14,6 +14,8 @@ Per-user transfer receipts have their own key namespace. Identical retries repla
 create snapshot after edit/deletion; different content conflicts. Failed creates retain no receipt.
 PATCH merges fields; null clears only description/notes. Account/currency lifecycle restrictions
 apply to old and new positions, including deletion. Missing/foreign transfers return 404.
+
+Incoming card transfers affect debt/credit immediately. Manual allocation to closed statements changes no ledger amounts. Once allocated, transfer and linked movement edits/deletion are rejected with 409 payment_allocation_conflict. Existing-transfer allocation follows transfer → sorted accounts → statement locks; closing never acquires existing-transfer locks. A shared transaction-owned insertion helper lets combined payment create the transfer and allocation atomically, while ordinary creation retains its own receipt scope. See [card rules](../credit-cards/rules.md) and [payment integration tests](../../../../crates/spendsense-postgres/tests/statement_payments.rs), including both observed allocation/mutation race orders.
 
 Dashboard account/currency filters affect all components. UTC RFC3339 boundaries use inclusive
 from/exclusive to for period totals, category spending and ten recent rows. Active-position
@@ -30,3 +32,5 @@ Sources: [wire contract](../../../../README.md#transfers),
 
 Tests cover two-user isolation, second-movement create/update/delete rollback, concurrent retries,
 reconciliation, precision, historical filters and constraints. Live Auth0/frontend deployment is unverified.
+
+Final card integration verification: 126 backend tests pass through make test; transfer behavior and original receipts survive populated-schema upgrades. Frontend/deployed acceptance remains external.

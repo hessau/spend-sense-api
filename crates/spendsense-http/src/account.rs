@@ -7,14 +7,15 @@ use crate::{
 use axum::{
     Extension, Json, Router,
     extract::{Path, Query, State, rejection::QueryRejection},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use spendsense_app::account::{
-    Account, AccountError, AccountFilter, AccountStatus, Accounts, AliasPatch, CurrencyChange,
-    CurrencySetup, normalize_alias, normalize_text, parse_money, validate_currencies,
+    Account, AccountCreateOptions, AccountError, AccountFilter, AccountStatus, Accounts,
+    AliasPatch, CurrencyChange, CurrencySetup, normalize_alias, normalize_text, parse_money,
+    validate_currencies,
 };
 use std::sync::Arc;
 
@@ -132,6 +133,7 @@ pub(crate) struct CreateAccount {
     name: String,
     alias: Option<String>,
     account_type_id: i64,
+    credit_card_settings: Option<crate::credit_card::CardSettingsInput>,
 }
 #[derive(Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -164,6 +166,8 @@ pub(crate) struct AccountResponse {
     account_type_name: String,
     category: String,
     status: String,
+    #[schema(required = true)]
+    credit_card_settings: Option<crate::credit_card::CardSettingsResponse>,
 }
 impl From<Account> for AccountResponse {
     fn from(a: Account) -> Self {
@@ -184,6 +188,7 @@ impl From<Account> for AccountResponse {
                         .to_plain_string(),
                 })
                 .collect(),
+            credit_card_settings: a.credit_card_settings.map(Into::into),
             id: a.id,
             name: a.name,
             alias: a.alias,
@@ -234,6 +239,16 @@ impl ValidateInput for CreateAccount {
         if setup.and_then(|v| validate_currencies(&v)).is_err() {
             errors.push(field("currencies", "Provide distinct currencies, exactly one primary, valid decimal amounts and RFC3339 timestamps"));
         }
+        if self
+            .credit_card_settings
+            .as_ref()
+            .is_some_and(|v| v.settings().is_err())
+        {
+            errors.push(field(
+                "credit_card_settings",
+                "Invalid limit or billing settings",
+            ));
+        }
         errors
     }
 }
@@ -271,7 +286,24 @@ fn account_id(raw: &str, id: RequestId) -> Result<i64, ApiError> {
 fn map_error(e: AccountError, id: RequestId) -> ApiError {
     let (status, code, message) = match e {
         AccountError::Storage => return ApiError::internal(id),
-        AccountError::InvalidInput => return invalid("input", id),
+        AccountError::InvalidInput | AccountError::CardConfiguration => {
+            return invalid("input", id);
+        }
+        AccountError::IdempotencyConflict => (
+            StatusCode::CONFLICT,
+            "idempotency_conflict",
+            "Key was already used with different account content",
+        ),
+        AccountError::CardObligations => (
+            StatusCode::CONFLICT,
+            "card_obligations",
+            "Resolve debt, unbilled charges and unpaid statements before closing the card",
+        ),
+        AccountError::CardImmutable => (
+            StatusCode::CONFLICT,
+            "card_configuration_immutable",
+            "Card type and currency cannot be changed",
+        ),
         AccountError::NotFound => (StatusCode::NOT_FOUND, "not_found", "Resource not found"),
         AccountError::SelfPersonRequired => (
             StatusCode::CONFLICT,
@@ -323,7 +355,7 @@ fn map_error(e: AccountError, id: RequestId) -> ApiError {
 }
 #[utoipa::path(get,path="/v1/accounts",tag="Accounts",security(("bearer_auth"=[])),
     description="Owned accounts with active/inactive currency positions and exact independent balances. Includes all statuses. Currency filter matches active positions; returns all positions. Ordered by name then ID.",
-    params(("currency_id"=Option<i64>,Query,description="Active account currency ID"),("category"=Option<String>,Query,description="transactional or savings"),("account_type_id"=Option<i64>,Query,description="Positive account type ID"),("status"=Option<String>,Query,description="active, inactive or closed")),
+    params(("currency_id"=Option<i64>,Query,description="Active account currency ID"),("category"=Option<String>,Query,description="transactional, savings or credit"),("account_type_id"=Option<i64>,Query,description="Positive account type ID"),("status"=Option<String>,Query,description="active, inactive or closed")),
     responses((status=200,description="Owned accounts",body=DataEnvelope<Vec<AccountResponse>>),
         (status=400,description="validation_error",body=crate::error::ErrorEnvelope),
         (status=401,description="unauthorized",body=crate::error::ErrorEnvelope),
@@ -338,7 +370,7 @@ pub(crate) async fn list(
     let Query(q) = query.map_err(|_| invalid("query", id.clone()))?;
     if q.category
         .as_deref()
-        .is_some_and(|s| !matches!(s, "transactional" | "savings"))
+        .is_some_and(|s| !matches!(s, "transactional" | "savings" | "credit"))
     {
         return Err(invalid("category", id));
     }
@@ -371,19 +403,31 @@ pub(crate) async fn list(
     }))
 }
 #[utoipa::path(post,path="/v1/accounts",tag="Accounts",security(("bearer_auth"=[])),request_body(content=CreateAccount,example=json!({"name":"Wallet","account_type_id":1,"currencies":[{"currency_id":1,"is_primary":true,"opening_balance":"1500.00"},{"currency_id":2,"opening_balance":"-25.00","opening_balance_at":"2026-11-12T12:00:00Z"}]})),
-    description="Create an active account atomically with required currencies, exactly one primary, and optional opening balances as decimal strings. Nonzero openings create auditable adjustments. Dates accept RFC3339 offsets and default to server UTC. Obtain type/currency IDs from reference data. Owner/status fields are rejected.",
+    params(("Idempotency-Key"=Option<String>,Header,description="Required for credit-card creation; optional for other accounts. Reuse the same key and normalized intent after network failure.")),
+    description="Create an active account atomically with required currencies, exactly one primary, and optional opening balances as decimal strings. Nonzero openings create auditable adjustments. Dates accept RFC3339 offsets and default to server UTC. Obtain type/currency IDs from reference data. Owner/status fields are rejected. Credit cards require credit_card_settings, exactly one zero-opening currency, and Idempotency-Key; identical retries replay the original account result.",
     responses((status=201,description="Account created",body=DataEnvelope<AccountResponse>),
         (status=400,description="invalid_json, validation_error, currency_unavailable or account_type_unavailable",body=crate::error::ErrorEnvelope),
         (status=401,description="unauthorized",body=crate::error::ErrorEnvelope),(status=403,description="profile_required",body=crate::error::ErrorEnvelope),
-        (status=409,description="self_person_required",body=crate::error::ErrorEnvelope),(status=500,description="internal_error",body=crate::error::ErrorEnvelope)))]
+        (status=409,description="self_person_required or idempotency_conflict",body=crate::error::ErrorEnvelope),(status=500,description="internal_error",body=crate::error::ErrorEnvelope)))]
 pub(crate) async fn create(
     State(state): State<Arc<AppState>>,
     Extension(id): Extension<RequestId>,
     Extension(profile): Extension<AuthenticatedProfile>,
+    headers: HeaderMap,
     ValidatedJson(input): ValidatedJson<CreateAccount>,
 ) -> Result<(StatusCode, Json<DataEnvelope<AccountResponse>>), ApiError> {
+    let key = headers
+        .get("idempotency-key")
+        .map(|_| crate::transaction::key(&headers, id.clone()).map(str::to_owned))
+        .transpose()?;
+    let settings = input
+        .credit_card_settings
+        .as_ref()
+        .map(|s| s.settings())
+        .transpose()
+        .map_err(|e| crate::credit_card::map_error(e, id.clone()))?;
     let a = service(&state)
-        .create(
+        .create_configured(
             profile.user.id,
             &input.name,
             input.alias.as_deref(),
@@ -394,6 +438,10 @@ pub(crate) async fn create(
                 .map(CurrencyInput::setup)
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|e| map_error(e, id.clone()))?,
+            AccountCreateOptions {
+                key,
+                card_settings: settings,
+            },
         )
         .await
         .map_err(|e| map_error(e, id))?;
@@ -649,6 +697,7 @@ mod tests {
             account_type_id: 9,
             account_type_name: "Savings".into(),
             category: "savings".into(),
+            credit_card_settings: None,
             status: AccountStatus::Active,
             currencies: vec![],
         }
@@ -704,6 +753,30 @@ mod tests {
             a.name = name.into();
             a.alias = alias.map(Into::into);
             Ok(a)
+        }
+        async fn create_configured(
+            &self,
+            user: i64,
+            name: &str,
+            alias: Option<&str>,
+            type_id: i64,
+            currencies: &[CurrencySetup],
+            options: AccountCreateOptions,
+        ) -> Result<Account, AccountError> {
+            if let Some(settings) = options.card_settings {
+                assert_eq!((user, type_id), (42, 10));
+                assert!(options.key.is_some());
+                let mut a = row();
+                a.name = name.into();
+                a.alias = alias.map(Into::into);
+                a.account_type_id = 10;
+                a.account_type_name = "Credit Card".into();
+                a.category = "credit".into();
+                a.credit_card_settings = Some(settings);
+                Ok(a)
+            } else {
+                self.create(user, name, alias, type_id, currencies).await
+            }
         }
         async fn change(
             &self,
@@ -776,15 +849,23 @@ mod tests {
         crate::build_router(state, routes().layer(Extension(profile)))
     }
     async fn request(method: &str, uri: &str, body: &str) -> (StatusCode, serde_json::Value) {
+        request_with_key(method, uri, body, None).await
+    }
+    async fn request_with_key(
+        method: &str,
+        uri: &str,
+        body: &str,
+        key: Option<&str>,
+    ) -> (StatusCode, serde_json::Value) {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("content-type", "application/json");
+        if let Some(key) = key {
+            builder = builder.header("idempotency-key", key);
+        }
         let response: Response = app()
-            .oneshot(
-                Request::builder()
-                    .method(method)
-                    .uri(uri)
-                    .header("content-type", "application/json")
-                    .body(Body::from(body.to_owned()))
-                    .unwrap(),
-            )
+            .oneshot(builder.body(Body::from(body.to_owned())).unwrap())
             .await
             .unwrap();
         let status = response.status();
@@ -802,6 +883,26 @@ mod tests {
         (status, json)
     }
     #[tokio::test]
+    async fn configured_card_create_requires_key_and_returns_settings() {
+        let body = r#"{"name":" Travel ","account_type_id":10,"currencies":[{"currency_id":1,"is_primary":true}],"credit_card_settings":{"credit_limit":"20000.00","closing_day":20,"due_days_after_close":20,"billing_timezone":"America/Mexico_City"}}"#;
+        let (status, _) = request("POST", "/v1/accounts", body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, v) =
+            request_with_key("POST", "/v1/accounts", body, Some("card-create-1")).await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(v["data"]["name"], "Travel");
+        assert_eq!(v["data"]["category"], "credit");
+        assert_eq!(v["data"]["credit_card_settings"]["credit_limit"], "20000");
+        assert_eq!(v["data"]["credit_card_settings"]["version"], 1);
+        let invalid = body.replace("20000.00", "-1");
+        assert_eq!(
+            request_with_key("POST", "/v1/accounts", &invalid, Some("bad"))
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    #[tokio::test]
     async fn contract_successes_and_alias_semantics() {
         let (s, j) = request(
             "POST",
@@ -812,7 +913,7 @@ mod tests {
         assert_eq!(s, StatusCode::CREATED);
         assert_eq!(
             j["data"],
-            serde_json::json!({"id":7,"name":"Wallet","alias":"Cash","account_type_id":9,"account_type_name":"Savings","category":"savings","status":"active","currencies":[]})
+            serde_json::json!({"id":7,"name":"Wallet","alias":"Cash","account_type_id":9,"account_type_name":"Savings","category":"savings","status":"active","currencies":[],"credit_card_settings":null})
         );
         let (s, j) = request("GET", "/v1/accounts/7", "").await;
         assert_eq!(s, StatusCode::OK);

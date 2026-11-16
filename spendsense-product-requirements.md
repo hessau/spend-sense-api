@@ -1248,3 +1248,13 @@ Resolve these before implementing the affected behavior:
 ## 17. Data-model reference
 
 The [ERD](entity-relationship-diagram.mmd) shows the MVP model. It contains transactional and savings accounts, their currencies, categories, transfers, and transactions. Specialized account details and statements are tracked in [SpendSense Future Features](spendsense-future-features.md) and are omitted from the MVP ERD.
+
+## 18. Credit-card extension requirements reference
+
+The implemented backend credit-card extension is documented in [Credit cards, installments, and monthly payments](docs/proposals/credit-card-installments.md) and tracked as F-09 in [Future Features](spendsense-future-features.md#23-credit-accounts-installments-and-statements). This reference records agreed extension requirements without promoting the entire draft card design into the committed MVP scope.
+
+**Credit-limit decision (2026-11-13):** provide informational credit-limit and available-credit tracking with a nonblocking purchase warning. Both regular and installment purchases consume credit for their full purchase amount; actual payments release credit. If a purchase would exceed the configured limit, show its projected excess and offer **Go back** or **Record anyway**. Go back preserves only the unsaved form; Record anyway records the valid purchase normally. Do not reject solely for exceeding the limit. No configured limit means no warning; exactly reaching the limit is not exceeding it. Limits, projected effects, concurrency behavior, API examples, and acceptance scenarios are defined in the extension proposal.
+
+This decision does not authorize implementation or settle the remaining statement, refund, onboarding, and billing-calendar design questions.
+
+**Backend implementation status (2026-11-15):** card setup/limits, full-price installment purchases, immutable statements, partial payments/manual allocations, next-obligation summary and due-month forecast are implemented and covered by 126 backend tests. [Checked frontend examples](docs/fixtures/credit-card-contracts.json) and README/OpenAPI define final fields. This extension leaves the historical committed-MVP boundaries above intact. Frontend/deployed integration is pending; refunds/imports/calendar changes and other deferred card behaviors remain excluded.

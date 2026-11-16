@@ -148,6 +148,29 @@ async fn write_movements(
     }
     Ok((ids[0], ids[1]))
 }
+// The caller owns the transaction and must already hold sorted parent account locks.
+// No ordinary transfer receipt is reserved here: payment operations have their own scope.
+pub(crate) async fn insert_transfer_locked(
+    tx: &mut Tx<'_, Pg>,
+    owner: i64,
+    v: &TransferDraft,
+) -> Result<Transfer, TransactionError> {
+    validate(tx, v).await?;
+    let id:i64=sqlx::query_scalar("INSERT INTO transfer(user_id,source_account_id,source_currency_id,source_amount,destination_account_id,destination_currency_id,destination_amount,exchange_rate,transfer_date,description,notes) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id")
+        .bind(owner).bind(v.source_account_id).bind(v.source_currency_id).bind(&v.source_amount).bind(v.destination_account_id).bind(v.destination_currency_id).bind(&v.destination_amount).bind(&v.exchange_rate).bind(v.transfer_date).bind(&v.description).bind(&v.notes).fetch_one(&mut **tx).await.map_err(storage)?;
+    let (outbound, inbound) = write_movements(tx, id, v, true).await?;
+    sqlx::query(
+        "UPDATE transfer SET source_transaction_id=$2,destination_transaction_id=$3 WHERE id=$1",
+    )
+    .bind(id)
+    .bind(outbound)
+    .bind(inbound)
+    .execute(&mut **tx)
+    .await
+    .map_err(storage)?;
+    fetch(tx, owner, id, false, false).await
+}
+
 #[async_trait]
 impl TransferStore for Postgres {
     async fn create_transfer(
@@ -184,13 +207,9 @@ impl TransferStore for Postgres {
             &[v.source_account_id, v.destination_account_id],
         )
         .await?;
-        validate(&mut tx, &v).await?;
-        let id:i64=sqlx::query_scalar("INSERT INTO transfer(user_id,source_account_id,source_currency_id,source_amount,destination_account_id,destination_currency_id,destination_amount,exchange_rate,transfer_date,description,notes) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id")
-            .bind(owner).bind(v.source_account_id).bind(v.source_currency_id).bind(&v.source_amount).bind(v.destination_account_id).bind(v.destination_currency_id).bind(&v.destination_amount).bind(&v.exchange_rate).bind(v.transfer_date).bind(&v.description).bind(&v.notes).fetch_one(&mut *tx).await.map_err(storage)?;
-        let (outbound, inbound) = write_movements(&mut tx, id, &v, true).await?;
-        sqlx::query("UPDATE transfer SET source_transaction_id=$2,destination_transaction_id=$3 WHERE id=$1").bind(id).bind(outbound).bind(inbound).execute(&mut *tx).await.map_err(storage)?;
+        let result = insert_transfer_locked(&mut tx, owner, &v).await?;
+        let id = result.id;
         sqlx::query("UPDATE transfer_create_receipt r SET snapshot=to_jsonb(t) FROM transfer t WHERE r.user_id=$1 AND r.key=$2 AND t.id=$3").bind(owner).bind(key).bind(id).execute(&mut *tx).await.map_err(storage)?;
-        let result = fetch(&mut tx, owner, id, false, false).await?;
         tx.commit().await.map_err(storage)?;
         Ok(result)
     }

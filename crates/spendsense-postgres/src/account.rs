@@ -3,8 +3,8 @@ use async_trait::async_trait;
 use bigdecimal::{BigDecimal, Zero};
 use chrono::Utc;
 use spendsense_app::account::{
-    Account, AccountChange, AccountCurrency, AccountError, AccountFilter, AccountStatus,
-    AccountStore, AliasPatch, CurrencyChange, CurrencySetup, validate_money,
+    Account, AccountChange, AccountCreateOptions, AccountCurrency, AccountError, AccountFilter,
+    AccountStatus, AccountStore, AliasPatch, CurrencyChange, CurrencySetup, validate_money,
 };
 use sqlx::{Postgres as Pg, Transaction};
 
@@ -24,12 +24,15 @@ type Row = (
     Vec<String>,
     Vec<bool>,
     Vec<BigDecimal>,
+    Option<serde_json::Value>,
 );
 const SELECT: &str =
     "SELECT a.id,a.person_id,a.name,a.alias,a.account_type_id,t.name,t.category,a.status,
     COALESCE(pos.ids,'{}'),COALESCE(pos.codes,'{}'),COALESCE(pos.names,'{}'),
-    COALESCE(pos.places,'{}'),COALESCE(pos.statuses,'{}'),COALESCE(pos.primaries,'{}'),COALESCE(pos.balances,'{}')
+    COALESCE(pos.places,'{}'),COALESCE(pos.statuses,'{}'),COALESCE(pos.primaries,'{}'),COALESCE(pos.balances,'{}'),
+    CASE WHEN cc.account_id IS NULL THEN NULL ELSE jsonb_build_array(cc.credit_limit::text,cc.closing_day,cc.due_days_after_close,cc.billing_timezone,cc.version) END
  FROM account a JOIN person p ON p.id=a.person_id JOIN account_type t ON t.id=a.account_type_id
+ LEFT JOIN credit_card_settings cc ON cc.account_id=a.id
  LEFT JOIN LATERAL (
     SELECT array_agg(x.currency_id ORDER BY x.currency_id) ids,
         array_agg(x.code::text ORDER BY x.currency_id) codes,
@@ -46,8 +49,18 @@ const SELECT: &str =
         WHERE ac.account_id=a.id AND ac.deleted_at IS NULL) x
  ) pos ON true
  WHERE p.user_id=$1 AND p.deleted_at IS NULL AND a.deleted_at IS NULL";
-fn storage(_: sqlx::Error) -> AccountError {
-    AccountError::Storage
+fn storage(e: sqlx::Error) -> AccountError {
+    match e.as_database_error().and_then(|e| e.constraint()) {
+        Some("card_configuration" | "card_currency_precision" | "card_timezone") => {
+            AccountError::CardConfiguration
+        }
+        Some(
+            "card_single_currency" | "card_calendar_immutable" | "card_account_type_immutable",
+        ) => AccountError::CardImmutable,
+        Some("card_settings_immutable") => AccountError::Closed,
+        Some("card_obligations") => AccountError::CardObligations,
+        _ => AccountError::Storage,
+    }
 }
 fn decode(r: Row) -> Result<Account, AccountError> {
     let currencies =
@@ -64,6 +77,7 @@ fn decode(r: Row) -> Result<Account, AccountError> {
             })
             .collect();
     Ok(Account {
+        credit_card_settings: r.15.map(decode_settings_snapshot).transpose()?,
         currencies,
         id: r.0,
         person_id: r.1,
@@ -75,17 +89,16 @@ fn decode(r: Row) -> Result<Account, AccountError> {
         status: AccountStatus::parse(&r.7).map_err(|_| AccountError::Storage)?,
     })
 }
-async fn check_type(tx: &mut Transaction<'_, Pg>, id: i64) -> Result<(), AccountError> {
-    sqlx::query_scalar::<_, i64>(
-        "SELECT id FROM account_type WHERE id=$1 AND deleted_at IS NULL
-        AND category IN ('transactional','savings') FOR SHARE",
+async fn check_type(tx: &mut Transaction<'_, Pg>, id: i64) -> Result<String, AccountError> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT category FROM account_type WHERE id=$1 AND deleted_at IS NULL
+        AND category IN ('transactional','savings','credit') FOR SHARE",
     )
     .bind(id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(storage)?
-    .ok_or(AccountError::InvalidType)?;
-    Ok(())
+    .ok_or(AccountError::InvalidType)
 }
 async fn read_tx(
     tx: &mut Transaction<'_, Pg>,
@@ -138,7 +151,57 @@ impl AccountStore for Postgres {
         type_id: i64,
         currencies: &[CurrencySetup],
     ) -> Result<Account, AccountError> {
+        self.create_configured(
+            user,
+            name,
+            alias,
+            type_id,
+            currencies,
+            AccountCreateOptions::default(),
+        )
+        .await
+    }
+    async fn create_configured(
+        &self,
+        user: i64,
+        name: &str,
+        alias: Option<&str>,
+        type_id: i64,
+        currencies: &[CurrencySetup],
+        options: AccountCreateOptions,
+    ) -> Result<Account, AccountError> {
         let mut tx = self.pool.begin().await.map_err(storage)?;
+        if let Some(key) = options.key.as_deref() {
+            spendsense_app::transaction::validate_key(key)
+                .map_err(|_| AccountError::InvalidInput)?;
+            let mut positions: Vec<_> = currencies
+                .iter()
+                .map(|c| {
+                    (
+                        c.currency_id,
+                        c.is_primary,
+                        c.opening_balance.normalized().to_plain_string(),
+                        c.opening_balance_at.map(|v| v.to_rfc3339()),
+                    )
+                })
+                .collect();
+            positions.sort_by_key(|c| c.0);
+            let request = serde_json::json!({"name":name,"alias":alias,"account_type_id":type_id,
+                "currencies":positions,"card_settings":options.card_settings.as_ref().map(settings_snapshot)});
+            let inserted = sqlx::query("INSERT INTO account_create_receipt(user_id,key,request) VALUES($1,$2,$3) ON CONFLICT DO NOTHING")
+                .bind(user).bind(key).bind(&request).execute(&mut *tx).await.map_err(storage)?.rows_affected();
+            if inserted == 0 {
+                let (saved_request,snapshot): (serde_json::Value,serde_json::Value) = sqlx::query_as(
+                    "SELECT request,snapshot FROM account_create_receipt WHERE user_id=$1 AND key=$2")
+                    .bind(user).bind(key).fetch_one(&mut *tx).await.map_err(storage)?;
+                if saved_request != request {
+                    return Err(AccountError::IdempotencyConflict);
+                }
+                let result = decode_account_snapshot(snapshot)?;
+                tx.commit().await.map_err(storage)?;
+                return Ok(result);
+            }
+        }
         let person: i64 = sqlx::query_scalar(
             "SELECT id FROM person WHERE user_id=$1 AND is_self
             AND status='active' AND deleted_at IS NULL FOR SHARE",
@@ -148,7 +211,30 @@ impl AccountStore for Postgres {
         .await
         .map_err(storage)?
         .ok_or(AccountError::SelfPersonRequired)?;
-        check_type(&mut tx, type_id).await?;
+        let category = check_type(&mut tx, type_id).await?;
+        if (category == "credit") != options.card_settings.is_some() {
+            return Err(AccountError::CardConfiguration);
+        }
+        if let Some(settings) = &options.card_settings {
+            if options.key.is_none()
+                || settings.version != 1
+                || currencies.len() != 1
+                || !currencies[0].opening_balance.is_zero()
+            {
+                return Err(AccountError::CardConfiguration);
+            }
+            let places: i16 = sqlx::query_scalar(
+                "SELECT decimal_places FROM currency WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
+            )
+            .bind(currencies[0].currency_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(storage)?
+            .ok_or(AccountError::InvalidCurrency)?;
+            settings
+                .validate(places)
+                .map_err(|_| AccountError::CardConfiguration)?;
+        }
         let id: i64 = sqlx::query_scalar(
             "INSERT INTO account(name,alias,account_type_id,person_id)
             VALUES($1,$2,$3,$4) RETURNING id",
@@ -164,7 +250,18 @@ impl AccountStore for Postgres {
         for currency in currencies {
             insert_currency(&mut tx, id, currency, now).await?;
         }
+        if let Some(settings) = &options.card_settings {
+            sqlx::query("INSERT INTO credit_card_settings(account_id,credit_limit,closing_day,due_days_after_close,billing_timezone) VALUES($1,$2,$3,$4,$5)")
+                .bind(id).bind(&settings.credit_limit).bind(i16::from(settings.closing_day))
+                .bind(i16::try_from(settings.due_days_after_close).map_err(|_| AccountError::CardConfiguration)?)
+                .bind(&settings.billing_timezone).execute(&mut *tx).await.map_err(storage)?;
+        }
         let account = read_tx(&mut tx, user, id).await?;
+        if let Some(key) = options.key.as_deref() {
+            sqlx::query("UPDATE account_create_receipt SET account_id=$3,snapshot=$4 WHERE user_id=$1 AND key=$2")
+                .bind(user).bind(key).bind(id).bind(account_snapshot(&account)?)
+                .execute(&mut *tx).await.map_err(storage)?;
+        }
         tx.commit().await.map_err(storage)?;
         Ok(account)
     }
@@ -189,6 +286,9 @@ impl AccountStore for Postgres {
             }
         }
         if let AccountChange::Currency(change) = change {
+            if current.category == "credit" && matches!(change, CurrencyChange::Add(_)) {
+                return Err(AccountError::CardImmutable);
+            }
             change_currency(&mut tx, &current, change).await?;
             let result = read_tx(&mut tx, user, id).await?;
             tx.commit().await.map_err(storage)?;
@@ -220,7 +320,26 @@ impl AccountStore for Postgres {
             ),
         };
         if type_id != current.account_type_id {
-            check_type(&mut tx, type_id).await?;
+            let next_category = check_type(&mut tx, type_id).await?;
+            if current.category == "credit" || next_category == "credit" {
+                return Err(AccountError::CardImmutable);
+            }
+        }
+        if current.category == "credit"
+            && status == AccountStatus::Closed
+            && current.currencies.iter().any(|c| !c.balance.is_zero())
+        {
+            return Err(AccountError::NonzeroBalance);
+        }
+        if current.category == "credit" && status == AccountStatus::Closed {
+            let remaining: bool = sqlx::query_scalar("SELECT card_has_obligations($1)")
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(storage)?;
+            if remaining {
+                return Err(AccountError::CardObligations);
+            }
         }
         sqlx::query(
             "UPDATE account SET name=$2,alias=$3,account_type_id=$4,status=$5,
@@ -349,4 +468,137 @@ async fn change_currency(
         .await
         .map_err(storage)?;
     Ok(())
+}
+
+// Snapshot tuples use decimal strings, keeping original create results independent of live state.
+type SettingsSnapshot = (Option<String>, u8, u16, String, i64);
+type CurrencySnapshot = (i64, String, String, i16, String, bool, String);
+type AccountSnapshot = (
+    i64,
+    i64,
+    String,
+    Option<String>,
+    i64,
+    String,
+    String,
+    String,
+    Vec<CurrencySnapshot>,
+    Option<SettingsSnapshot>,
+);
+fn settings_snapshot(s: &spendsense_app::credit_card::CardSettings) -> SettingsSnapshot {
+    (
+        s.credit_limit
+            .as_ref()
+            .map(|v| v.normalized().to_plain_string()),
+        s.closing_day,
+        s.due_days_after_close,
+        s.billing_timezone.clone(),
+        s.version,
+    )
+}
+fn decode_settings_snapshot(
+    value: serde_json::Value,
+) -> Result<spendsense_app::credit_card::CardSettings, AccountError> {
+    let (limit, closing_day, due_days_after_close, billing_timezone, version): SettingsSnapshot =
+        serde_json::from_value(value).map_err(|_| AccountError::Storage)?;
+    Ok(spendsense_app::credit_card::CardSettings {
+        credit_limit: limit
+            .map(|v| spendsense_app::account::parse_money(&v).map_err(|_| AccountError::Storage))
+            .transpose()?,
+        closing_day,
+        due_days_after_close,
+        billing_timezone,
+        version,
+    })
+}
+fn account_snapshot(a: &Account) -> Result<serde_json::Value, AccountError> {
+    let positions: Vec<CurrencySnapshot> = a
+        .currencies
+        .iter()
+        .map(|c| {
+            (
+                c.currency_id,
+                c.code.clone(),
+                c.name.clone(),
+                c.decimal_places,
+                c.status.clone(),
+                c.is_primary,
+                c.balance.normalized().to_plain_string(),
+            )
+        })
+        .collect();
+    serde_json::to_value((
+        a.id,
+        a.person_id,
+        &a.name,
+        &a.alias,
+        a.account_type_id,
+        &a.account_type_name,
+        &a.category,
+        a.status.as_str(),
+        positions,
+        a.credit_card_settings.as_ref().map(settings_snapshot),
+    ))
+    .map_err(|_| AccountError::Storage)
+}
+fn decode_account_snapshot(value: serde_json::Value) -> Result<Account, AccountError> {
+    let (
+        id,
+        person_id,
+        name,
+        alias,
+        account_type_id,
+        account_type_name,
+        category,
+        status,
+        positions,
+        settings,
+    ): AccountSnapshot = serde_json::from_value(value).map_err(|_| AccountError::Storage)?;
+    let currencies = positions
+        .into_iter()
+        .map(
+            |(currency_id, code, name, decimal_places, status, is_primary, balance)| {
+                Ok(AccountCurrency {
+                    currency_id,
+                    code,
+                    name,
+                    decimal_places,
+                    status,
+                    is_primary,
+                    balance: spendsense_app::account::parse_money(&balance)
+                        .map_err(|_| AccountError::Storage)?,
+                })
+            },
+        )
+        .collect::<Result<Vec<_>, AccountError>>()?;
+    let credit_card_settings = settings
+        .map(
+            |(limit, closing_day, due_days_after_close, billing_timezone, version)| {
+                Ok(spendsense_app::credit_card::CardSettings {
+                    credit_limit: limit
+                        .map(|v| {
+                            spendsense_app::account::parse_money(&v)
+                                .map_err(|_| AccountError::Storage)
+                        })
+                        .transpose()?,
+                    closing_day,
+                    due_days_after_close,
+                    billing_timezone,
+                    version,
+                })
+            },
+        )
+        .transpose()?;
+    Ok(Account {
+        id,
+        person_id,
+        name,
+        alias,
+        account_type_id,
+        account_type_name,
+        category,
+        status: AccountStatus::parse(&status).map_err(|_| AccountError::Storage)?,
+        currencies,
+        credit_card_settings,
+    })
 }

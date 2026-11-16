@@ -85,10 +85,18 @@ pub struct TransactionDraft {
     pub description: String,
     pub notes: Option<String>,
 }
+#[derive(Clone, Debug)]
+pub struct TransactionCreate {
+    pub fields: TransactionDraft,
+    pub installment_plan: Option<crate::credit_card::PlanInput>,
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Transaction {
     pub id: i64,
     pub transfer_id: Option<i64>,
+    pub installment_plan: Option<crate::credit_card::PlanSummary>,
+    pub credit_impact: Option<crate::credit_card::CreditImpact>,
+    pub warnings: Vec<crate::credit_card::CardWarning>,
     pub fields: TransactionDraft,
     pub is_opening_balance: bool,
     pub created_at: DateTime<Utc>,
@@ -236,6 +244,7 @@ pub enum TransactionError {
     IdempotencyConflict,
     ConcurrentChange,
     TransferImmutable,
+    Card(crate::credit_card::CardError),
 }
 #[async_trait]
 pub trait TransactionStore: Send + Sync {
@@ -251,6 +260,17 @@ pub trait TransactionStore: Send + Sync {
         key: &str,
         draft: TransactionDraft,
     ) -> Result<Transaction, TransactionError>;
+    async fn create_with_plan(
+        &self,
+        owner: i64,
+        key: &str,
+        command: TransactionCreate,
+    ) -> Result<Transaction, TransactionError> {
+        if command.installment_plan.is_some() {
+            return Err(TransactionError::InvalidInput);
+        }
+        self.create(owner, key, command.fields).await
+    }
     async fn update(
         &self,
         owner: i64,
@@ -332,6 +352,32 @@ impl Transactions {
     ) -> Result<Transaction, TransactionError> {
         validate_key(key)?;
         self.store.create(owner, key, normalize_draft(v)?).await
+    }
+    pub async fn create_with_plan(
+        &self,
+        owner: i64,
+        key: &str,
+        command: TransactionCreate,
+    ) -> Result<Transaction, TransactionError> {
+        validate_key(key)?;
+        let fields = normalize_draft(command.fields)?;
+        if command.installment_plan.as_ref().is_some_and(|plan| {
+            fields.kind != TransactionType::Expense
+                || !(2..=120).contains(&plan.installment_count)
+                || plan.expected_settings_version <= 0
+        }) {
+            return Err(TransactionError::InvalidInput);
+        }
+        self.store
+            .create_with_plan(
+                owner,
+                key,
+                TransactionCreate {
+                    fields,
+                    installment_plan: command.installment_plan,
+                },
+            )
+            .await
     }
     pub async fn update(
         &self,

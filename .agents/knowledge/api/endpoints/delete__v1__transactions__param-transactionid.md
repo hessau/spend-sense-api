@@ -1,5 +1,7 @@
 # DELETE /v1/transactions/{transactionId}
 
+Installment extension verified 2026-11-15: planned expenses cannot be deleted; return 409 installment_purchase_immutable. This preserves source principal and its schedule. Existing non-planned soft-deletion/repeat behavior remains. Sources: [adapter](../../../../crates/spendsense-postgres/src/transaction.rs), [tests](../../../../crates/spendsense-postgres/tests/installments.rs).
+
 Last verified: 2026-11-13
 
 Requires bearer authentication and completed profile.

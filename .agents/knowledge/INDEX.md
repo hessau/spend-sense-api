@@ -6,6 +6,28 @@ As discovery questions are answered, list each new page below under its area wit
 
 ## API
 
+- [Shared card API contracts](api/credit-card-contracts.md) — Exact money, nulls, dates, capabilities, retry and fixture conventions.
+- [GET card summary](api/endpoints/get__v1__accounts__param-accountid__credit-card-summary.md) — Actual obligations, separate estimates, credit and unallocated funds.
+- [GET installment forecast](api/endpoints/get__v1__accounts__param-accountid__installment-forecast.md) — Bounded due-month commitments and exact billing references.
+
+- [POST /v1/statements/{statementId}/payments](api/endpoints/post__v1__statements__param-statementid__payments.md) — Verified payment/allocation contract.
+- [POST /v1/statements/{statementId}/payment-allocations](api/endpoints/post__v1__statements__param-statementid__payment-allocations.md) — Verified payment/allocation contract.
+- [GET /v1/statements/{statementId}/payments](api/endpoints/get__v1__statements__param-statementid__payments.md) — Verified payment/allocation contract.
+- [GET /v1/accounts/{accountId}/unallocated-card-payments](api/endpoints/get__v1__accounts__param-accountid__unallocated-card-payments.md) — Verified payment/allocation contract.
+
+- [GET /v1/accounts/{accountId}/statements](api/endpoints/get__v1__accounts__param-accountid__statements.md) — Verified statement reads/closing contract.
+- [GET /v1/statements/{statementId}](api/endpoints/get__v1__statements__param-statementid.md) — Verified statement reads/closing contract.
+- [GET /v1/statements/{statementId}/items](api/endpoints/get__v1__statements__param-statementid__items.md) — Verified statement reads/closing contract.
+- [POST /v1/statements/{statementId}/close](api/endpoints/post__v1__statements__param-statementid__close.md) — Verified statement reads/closing contract.
+
+- [POST installment preview](api/endpoints/post__v1__accounts__param-accountid__installment-preview.md) — Exact read-only schedule, due dates and credit impact.
+- [GET installment plan](api/endpoints/get__v1__installment-plans__param-planid.md) — Owned full-price purchase and saved principal schedule.
+- [GET card installment plans](api/endpoints/get__v1__accounts__param-accountid__installment-plans.md) — Bounded owner-scoped billing-status list.
+
+- [GET card settings](api/endpoints/get__v1__accounts__param-accountid__credit-card-settings.md) — Owned settings/history read.
+- [PATCH card settings](api/endpoints/patch__v1__accounts__param-accountid__credit-card-settings.md) — Optional exact limit and expected-version updates.
+- [POST credit impact preview](api/endpoints/post__v1__accounts__param-accountid__credit-impact-preview.md) — Read-only credit and nonblocking warnings.
+
 - [GET /v1/transactions](api/endpoints/get__v1__transactions.md) — BE-09 transaction contract.
 - [POST /v1/transactions](api/endpoints/post__v1__transactions.md) — BE-09 transaction contract.
 - [GET /v1/transactions/{transactionId}](api/endpoints/get__v1__transactions__param-transactionid.md) — BE-09 transaction contract.
@@ -41,6 +63,8 @@ As discovery questions are answered, list each new page below under its area wit
 
 ## Domains
 
+- [Credit card rules](domains/credit-cards/rules.md) — Verified purchase, statement, payment, credit and reporting behavior.
+
 - [Transaction rules](domains/transactions/rules.md) — Exact ledger effects, locks, lifecycle, patches and durable create receipts.
 
 - [Account rules](domains/accounts/rules.md) — Ownership, metadata, filtering and terminal closure.
@@ -49,9 +73,13 @@ As discovery questions are answered, list each new page below under its area wit
 
 ## Flows
 
+- [Card purchase to payment](flows/credit-card-purchase-to-payment.md) — Atomic purchases, reviewed close, payment/allocation and frontend refresh.
+
 - [Sign-in and local profile onboarding](flows/sign-in-and-profile.md) — Auth0 browser login, first-request account provisioning, completion gate, and self Person creation.
 
 ## Data
+
+- [Credit card billing storage](data/tables/credit-card-billing.md) — Verified settings, plans, statement snapshots, allocations and original-result receipts.
 
 - [Account storage](data/tables/account.md) — Schema, owner traversal, locks and preservation.
 
@@ -67,7 +95,7 @@ As discovery questions are answered, list each new page below under its area wit
 
 - [Rust workspace and crates](architecture/components/rust-workspace.md) — Workspace layout, crate responsibilities, and the role of the `crates/` directory.
 
-- [Backend workstream status](architecture/components/backend-workstream-status.md) — Verified BE-01/02 and category management coverage, with remaining milestone gaps.
+- [Backend workstream status](architecture/components/backend-workstream-status.md) — Verified BE-01–BE-13 coverage, the historical BE-07 boundary, deferred BE-05, and release-validation limits.
 
 ## Operations
 
