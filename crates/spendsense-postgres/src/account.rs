@@ -30,7 +30,8 @@ const SELECT: &str =
     "SELECT a.id,a.person_id,a.name,a.alias,a.account_type_id,t.name,t.category,a.status,
     COALESCE(pos.ids,'{}'),COALESCE(pos.codes,'{}'),COALESCE(pos.names,'{}'),
     COALESCE(pos.places,'{}'),COALESCE(pos.statuses,'{}'),COALESCE(pos.primaries,'{}'),COALESCE(pos.balances,'{}'),
-    CASE WHEN cc.account_id IS NULL THEN NULL ELSE jsonb_build_array(cc.credit_limit::text,cc.closing_day,cc.due_days_after_close,cc.billing_timezone,cc.version) END
+    CASE WHEN cc.account_id IS NULL THEN NULL WHEN cc.due_date_rule='days_after_close' THEN jsonb_build_array(cc.credit_limit::text,cc.closing_day,cc.due_days_after_close,cc.billing_timezone,cc.version)
+    ELSE jsonb_build_object('credit_limit',cc.credit_limit::text,'closing_day',cc.closing_day,'due_day_of_month',cc.due_day_of_month,'due_month_offset',cc.due_month_offset,'billing_timezone',cc.billing_timezone,'version',cc.version) END
  FROM account a JOIN person p ON p.id=a.person_id JOIN account_type t ON t.id=a.account_type_id
  LEFT JOIN credit_card_settings cc ON cc.account_id=a.id
  LEFT JOIN LATERAL (
@@ -216,6 +217,10 @@ impl AccountStore for Postgres {
             return Err(AccountError::CardConfiguration);
         }
         if let Some(settings) = &options.card_settings {
+            // Completed receipts above replay historical selections without revalidation.
+            if !spendsense_app::reference_data::is_available_timezone(&settings.billing_timezone) {
+                return Err(AccountError::BillingTimezoneUnavailable);
+            }
             if options.key.is_none()
                 || settings.version != 1
                 || currencies.len() != 1
@@ -251,10 +256,21 @@ impl AccountStore for Postgres {
             insert_currency(&mut tx, id, currency, now).await?;
         }
         if let Some(settings) = &options.card_settings {
-            sqlx::query("INSERT INTO credit_card_settings(account_id,credit_limit,closing_day,due_days_after_close,billing_timezone) VALUES($1,$2,$3,$4,$5)")
+            let (rule, days, day, month) = match settings.due_rule {
+                spendsense_app::credit_card::DueRule::DaysAfterClose { days } => {
+                    ("days_after_close", Some(days as i16), None, None)
+                }
+                spendsense_app::credit_card::DueRule::DayOfMonth { day, month_offset } => (
+                    "day_of_month",
+                    None,
+                    Some(day as i16),
+                    Some(month_offset as i16),
+                ),
+            };
+            sqlx::query("INSERT INTO credit_card_settings(account_id,credit_limit,closing_day,due_days_after_close,billing_timezone,due_date_rule,due_day_of_month,due_month_offset) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
                 .bind(id).bind(&settings.credit_limit).bind(i16::from(settings.closing_day))
-                .bind(i16::try_from(settings.due_days_after_close).map_err(|_| AccountError::CardConfiguration)?)
-                .bind(&settings.billing_timezone).execute(&mut *tx).await.map_err(storage)?;
+                .bind(days).bind(&settings.billing_timezone).bind(rule).bind(day).bind(month)
+                .execute(&mut *tx).await.map_err(storage)?;
         }
         let account = read_tx(&mut tx, user, id).await?;
         if let Some(key) = options.key.as_deref() {
@@ -471,7 +487,7 @@ async fn change_currency(
 }
 
 // Snapshot tuples use decimal strings, keeping original create results independent of live state.
-type SettingsSnapshot = (Option<String>, u8, u16, String, i64);
+type SettingsSnapshot = serde_json::Value;
 type CurrencySnapshot = (i64, String, String, i16, String, bool, String);
 type AccountSnapshot = (
     i64,
@@ -486,30 +502,76 @@ type AccountSnapshot = (
     Option<SettingsSnapshot>,
 );
 fn settings_snapshot(s: &spendsense_app::credit_card::CardSettings) -> SettingsSnapshot {
-    (
-        s.credit_limit
-            .as_ref()
-            .map(|v| v.normalized().to_plain_string()),
-        s.closing_day,
-        s.due_days_after_close,
-        s.billing_timezone.clone(),
-        s.version,
-    )
+    let limit = s
+        .credit_limit
+        .as_ref()
+        .map(|v| v.normalized().to_plain_string());
+    match s.due_rule {
+        spendsense_app::credit_card::DueRule::DaysAfterClose { days } => {
+            serde_json::json!([limit, s.closing_day, days, s.billing_timezone, s.version])
+        }
+        spendsense_app::credit_card::DueRule::DayOfMonth { day, month_offset } => {
+            serde_json::json!({
+                "credit_limit":limit,"closing_day":s.closing_day,"due_day_of_month":day,
+                "due_month_offset":month_offset,"billing_timezone":s.billing_timezone,"version":s.version
+            })
+        }
+    }
 }
 fn decode_settings_snapshot(
     value: serde_json::Value,
 ) -> Result<spendsense_app::credit_card::CardSettings, AccountError> {
-    let (limit, closing_day, due_days_after_close, billing_timezone, version): SettingsSnapshot =
-        serde_json::from_value(value).map_err(|_| AccountError::Storage)?;
-    Ok(spendsense_app::credit_card::CardSettings {
+    enum Snapshot {
+        Legacy((Option<String>, u8, u16, String, i64)),
+        Fixed((Option<String>, u8, u8, u8, String, i64)),
+    }
+    let snapshot = if value.is_array() {
+        Snapshot::Legacy(serde_json::from_value(value).map_err(|_| AccountError::Storage)?)
+    } else {
+        let keys = [
+            "credit_limit",
+            "closing_day",
+            "due_day_of_month",
+            "due_month_offset",
+            "billing_timezone",
+            "version",
+        ];
+        let values = keys
+            .iter()
+            .map(|key| value.get(key).cloned().ok_or(AccountError::Storage))
+            .collect::<Result<Vec<_>, _>>()?;
+        Snapshot::Fixed(
+            serde_json::from_value(serde_json::Value::Array(values))
+                .map_err(|_| AccountError::Storage)?,
+        )
+    };
+    let (limit, closing_day, due_rule, billing_timezone, version) = match snapshot {
+        Snapshot::Legacy((limit, closing, days, timezone, version)) => (
+            limit,
+            closing,
+            spendsense_app::credit_card::DueRule::DaysAfterClose { days },
+            timezone,
+            version,
+        ),
+        Snapshot::Fixed((limit, closing, day, month_offset, timezone, version)) => (
+            limit,
+            closing,
+            spendsense_app::credit_card::DueRule::DayOfMonth { day, month_offset },
+            timezone,
+            version,
+        ),
+    };
+    let settings = spendsense_app::credit_card::CardSettings {
         credit_limit: limit
             .map(|v| spendsense_app::account::parse_money(&v).map_err(|_| AccountError::Storage))
             .transpose()?,
         closing_day,
-        due_days_after_close,
+        due_rule,
         billing_timezone,
         version,
-    })
+    };
+    settings.validate(4).map_err(|_| AccountError::Storage)?;
+    Ok(settings)
 }
 fn account_snapshot(a: &Account) -> Result<serde_json::Value, AccountError> {
     let positions: Vec<CurrencySnapshot> = a
@@ -571,24 +633,7 @@ fn decode_account_snapshot(value: serde_json::Value) -> Result<Account, AccountE
             },
         )
         .collect::<Result<Vec<_>, AccountError>>()?;
-    let credit_card_settings = settings
-        .map(
-            |(limit, closing_day, due_days_after_close, billing_timezone, version)| {
-                Ok(spendsense_app::credit_card::CardSettings {
-                    credit_limit: limit
-                        .map(|v| {
-                            spendsense_app::account::parse_money(&v)
-                                .map_err(|_| AccountError::Storage)
-                        })
-                        .transpose()?,
-                    closing_day,
-                    due_days_after_close,
-                    billing_timezone,
-                    version,
-                })
-            },
-        )
-        .transpose()?;
+    let credit_card_settings = settings.map(decode_settings_snapshot).transpose()?;
     Ok(Account {
         id,
         person_id,

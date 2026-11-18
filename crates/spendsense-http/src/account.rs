@@ -286,6 +286,15 @@ fn account_id(raw: &str, id: RequestId) -> Result<i64, ApiError> {
 fn map_error(e: AccountError, id: RequestId) -> ApiError {
     let (status, code, message) = match e {
         AccountError::Storage => return ApiError::internal(id),
+        AccountError::BillingTimezoneUnavailable => {
+            return ApiError::validation(
+                id,
+                vec![field(
+                    "credit_card_settings.billing_timezone",
+                    "Choose a billing timezone from GET /v1/timezones",
+                )],
+            );
+        }
         AccountError::InvalidInput | AccountError::CardConfiguration => {
             return invalid("input", id);
         }
@@ -894,6 +903,18 @@ mod tests {
         assert_eq!(v["data"]["category"], "credit");
         assert_eq!(v["data"]["credit_card_settings"]["credit_limit"], "20000");
         assert_eq!(v["data"]["credit_card_settings"]["version"], 1);
+        let fixed = body.replace(
+            "\"due_days_after_close\":20",
+            "\"due_rule\":{\"type\":\"day_of_month\",\"day\":5,\"month_offset\":1}",
+        );
+        let (status, fixed_response) =
+            request_with_key("POST", "/v1/accounts", &fixed, Some("fixed-create")).await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(
+            fixed_response["data"]["credit_card_settings"]["due_rule"]["type"],
+            "day_of_month"
+        );
+        assert!(fixed_response["data"]["credit_card_settings"]["due_days_after_close"].is_null());
         let invalid = body.replace("20000.00", "-1");
         assert_eq!(
             request_with_key("POST", "/v1/accounts", &invalid, Some("bad"))
@@ -1205,5 +1226,29 @@ mod tests {
             });
         let response = serde_json::to_value(AccountResponse::from(account)).unwrap();
         assert_eq!(response["currencies"][0]["balance"], "-25.00");
+    }
+}
+
+#[cfg(test)]
+mod timezone_error_tests {
+    use super::*;
+    use axum::response::IntoResponse;
+    use http_body_util::BodyExt;
+
+    #[tokio::test]
+    async fn unavailable_billing_timezone_identifies_the_field() {
+        let response = map_error(
+            AccountError::BillingTimezoneUnavailable,
+            RequestId("tz".into()),
+        )
+        .into_response();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"]["code"], "validation_error");
+        assert_eq!(
+            body["error"]["fields"][0]["field"],
+            "credit_card_settings.billing_timezone"
+        );
     }
 }

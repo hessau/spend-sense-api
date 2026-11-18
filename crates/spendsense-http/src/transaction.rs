@@ -600,7 +600,7 @@ mod tests {
                 let period = spendsense_app::credit_card::BillingPeriod::containing(
                     v.fields.transaction_date.date_naive(),
                     20,
-                    20,
+                    &spendsense_app::credit_card::DueRule::DaysAfterClose { days: 20 },
                 )
                 .unwrap();
                 v.installment_plan = Some(spendsense_app::credit_card::PlanSummary {

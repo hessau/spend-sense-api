@@ -293,7 +293,7 @@ impl TransactionStore for Postgres {
                 let period = spendsense_app::credit_card::BillingPeriod::containing(
                     local_date,
                     settings.closing_day,
-                    settings.due_days_after_close,
+                    &settings.due_rule,
                 )
                 .map_err(TransactionError::Card)?;
                 schedule = spendsense_app::credit_card::build_schedule(

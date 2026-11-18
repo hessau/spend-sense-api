@@ -606,3 +606,47 @@ async fn delayed_first_installment_keeps_full_debt_and_empty_earlier_bills(pool:
     assert_eq!(after.unbilled_installment_total, BigDecimal::from(800));
     assert_eq!(after.next_payment.unwrap().id, bill.id);
 }
+
+#[sqlx::test(migrations = false)]
+async fn fixed_day_forecast_groups_by_payment_month_and_reports_more(pool: PgPool) {
+    let (db, u, _, c) = fixture(pool.clone()).await;
+    let mut tx = pool.begin().await.unwrap();
+    let card:i64=sqlx::query_scalar("INSERT INTO account(name,account_type_id,person_id) SELECT 'Fixed forecast',t.id,p.id FROM account_type t CROSS JOIN person p WHERE t.category='credit' AND p.user_id=$1 AND p.is_self RETURNING account.id").bind(u).fetch_one(&mut *tx).await.unwrap();
+    sqlx::query(
+        "INSERT INTO account_currency(account_id,currency_id,is_primary) VALUES($1,2,true)",
+    )
+    .bind(card)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO credit_card_settings(account_id,closing_day,due_date_rule,due_day_of_month,due_month_offset,billing_timezone,created_at) VALUES($1,20,'day_of_month',31,1,'America/Mexico_City','2025-01-10T18:00:00Z')").bind(card).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    buy(
+        &db,
+        u,
+        "fixed-forecast",
+        expense(card, c, 300, "2025-01-15T12:00:00-06:00", "Three portions"),
+        Some(3),
+    )
+    .await;
+    let f = db.forecast(u, window(card, "2025-02", 1)).await.unwrap();
+    assert_eq!(f.items[0].scheduled_principal, BigDecimal::from(100));
+    assert_eq!(
+        f.items[0].bills[0].period.due_date.to_string(),
+        "2025-02-28"
+    );
+    assert!(f.has_more);
+    let all = db.forecast(u, window(card, "2025-02", 3)).await.unwrap();
+    assert_eq!(
+        all.items
+            .iter()
+            .map(|m| m.scheduled_principal.clone())
+            .collect::<Vec<_>>(),
+        vec![BigDecimal::from(100); 3]
+    );
+    assert_eq!(
+        all.items[1].bills[0].period.due_date.to_string(),
+        "2025-03-31"
+    );
+    assert!(!all.has_more);
+}

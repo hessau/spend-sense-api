@@ -156,6 +156,7 @@ pub enum AccountError {
     LastCurrency,
     NonzeroBalance,
     CardConfiguration,
+    BillingTimezoneUnavailable,
     CardImmutable,
     CardObligations,
     IdempotencyConflict,

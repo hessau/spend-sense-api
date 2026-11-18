@@ -150,7 +150,8 @@ pub fn router_with_card_services(
         .merge(account::routes())
         .merge(transaction::routes())
         .route("/v1/currencies", get(reference_data::currencies))
-        .route("/v1/account-types", get(reference_data::account_types));
+        .route("/v1/account-types", get(reference_data::account_types))
+        .route("/v1/timezones", get(reference_data::timezones));
     if state.transfers.is_some() {
         protected = protected.merge(transfer::routes());
     }
@@ -554,6 +555,7 @@ mod tests {
             ("GET", "/v1/accounts/7/credit-card-settings"),
             ("PATCH", "/v1/accounts/7/credit-card-settings"),
             ("POST", "/v1/accounts/7/credit-impact-preview"),
+            ("POST", "/v1/statements/82/payment-preview"),
             ("POST", "/v1/accounts/7/installment-preview"),
             ("GET", "/v1/accounts/7/installment-plans"),
             ("GET", "/v1/installment-plans/51"),
@@ -653,7 +655,7 @@ mod tests {
             }
         }
 
-        for path in ["/v1/currencies", "/v1/account-types"] {
+        for path in ["/v1/currencies", "/v1/account-types", "/v1/timezones"] {
             let missing = app
                 .clone()
                 .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
@@ -973,8 +975,9 @@ mod tests {
         let spec = json(response).await;
         assert_eq!(spec["openapi"], "3.1.0");
         assert_local_references(&spec, &spec);
-        assert_eq!(spec["paths"].as_object().unwrap().len(), 31);
+        assert_eq!(spec["paths"].as_object().unwrap().len(), 33);
         for (path, method, expected) in [
+            ("/v1/timezones", "get", vec!["200", "401", "403"]),
             (
                 "/v1/accounts/{accountId}/installment-preview",
                 "post",
@@ -1128,7 +1131,7 @@ mod tests {
                 .count()
             })
             .sum();
-        assert_eq!(operation_count, 41);
+        assert_eq!(operation_count, 43);
         let account_key = &spec["paths"]["/v1/accounts"]["post"]["parameters"][0];
         assert_eq!(account_key["name"], "Idempotency-Key");
         assert_eq!(account_key["in"], "header");

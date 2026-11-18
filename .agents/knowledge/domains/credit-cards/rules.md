@@ -1,6 +1,6 @@
 # Credit card rules
 
-Last verified: 2026-11-15
+Last verified: 2026-11-17
 
 ## Purchases and credit
 
@@ -12,7 +12,7 @@ Full principal consumes credit immediately. Available credit is max(limit + sign
 
 ## Bills and obligations
 
-Closing days 1–31 clamp to month end and include the whole local day in the card's validated IANA timezone. Due dates are 1–90 calendar days after close. Initial tracking begins in the creation cycle. One persisted draft computes items; GET never creates/closes periods. Manual close after period end snapshots source amounts/labels, freezes dates, and creates only the immediate next draft atomically. Parent-account locks serialize source writes with closing; stale review versions conflict and already-closed retries are idempotent. Draft item IDs are null; closed IDs are saved, with stable source identity and a parent version on item pages.
+Closing days 1–31 clamp to month end and include the whole local day in the card's validated IANA timezone. The due rule is either `days_after_close` (1–90 calendar days) or `day_of_month` (day 1–31 plus month_offset 0 for closing month / 1 for following month). Days beyond a short month's end clamp and recover in longer months. Same-month rules require closing_day <= 27 and due day > closing day so payment always follows closing, including February. Existing calendars remain immutable; PATCH still changes only the limit. Initial tracking begins in the creation cycle. One persisted draft computes items; GET never creates/closes periods. Manual close after period end snapshots source amounts/labels, freezes dates, and creates only the immediate next draft atomically. Parent-account locks serialize source writes with closing; stale review versions conflict and already-closed retries are idempotent. Draft item IDs are null; closed IDs are saved, with stable source identity and a parent version on item pages.
 
 Planned/billed financial fields, category, date, account/currency and deletion are immutable. Description/notes can change while closed labels remain snapshots. Plan active/fully_billed status derives from closed items, independently of settlement. Payment status is null for drafts; closed bills derive unpaid/partially_paid/paid from allocations. Overdue requires positive remainder after the local due date. Inactive card obligations remain readable and closable. Closure requires zero balance and no unbilled/future or unpaid obligations; a net-zero prepayment does not erase future portions.
 
@@ -26,6 +26,6 @@ Separate operation-scoped receipts preserve original payment/credit output after
 
 The backend suite passes 126 tests (21 app, 40 HTTP, 65 PostgreSQL) through make test on 2026-11-15. Coverage includes exact amounts, mixed bills, timezone boundaries, original-result replay, rollback, ownership, lifecycle, controlled closing/allocation races, concurrent independent over-limit purchases, and populated pre-feature upgrades preserving transfers/tombstones/receipts. Twenty frontend fixtures are checked against fresh serialized responses.
 
-No frontend source, live Auth0 tenant, bank import/reconciliation or deployment was verified. Refunds/reversals, opening debt imports, early-payoff rescheduling, interest/minimum payments, automatic allocation/closing, calendar changes and shared/multiple card currencies remain deferred. The frontend must implement warning cancellation/Record anyway and view refresh/error states; this repository supplies their contract.
+The 2026-11-17 due-rule change passed source, Rust/SQL integration, frontend unit and local UI checks. Dedicated authenticated mutation browser tests for the new rule were not run; earlier integration evidence is tracked separately. Bank import/reconciliation and production deployment were not verified. Refunds/reversals, opening debt imports, early-payoff rescheduling, interest/minimum payments, automatic allocation/closing, calendar changes and shared/multiple card currencies remain deferred. The frontend integration implements warning cancellation/Record anyway and refresh/error states; see the integration knowledge for its verification scope.
 
 Sources: [core](../../../../crates/spendsense-app/src/credit_card.rs), [adapter](../../../../crates/spendsense-postgres/src/credit_card.rs), [HTTP/tests](../../../../crates/spendsense-http/src/credit_card.rs), [billing storage](../../data/tables/credit-card-billing.md), [reporting tests](../../../../crates/spendsense-postgres/tests/credit_card_reporting.rs), [frontend fixtures](../../../../docs/fixtures/credit-card-contracts.json), [implementation plan](../../../plans/credit-card-installments.md).

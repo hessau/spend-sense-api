@@ -731,3 +731,49 @@ async fn raw_card_closure_waiting_on_purchase_rechecks_committed_obligations(poo
         .unwrap();
     assert_eq!(status, "active");
 }
+
+#[sqlx::test(migrations = false)]
+async fn fixed_day_statements_and_installments_share_saved_due_dates(pool: PgPool) {
+    let (db, u, _, c) = fixture(pool.clone()).await;
+    let mut tx = pool.begin().await.unwrap();
+    let card:i64=sqlx::query_scalar("INSERT INTO account(name,account_type_id,person_id) SELECT 'Fixed day',t.id,p.id FROM account_type t CROSS JOIN person p WHERE t.category='credit' AND p.user_id=$1 AND p.is_self RETURNING account.id").bind(u).fetch_one(&mut *tx).await.unwrap();
+    sqlx::query(
+        "INSERT INTO account_currency(account_id,currency_id,is_primary) VALUES($1,2,true)",
+    )
+    .bind(card)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO credit_card_settings(account_id,closing_day,due_date_rule,due_day_of_month,due_month_offset,billing_timezone,created_at) VALUES($1,20,'day_of_month',31,1,'America/Mexico_City','2025-01-10T18:00:00Z')").bind(card).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    let initial = draft(db.as_ref(), u, card).await;
+    assert_eq!(initial.period.due_date.to_string(), "2025-02-28");
+    let purchase = buy(
+        &db,
+        u,
+        "fixed-plan",
+        expense(card, c, 300, "2025-01-15T12:00:00-06:00", "Fixed plan"),
+        Some(3),
+    )
+    .await;
+    let plan = db
+        .get_plan(u, purchase.installment_plan.unwrap().id)
+        .await
+        .unwrap();
+    assert_eq!(plan.installments.len(), 3);
+    let first = finish(db.as_ref(), u, card).await;
+    assert_eq!(first.period.due_date.to_string(), "2025-02-28");
+    let next = draft(db.as_ref(), u, card).await;
+    assert_eq!(next.period.due_date.to_string(), "2025-03-31");
+    assert_eq!(
+        db.statement(u, first.id).await.unwrap().period.due_date,
+        first.period.due_date
+    );
+    assert!(
+        sqlx::query("UPDATE credit_card_statement SET due_date=due_date+1 WHERE id=$1")
+            .bind(first.id)
+            .execute(&pool)
+            .await
+            .is_err()
+    );
+}

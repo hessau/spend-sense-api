@@ -6,6 +6,10 @@ As discovery questions are answered, list each new page below under its area wit
 
 ## API
 
+- [GET /v1/timezones](api/endpoints/get__v1__timezones.md) — Shared Mexico/US billing catalog, exact new-card validation and historical replay compatibility.
+
+- [POST payment preview](api/endpoints/post__v1__statements__param-statementid__payment-preview.md) — Read-only exact balance/allocation review without reservations or financial writes.
+
 - [Shared card API contracts](api/credit-card-contracts.md) — Exact money, nulls, dates, capabilities, retry and fixture conventions.
 - [GET card summary](api/endpoints/get__v1__accounts__param-accountid__credit-card-summary.md) — Actual obligations, separate estimates, credit and unallocated funds.
 - [GET installment forecast](api/endpoints/get__v1__accounts__param-accountid__installment-forecast.md) — Bounded due-month commitments and exact billing references.
@@ -63,7 +67,7 @@ As discovery questions are answered, list each new page below under its area wit
 
 ## Domains
 
-- [Credit card rules](domains/credit-cards/rules.md) — Verified purchase, statement, payment, credit and reporting behavior.
+- [Credit card rules](domains/credit-cards/rules.md) — Verified offset/fixed-day calendars, purchase, statement, payment, credit and reporting behavior.
 
 - [Transaction rules](domains/transactions/rules.md) — Exact ledger effects, locks, lifecycle, patches and durable create receipts.
 
@@ -79,7 +83,7 @@ As discovery questions are answered, list each new page below under its area wit
 
 ## Data
 
-- [Credit card billing storage](data/tables/credit-card-billing.md) — Verified settings, plans, statement snapshots, allocations and original-result receipts.
+- [Credit card billing storage](data/tables/credit-card-billing.md) — Verified due-rule settings/constraints, plans, immutable statement snapshots, allocations and legacy/new receipt compatibility.
 
 - [Account storage](data/tables/account.md) — Schema, owner traversal, locks and preservation.
 

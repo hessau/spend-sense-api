@@ -14,7 +14,7 @@ pub(crate) fn storage(e: sqlx::Error) -> CardError {
         ) => CardError::AllocationConflict,
         Some("card_statement_not_ready") => CardError::StatementNotReady,
         Some("card_statement_immutable") => CardError::LifecycleConflict,
-        Some("card_statement_integrity") => CardError::InvalidInput,
+        Some("card_statement_integrity" | "card_due_rule") => CardError::InvalidInput,
         Some("card_billed_purchase_immutable") => CardError::BilledPurchaseImmutable,
         Some("card_purchase_period") => CardError::ClosedPeriod,
         Some("card_obligations") => CardError::OutstandingObligations,
@@ -34,17 +34,37 @@ pub(crate) async fn read_settings(
     if account <= 0 {
         return Err(CardError::InvalidInput);
     }
-    let row: Option<(Option<BigDecimal>, i16, i16, String, i64)> = sqlx::query_as(
-        "SELECT cc.credit_limit,cc.closing_day,cc.due_days_after_close,cc.billing_timezone,cc.version
+    type SettingsRow = (
+        Option<BigDecimal>,
+        i16,
+        Option<i16>,
+        String,
+        i64,
+        String,
+        Option<i16>,
+        Option<i16>,
+    );
+    let row: Option<SettingsRow> = sqlx::query_as(
+        "SELECT cc.credit_limit,cc.closing_day,cc.due_days_after_close,cc.billing_timezone,cc.version,cc.due_date_rule,cc.due_day_of_month,cc.due_month_offset
         FROM credit_card_settings cc JOIN account a ON a.id=cc.account_id
         JOIN person p ON p.id=a.person_id
         WHERE cc.account_id=$2 AND p.user_id=$1 AND p.deleted_at IS NULL AND a.deleted_at IS NULL")
         .bind(owner).bind(account).fetch_optional(&mut **tx).await.map_err(storage)?;
-    let (credit_limit, day, due, billing_timezone, version) = row.ok_or(CardError::NotFound)?;
+    let (credit_limit, day, due, billing_timezone, version, rule, fixed_day, month) =
+        row.ok_or(CardError::NotFound)?;
     Ok(CardSettings {
         credit_limit,
         closing_day: day.try_into().map_err(|_| CardError::Storage)?,
-        due_days_after_close: due.try_into().map_err(|_| CardError::Storage)?,
+        due_rule: match (rule.as_str(), due, fixed_day, month) {
+            ("days_after_close", Some(days), None, None) => DueRule::DaysAfterClose {
+                days: days.try_into().map_err(|_| CardError::Storage)?,
+            },
+            ("day_of_month", None, Some(day), Some(month)) => DueRule::DayOfMonth {
+                day: day.try_into().map_err(|_| CardError::Storage)?,
+                month_offset: month.try_into().map_err(|_| CardError::Storage)?,
+            },
+            _ => return Err(CardError::Storage),
+        },
         billing_timezone,
         version,
     })
@@ -167,14 +187,14 @@ impl CardStore for Postgres {
             "SELECT s.id,parts.period_start,parts.closing_date,parts.due_date,sum(parts.principal_amount),count(*)
             FROM (SELECT i.principal_amount,card_period_start(i.scheduled_billing_date,cc.closing_day) AS period_start,
                 card_period_close(i.scheduled_billing_date,cc.closing_day) AS closing_date,
-                card_period_close(i.scheduled_billing_date,cc.closing_day)+cc.due_days_after_close AS due_date
+                card_payment_due(card_period_close(i.scheduled_billing_date,cc.closing_day),cc.due_date_rule,cc.due_days_after_close,cc.due_day_of_month,cc.due_month_offset) AS due_date
                 FROM installment i JOIN installment_plan ip ON ip.id=i.installment_plan_id JOIN financial_transaction ft ON ft.id=ip.purchase_transaction_id
                 JOIN credit_card_settings cc ON cc.account_id=ft.account_id WHERE ft.account_id=$1 AND ft.currency_id=$2
                 AND NOT EXISTS(SELECT 1 FROM credit_card_statement_item bi WHERE bi.installment_id=i.id)) parts
             LEFT JOIN credit_card_statement s ON s.account_id=$1 AND s.currency_id=$2 AND s.period_start=parts.period_start
             WHERE parts.due_date>=$3 AND parts.due_date<$4 GROUP BY s.id,parts.period_start,parts.closing_date,parts.due_date ORDER BY parts.due_date,parts.period_start")
             .bind(input.account_id).bind(context.currency_id).bind(from).bind(end).fetch_all(&mut *tx).await.map_err(storage)?;
-        let has_more:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM installment i JOIN installment_plan ip ON ip.id=i.installment_plan_id JOIN financial_transaction ft ON ft.id=ip.purchase_transaction_id JOIN credit_card_settings cc ON cc.account_id=ft.account_id WHERE ft.account_id=$1 AND ft.currency_id=$2 AND card_period_close(i.scheduled_billing_date,cc.closing_day)+cc.due_days_after_close>=$3 AND NOT EXISTS(SELECT 1 FROM credit_card_statement_item bi WHERE bi.installment_id=i.id))")
+        let has_more:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM installment i JOIN installment_plan ip ON ip.id=i.installment_plan_id JOIN financial_transaction ft ON ft.id=ip.purchase_transaction_id JOIN credit_card_settings cc ON cc.account_id=ft.account_id WHERE ft.account_id=$1 AND ft.currency_id=$2 AND card_payment_due(card_period_close(i.scheduled_billing_date,cc.closing_day),cc.due_date_rule,cc.due_days_after_close,cc.due_day_of_month,cc.due_month_offset)>=$3 AND NOT EXISTS(SELECT 1 FROM credit_card_statement_item bi WHERE bi.installment_id=i.id))")
             .bind(input.account_id).bind(context.currency_id).bind(end).fetch_one(&mut *tx).await.map_err(storage)?;
         let mut items = Vec::with_capacity(input.months as usize);
         for n in 0..input.months {
@@ -230,6 +250,91 @@ impl CardStore for Postgres {
         })
     }
 
+    async fn payment_preview(
+        &self,
+        owner: i64,
+        input: PaymentPreviewInput,
+    ) -> Result<PaymentPreview, CardError> {
+        if input.statement_id <= 0 || input.source_account_id <= 0 {
+            return Err(CardError::InvalidInput);
+        }
+        let mut tx = self.pool.begin().await.map_err(storage)?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *tx)
+            .await
+            .map_err(storage)?;
+        let bill = read_statement(&mut tx, owner, input.statement_id).await?;
+        if bill.account_id == input.source_account_id {
+            return Err(CardError::InvalidInput);
+        }
+        let context =
+            report_context(&mut tx, owner, bill.account_id, Some(bill.currency_id)).await?;
+        if context.write_reason().is_some() {
+            return Err(CardError::LifecycleConflict);
+        }
+        let source: Option<(String, String, bool, String, bool, i16)> = sqlx::query_as(
+            "SELECT a.status,p.status,p.is_self,t.category,
+                EXISTS(SELECT 1 FROM account_currency ac WHERE ac.account_id=a.id AND ac.currency_id=$3 AND ac.status='active' AND ac.deleted_at IS NULL),c.decimal_places
+             FROM account a JOIN person p ON p.id=a.person_id JOIN account_type t ON t.id=a.account_type_id
+             JOIN currency c ON c.id=$3
+             WHERE a.id=$2 AND p.user_id=$1 AND a.deleted_at IS NULL AND p.deleted_at IS NULL")
+            .bind(owner).bind(input.source_account_id).bind(bill.currency_id)
+            .fetch_optional(&mut *tx).await.map_err(storage)?;
+        let (account_status, person_status, is_self, category, active_currency, places) =
+            source.ok_or(CardError::NotFound)?;
+        if account_status != "active" || person_status != "active" || !is_self || !active_currency {
+            return Err(CardError::LifecycleConflict);
+        }
+        if category == "credit" {
+            return Err(CardError::InvalidInput);
+        }
+        let card_active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM account_currency WHERE account_id=$1 AND currency_id=$2 AND status='active' AND deleted_at IS NULL)")
+            .bind(bill.account_id).bind(bill.currency_id).fetch_one(&mut *tx).await.map_err(storage)?;
+        if !card_active {
+            return Err(CardError::LifecycleConflict);
+        }
+        spendsense_app::transaction::validate_amount(&input.amount, places)
+            .map_err(payment_error)?;
+        let remaining = bill
+            .remaining_payment
+            .as_ref()
+            .ok_or(CardError::AllocationConflict)?;
+        if bill.status != StatementStatus::Closed || &input.amount > remaining {
+            return Err(CardError::AllocationConflict);
+        }
+        // Cash sources can contain income, expenses, both adjustment directions
+        // and transfers. The card-only balance helper is valid only for cards.
+        let source_balance: BigDecimal = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(CASE
+                WHEN type IN ('income','transfer_in') THEN amount
+                WHEN type IN ('expense','transfer_out') THEN -amount
+                WHEN type='adjustment' AND adjustment_direction='increase' THEN amount
+                WHEN type='adjustment' AND adjustment_direction='decrease' THEN -amount
+             END),0) FROM financial_transaction
+             WHERE account_id=$1 AND currency_id=$2 AND deleted_at IS NULL",
+        )
+        .bind(input.source_account_id)
+        .bind(bill.currency_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(storage)?;
+        let destination_balance = card_balance(&mut tx, bill.account_id, bill.currency_id).await?;
+        let result = PaymentPreview {
+            source_account_id: input.source_account_id,
+            destination_account_id: bill.account_id,
+            currency_id: bill.currency_id,
+            currency_code: bill.currency_code,
+            decimal_places: places,
+            source_balance_after: source_balance - &input.amount,
+            destination_balance_after: destination_balance + &input.amount,
+            remaining_payment_after: remaining - &input.amount,
+            allocation_amount: input.amount,
+            statement_version: bill.version,
+            calculated_at: context.calculated_at,
+        };
+        tx.commit().await.map_err(storage)?;
+        Ok(result)
+    }
     async fn pay_statement(
         &self,
         owner: i64,
@@ -598,7 +703,7 @@ impl CardStore for Postgres {
         let next = BillingPeriod::containing(
             current.period.period_end_exclusive,
             settings.closing_day,
-            settings.due_days_after_close,
+            &settings.due_rule,
         )?;
         sqlx::query("INSERT INTO credit_card_statement(account_id,currency_id,period_start,period_end_exclusive,closing_date,due_date,billing_timezone) VALUES($1,$2,$3,$4,$5,$6,$7)")
             .bind(account).bind(current.currency_id).bind(next.period_start).bind(next.period_end_exclusive).bind(next.closing_date)
@@ -647,11 +752,8 @@ impl CardStore for Postgres {
         if closed {
             return Err(CardError::ClosedPeriod);
         }
-        let period = BillingPeriod::containing(
-            local_date,
-            settings.closing_day,
-            settings.due_days_after_close,
-        )?;
+        let period =
+            BillingPeriod::containing(local_date, settings.closing_day, &settings.due_rule)?;
         let installments = build_schedule(
             &input.amount,
             places,

@@ -2,6 +2,34 @@
   "cases": [
     {
       "idempotency_key": null,
+      "method": "POST",
+      "name": "payment_preview",
+      "path": "/v1/statements/82/payment-preview",
+      "request": {
+        "amount": "2000",
+        "source_account_id": 8,
+        "transfer_date": "2025-02-10T12:00:00Z"
+      },
+      "response": {
+        "data": {
+          "allocation_amount": "2000",
+          "calculated_at": "2026-11-15T12:00:00+00:00",
+          "currency_code": "MXN",
+          "currency_id": 2,
+          "decimal_places": 2,
+          "destination_account_id": 7,
+          "destination_balance_after": "-1800",
+          "remaining_payment_after": "1800",
+          "source_account_id": 8,
+          "source_balance_after": "8000",
+          "statement_version": 3
+        }
+      },
+      "status": 200,
+      "verification": "routed_mock"
+    },
+    {
+      "idempotency_key": null,
       "method": "GET",
       "name": "card_settings",
       "path": "/v1/accounts/7/credit-card-settings",
@@ -12,7 +40,11 @@
           "closing_day": 20,
           "credit_limit": "20000",
           "due_days_after_close": 20,
-          "version": 1
+          "version": 1,
+          "due_rule": {
+            "type": "days_after_close",
+            "days": 20
+          }
         }
       },
       "status": 200,
@@ -988,7 +1020,11 @@
             "closing_day": 20,
             "credit_limit": "20000",
             "due_days_after_close": 20,
-            "version": 1
+            "version": 1,
+            "due_rule": {
+              "type": "days_after_close",
+              "days": 20
+            }
           },
           "currencies": [
             {
@@ -1008,6 +1044,28 @@
       },
       "status": 201,
       "verification": "serialized_dto"
+    },
+    {
+      "name": "fixed_day_card_settings",
+      "verification": "serialized_dto",
+      "method": "GET",
+      "path": "/v1/accounts/7/credit-card-settings",
+      "request": null,
+      "status": 200,
+      "response": {
+        "data": {
+          "credit_limit": "20000",
+          "closing_day": 20,
+          "due_days_after_close": null,
+          "due_rule": {
+            "type": "day_of_month",
+            "day": 5,
+            "month_offset": 1
+          },
+          "billing_timezone": "America/Mexico_City",
+          "version": 1
+        }
+      }
     },
     {
       "idempotency_key": "purchase",

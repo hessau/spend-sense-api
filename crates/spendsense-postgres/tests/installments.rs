@@ -49,7 +49,7 @@ async fn fixture(pool: PgPool) -> (Arc<Postgres>, i64, i64, i64) {
                 card_settings: Some(CardSettings {
                     credit_limit: Some(20000.into()),
                     closing_day: 31,
-                    due_days_after_close: 20,
+                    due_rule: spendsense_app::credit_card::DueRule::DaysAfterClose { days: 20 },
                     billing_timezone: "America/Mexico_City".into(),
                     version: 1,
                 }),
@@ -536,8 +536,12 @@ async fn sql_periods_match_date_only_rust_rules_in_any_connection_timezone(pool:
         ] {
             let date: chrono::NaiveDate = value.parse().unwrap();
             for cut in [20_u8, 29, 30, 31] {
-                let expected =
-                    spendsense_app::credit_card::BillingPeriod::containing(date, cut, 20).unwrap();
+                let expected = spendsense_app::credit_card::BillingPeriod::containing(
+                    date,
+                    cut,
+                    &spendsense_app::credit_card::DueRule::DaysAfterClose { days: 20 },
+                )
+                .unwrap();
                 let (start,close):(chrono::NaiveDate,chrono::NaiveDate)=sqlx::query_as("SELECT card_period_start($1::date,$2::smallint),card_period_close($1::date,$2::smallint)")
                     .bind(date).bind(i16::from(cut)).fetch_one(&mut *tx).await.unwrap();
                 assert_eq!(

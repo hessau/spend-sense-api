@@ -20,17 +20,58 @@ pub enum CardError {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DueRule {
+    DaysAfterClose { days: u16 },
+    DayOfMonth { day: u8, month_offset: u8 },
+}
+
+impl DueRule {
+    pub fn validate(&self, closing_day: u8) -> Result<(), CardError> {
+        let valid = (1..=31).contains(&closing_day)
+            && match *self {
+                Self::DaysAfterClose { days } => (1..=90).contains(&days),
+                Self::DayOfMonth { day, month_offset } => {
+                    (1..=31).contains(&day)
+                        && (month_offset == 1
+                            || (month_offset == 0 && closing_day <= 27 && day > closing_day))
+                }
+            };
+        if valid {
+            Ok(())
+        } else {
+            Err(CardError::InvalidInput)
+        }
+    }
+
+    pub fn due_date(&self, close: NaiveDate) -> Result<NaiveDate, CardError> {
+        self.validate(close.day() as u8)?;
+        let due = match *self {
+            Self::DaysAfterClose { days } => close.checked_add_days(Days::new(u64::from(days))),
+            Self::DayOfMonth { day, month_offset } => close
+                .with_day(1)
+                .and_then(|m| m.checked_add_months(Months::new(u32::from(month_offset))))
+                .and_then(|m| closing_in_month(m, day).ok()),
+        }
+        .ok_or(CardError::InvalidInput)?;
+        if due <= close {
+            return Err(CardError::InvalidInput);
+        }
+        Ok(due)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CardSettings {
     pub credit_limit: Option<BigDecimal>,
     pub closing_day: u8,
-    pub due_days_after_close: u16,
+    pub due_rule: DueRule,
     pub billing_timezone: String,
     pub version: i64,
 }
 
 impl CardSettings {
     pub fn validate(&self, places: i16) -> Result<(), CardError> {
-        validate_calendar(self.closing_day, self.due_days_after_close)?;
+        self.due_rule.validate(self.closing_day)?;
         if !(0..=4).contains(&places)
             || self.version <= 0
             || self.billing_timezone.is_empty()
@@ -140,13 +181,6 @@ pub struct BillingPeriod {
     pub due_date: NaiveDate,
 }
 
-fn validate_calendar(closing_day: u8, due_days: u16) -> Result<(), CardError> {
-    if !(1..=31).contains(&closing_day) || !(1..=90).contains(&due_days) {
-        return Err(CardError::InvalidInput);
-    }
-    Ok(())
-}
-
 fn closing_in_month(month: NaiveDate, day: u8) -> Result<NaiveDate, CardError> {
     (1..=u32::from(day))
         .rev()
@@ -159,9 +193,9 @@ impl BillingPeriod {
     pub fn containing(
         local_date: NaiveDate,
         closing_day: u8,
-        due_days: u16,
+        due_rule: &DueRule,
     ) -> Result<Self, CardError> {
-        validate_calendar(closing_day, due_days)?;
+        due_rule.validate(closing_day)?;
         let mut month = local_date.with_day(1).ok_or(CardError::InvalidInput)?;
         let mut closing_date = closing_in_month(month, closing_day)?;
         if local_date > closing_date {
@@ -180,9 +214,7 @@ impl BillingPeriod {
                 .checked_add_days(Days::new(1))
                 .ok_or(CardError::InvalidInput)?,
             closing_date,
-            due_date: closing_date
-                .checked_add_days(Days::new(u64::from(due_days)))
-                .ok_or(CardError::InvalidInput)?,
+            due_date: due_rule.due_date(closing_date)?,
         })
     }
 
@@ -214,8 +246,7 @@ pub fn build_schedule(
     if first < purchase_local_date || first < open_period.period_start {
         return Err(CardError::InvalidInput);
     }
-    let first_period =
-        BillingPeriod::containing(first, settings.closing_day, settings.due_days_after_close)?;
+    let first_period = BillingPeriod::containing(first, settings.closing_day, &settings.due_rule)?;
     let first_month = first_period
         .closing_date
         .with_day(1)
@@ -229,7 +260,7 @@ pub fn build_schedule(
             let actual = BillingPeriod::containing(
                 scheduled_billing_date,
                 settings.closing_day,
-                settings.due_days_after_close,
+                &settings.due_rule,
             )?;
             let expected_close = closing_in_month(
                 monthly_date(first_month, index as u32)?,
@@ -279,6 +310,13 @@ pub trait CardStore: Send + Sync {
         _owner: i64,
         _input: ForecastInput,
     ) -> Result<InstallmentForecast, CardError> {
+        Err(CardError::Storage)
+    }
+    async fn payment_preview(
+        &self,
+        _owner: i64,
+        _input: PaymentPreviewInput,
+    ) -> Result<PaymentPreview, CardError> {
         Err(CardError::Storage)
     }
     async fn pay_statement(
@@ -571,6 +609,27 @@ pub struct StatementItemPage {
 }
 
 #[derive(Clone, Debug)]
+pub struct PaymentPreviewInput {
+    pub statement_id: i64,
+    pub source_account_id: i64,
+    pub amount: BigDecimal,
+    pub transfer_date: chrono::DateTime<chrono::Utc>,
+}
+#[derive(Clone, Debug)]
+pub struct PaymentPreview {
+    pub source_account_id: i64,
+    pub destination_account_id: i64,
+    pub currency_id: i64,
+    pub currency_code: String,
+    pub decimal_places: i16,
+    pub source_balance_after: BigDecimal,
+    pub destination_balance_after: BigDecimal,
+    pub allocation_amount: BigDecimal,
+    pub remaining_payment_after: BigDecimal,
+    pub statement_version: i64,
+    pub calculated_at: chrono::DateTime<chrono::Utc>,
+}
+#[derive(Clone, Debug)]
 pub struct PayStatement {
     pub statement_id: i64,
     pub source_account_id: i64,
@@ -745,7 +804,7 @@ mod tests {
         CardSettings {
             credit_limit: Some(money("20000")),
             closing_day: 20,
-            due_days_after_close: 20,
+            due_rule: DueRule::DaysAfterClose { days: 20 },
             billing_timezone: "America/Mexico_City".into(),
             version: 1,
         }
@@ -753,7 +812,12 @@ mod tests {
 
     #[test]
     fn schedule_counts_full_purchase_and_defaults_to_current_close() {
-        let period = BillingPeriod::containing(date("2026-11-13"), 20, 20).unwrap();
+        let period = BillingPeriod::containing(
+            date("2026-11-13"),
+            20,
+            &DueRule::DaysAfterClose { days: 20 },
+        )
+        .unwrap();
         let input = PlanInput {
             installment_count: 12,
             first_billing_date: None,
@@ -828,21 +892,48 @@ mod tests {
 
     #[test]
     fn billing_periods_include_close_day_and_cross_years() {
-        let p = BillingPeriod::containing(date("2026-11-20"), 20, 20).unwrap();
+        let p = BillingPeriod::containing(
+            date("2026-11-20"),
+            20,
+            &DueRule::DaysAfterClose { days: 20 },
+        )
+        .unwrap();
         assert_eq!(p.period_start, date("2026-10-21"));
         assert_eq!(p.period_end_exclusive, date("2026-11-21"));
         assert_eq!(p.due_date, date("2026-12-10"));
         assert!(p.contains(date("2026-11-20")));
         assert!(!p.contains(date("2026-11-21")));
-        let next = BillingPeriod::containing(date("2026-11-21"), 20, 20).unwrap();
+        let next = BillingPeriod::containing(
+            date("2026-11-21"),
+            20,
+            &DueRule::DaysAfterClose { days: 20 },
+        )
+        .unwrap();
         assert_eq!(next.period_start, p.period_end_exclusive);
-        let feb = BillingPeriod::containing(date("2028-02-29"), 31, 20).unwrap();
+        let feb = BillingPeriod::containing(
+            date("2028-02-29"),
+            31,
+            &DueRule::DaysAfterClose { days: 20 },
+        )
+        .unwrap();
         assert_eq!(feb.closing_date, date("2028-02-29"));
         assert_eq!(feb.period_start, date("2028-02-01"));
-        let year = BillingPeriod::containing(date("2026-12-25"), 20, 20).unwrap();
+        let year = BillingPeriod::containing(
+            date("2026-12-25"),
+            20,
+            &DueRule::DaysAfterClose { days: 20 },
+        )
+        .unwrap();
         assert_eq!(year.closing_date, date("2027-01-20"));
         for (day, due) in [(0, 20), (32, 20), (20, 0), (20, 91)] {
-            assert!(BillingPeriod::containing(date("2026-11-13"), day, due).is_err());
+            assert!(
+                BillingPeriod::containing(
+                    date("2026-11-13"),
+                    day,
+                    &DueRule::DaysAfterClose { days: due }
+                )
+                .is_err()
+            );
         }
     }
 
@@ -851,7 +942,8 @@ mod tests {
         let mut settings = settings();
         settings.closing_day = 29;
         let purchase = date("2027-01-15");
-        let period = BillingPeriod::containing(purchase, 29, 20).unwrap();
+        let period =
+            BillingPeriod::containing(purchase, 29, &DueRule::DaysAfterClose { days: 20 }).unwrap();
         let mut input = PlanInput {
             installment_count: 3,
             first_billing_date: Some(date("2027-01-30")),
@@ -867,9 +959,13 @@ mod tests {
         let closing: Vec<_> = schedule
             .iter()
             .map(|i| {
-                BillingPeriod::containing(i.scheduled_billing_date, 29, 20)
-                    .unwrap()
-                    .closing_date
+                BillingPeriod::containing(
+                    i.scheduled_billing_date,
+                    29,
+                    &DueRule::DaysAfterClose { days: 20 },
+                )
+                .unwrap()
+                .closing_date
             })
             .collect();
         assert_eq!(
@@ -880,7 +976,12 @@ mod tests {
 
     #[test]
     fn overdue_requires_positive_remainder_after_due_date() {
-        let p = BillingPeriod::containing(date("2026-11-13"), 20, 20).unwrap();
+        let p = BillingPeriod::containing(
+            date("2026-11-13"),
+            20,
+            &DueRule::DaysAfterClose { days: 20 },
+        )
+        .unwrap();
         assert!(!p.is_overdue(date("2026-12-10"), &money("1")));
         assert!(p.is_overdue(date("2026-12-11"), &money("1")));
         assert!(!p.is_overdue(date("2026-12-11"), &money("0")));
@@ -924,7 +1025,12 @@ mod tests {
 
     #[test]
     fn schedule_validates_versions_period_and_allows_delay() {
-        let p = BillingPeriod::containing(date("2026-11-13"), 20, 20).unwrap();
+        let p = BillingPeriod::containing(
+            date("2026-11-13"),
+            20,
+            &DueRule::DaysAfterClose { days: 20 },
+        )
+        .unwrap();
         let mut input = PlanInput {
             installment_count: 3,
             first_billing_date: Some(date("2026-12-20")),
@@ -976,5 +1082,53 @@ mod tests {
             ),
             Err(CardError::ClosedPeriod)
         );
+    }
+
+    #[test]
+    fn fixed_monthly_due_rules_clamp_and_recover_without_changing_period_membership() {
+        let rule = DueRule::DayOfMonth {
+            day: 31,
+            month_offset: 1,
+        };
+        for (closing, expected) in [
+            ("2027-01-20", "2027-02-28"),
+            ("2028-01-20", "2028-02-29"),
+            ("2027-02-20", "2027-03-31"),
+            ("2026-12-20", "2027-01-31"),
+        ] {
+            let fixed = BillingPeriod::containing(date(closing), 20, &rule).unwrap();
+            let old =
+                BillingPeriod::containing(date(closing), 20, &DueRule::DaysAfterClose { days: 15 })
+                    .unwrap();
+            assert_eq!(fixed.due_date, date(expected));
+            assert_eq!(
+                (fixed.period_start, fixed.period_end_exclusive),
+                (old.period_start, old.period_end_exclusive)
+            );
+        }
+        assert_eq!(
+            DueRule::DayOfMonth {
+                day: 20,
+                month_offset: 0
+            }
+            .due_date(date("2027-02-05"))
+            .unwrap(),
+            date("2027-02-20")
+        );
+        for (closing, day, month_offset) in [
+            (28, 31, 0),
+            (20, 20, 0),
+            (20, 19, 0),
+            (5, 0, 1),
+            (5, 32, 1),
+            (5, 20, 2),
+        ] {
+            assert!(
+                DueRule::DayOfMonth { day, month_offset }
+                    .validate(closing)
+                    .is_err()
+            );
+        }
+        assert!(rule.due_date(NaiveDate::MAX).is_err());
     }
 }

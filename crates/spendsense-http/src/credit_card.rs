@@ -19,6 +19,10 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/v1/accounts/{accountId}/credit-card-summary", get(summary))
         .route(
+            "/v1/statements/{statementId}/payment-preview",
+            post(payment_preview),
+        )
+        .route(
             "/v1/accounts/{accountId}/installment-forecast",
             get(forecast),
         )
@@ -54,16 +58,48 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         )
 }
 
+#[derive(Clone, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum DueRuleDto {
+    DaysAfterClose { days: u16 },
+    DayOfMonth { day: u8, month_offset: u8 },
+}
+impl From<DueRuleDto> for DueRule {
+    fn from(value: DueRuleDto) -> Self {
+        match value {
+            DueRuleDto::DaysAfterClose { days } => Self::DaysAfterClose { days },
+            DueRuleDto::DayOfMonth { day, month_offset } => Self::DayOfMonth { day, month_offset },
+        }
+    }
+}
+impl From<DueRule> for DueRuleDto {
+    fn from(value: DueRule) -> Self {
+        match value {
+            DueRule::DaysAfterClose { days } => Self::DaysAfterClose { days },
+            DueRule::DayOfMonth { day, month_offset } => Self::DayOfMonth { day, month_offset },
+        }
+    }
+}
 #[derive(Clone, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CardSettingsInput {
     pub credit_limit: Option<String>,
     pub closing_day: u8,
-    pub due_days_after_close: u16,
+    #[serde(default)]
+    #[schema(value_type=u16, required=false)]
+    pub due_days_after_close: Input<u16>,
+    #[serde(default)]
+    #[schema(value_type=DueRuleDto, required=false)]
+    pub due_rule: Input<DueRuleDto>,
     pub billing_timezone: String,
 }
 impl CardSettingsInput {
     pub(crate) fn settings(&self) -> Result<CardSettings, CardError> {
+        let due_rule = match (&self.due_rule, &self.due_days_after_close) {
+            (Input::Value(rule), Input::Missing) => rule.clone().into(),
+            (Input::Missing, Input::Value(days)) => DueRule::DaysAfterClose { days: *days },
+            _ => return Err(CardError::InvalidInput),
+        };
         let result = CardSettings {
             credit_limit: self
                 .credit_limit
@@ -72,7 +108,7 @@ impl CardSettingsInput {
                 .transpose()
                 .map_err(|_| CardError::InvalidInput)?,
             closing_day: self.closing_day,
-            due_days_after_close: self.due_days_after_close,
+            due_rule,
             billing_timezone: self.billing_timezone.clone(),
             version: 1,
         };
@@ -84,7 +120,8 @@ impl CardSettingsInput {
 pub(crate) struct CardSettingsResponse {
     pub credit_limit: Option<String>,
     pub closing_day: u8,
-    pub due_days_after_close: u16,
+    pub due_days_after_close: Option<u16>,
+    pub due_rule: DueRuleDto,
     pub billing_timezone: String,
     pub version: i64,
 }
@@ -93,7 +130,11 @@ impl From<CardSettings> for CardSettingsResponse {
         Self {
             credit_limit: v.credit_limit.map(|n| n.normalized().to_plain_string()),
             closing_day: v.closing_day,
-            due_days_after_close: v.due_days_after_close,
+            due_days_after_close: match v.due_rule {
+                DueRule::DaysAfterClose { days } => Some(days),
+                _ => None,
+            },
+            due_rule: v.due_rule.into(),
             billing_timezone: v.billing_timezone,
             version: v.version,
         }
@@ -430,7 +471,7 @@ fn installment_response(
     let period = BillingPeriod::containing(
         v.scheduled_billing_date,
         settings.closing_day,
-        settings.due_days_after_close,
+        &settings.due_rule,
     )?;
     Ok(InstallmentResponse {
         id,
@@ -882,6 +923,98 @@ pub(crate) async fn close_statement(
     let sid = path_id(&raw, id.clone())?;
     let result = cards
         .close_statement(profile.user.id, sid, body.expected_version)
+        .await
+        .map_err(|e| map_error(e, id))?;
+    Ok(Json(DataEnvelope {
+        data: result.into(),
+    }))
+}
+
+#[derive(Clone, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PaymentPreviewRequest {
+    source_account_id: i64,
+    amount: String,
+    transfer_date: String,
+}
+impl PaymentPreviewRequest {
+    fn input(&self, statement_id: i64) -> Result<PaymentPreviewInput, CardError> {
+        let amount = parse_money(&self.amount).map_err(|_| CardError::InvalidInput)?;
+        spendsense_app::transaction::validate_amount(&amount, 4)
+            .map_err(|_| CardError::InvalidInput)?;
+        if self.source_account_id <= 0 {
+            return Err(CardError::InvalidInput);
+        }
+        Ok(PaymentPreviewInput {
+            statement_id,
+            source_account_id: self.source_account_id,
+            amount,
+            transfer_date: crate::transaction::date(&self.transfer_date)
+                .map_err(|_| CardError::InvalidInput)?,
+        })
+    }
+}
+impl ValidateInput for PaymentPreviewRequest {
+    fn validate(&self) -> Vec<FieldError> {
+        if self.input(1).is_ok() {
+            vec![]
+        } else {
+            invalid_fields()
+        }
+    }
+}
+#[derive(Serialize, utoipa::ToSchema)]
+pub(crate) struct PaymentPreviewResponse {
+    source_account_id: i64,
+    destination_account_id: i64,
+    currency_id: i64,
+    currency_code: String,
+    decimal_places: i16,
+    source_balance_after: String,
+    destination_balance_after: String,
+    allocation_amount: String,
+    remaining_payment_after: String,
+    statement_version: i64,
+    calculated_at: String,
+}
+impl From<PaymentPreview> for PaymentPreviewResponse {
+    fn from(v: PaymentPreview) -> Self {
+        Self {
+            source_account_id: v.source_account_id,
+            destination_account_id: v.destination_account_id,
+            currency_id: v.currency_id,
+            currency_code: v.currency_code,
+            decimal_places: v.decimal_places,
+            source_balance_after: v.source_balance_after.normalized().to_plain_string(),
+            destination_balance_after: v.destination_balance_after.normalized().to_plain_string(),
+            allocation_amount: v.allocation_amount.normalized().to_plain_string(),
+            remaining_payment_after: v.remaining_payment_after.normalized().to_plain_string(),
+            statement_version: v.statement_version,
+            calculated_at: v.calculated_at.to_rfc3339(),
+        }
+    }
+}
+#[utoipa::path(post,path="/v1/statements/{statementId}/payment-preview",tag="Credit cards",security(("bearer_auth"=[])),
+    params(("statementId"=i64,Path,description="Owned closed statement ID")),request_body=PaymentPreviewRequest,
+    description="Read-only snapshot of same-currency payment effects. Does not reserve funds, create receipts or move money. Negative source balances are permitted. Payment revalidates eligibility at commit time; preview balances may change.",
+    responses((status=200,description="Payment effects at the calculation instant",body=DataEnvelope<PaymentPreviewResponse>),
+    (status=400,description="Invalid fields, amount or date",body=crate::error::ErrorEnvelope),
+    (status=401,description="unauthorized",body=crate::error::ErrorEnvelope),
+    (status=403,description="profile_required",body=crate::error::ErrorEnvelope),
+    (status=404,description="not_found",body=crate::error::ErrorEnvelope),
+    (status=409,description="payment_allocation_conflict or card_lifecycle_conflict",body=crate::error::ErrorEnvelope),
+    (status=500,description="internal_error",body=crate::error::ErrorEnvelope)))]
+pub(crate) async fn payment_preview(
+    Extension(cards): Extension<Arc<dyn CardStore>>,
+    Extension(id): Extension<RequestId>,
+    Extension(profile): Extension<AuthenticatedProfile>,
+    Path(raw): Path<String>,
+    ValidatedJson(body): ValidatedJson<PaymentPreviewRequest>,
+) -> Result<Json<DataEnvelope<PaymentPreviewResponse>>, ApiError> {
+    let resource = path_id(&raw, id.clone())?;
+    let input = body.input(resource).map_err(|e| map_error(e, id.clone()))?;
+    let result = cards
+        .payment_preview(profile.user.id, input)
         .await
         .map_err(|e| map_error(e, id))?;
     Ok(Json(DataEnvelope {
@@ -1489,7 +1622,7 @@ mod tests {
         CardSettings {
             credit_limit: Some(20000.into()),
             closing_day: 20,
-            due_days_after_close: 20,
+            due_rule: spendsense_app::credit_card::DueRule::DaysAfterClose { days: 20 },
             billing_timezone: "America/Mexico_City".into(),
             version: 1,
         }
@@ -1510,10 +1643,18 @@ mod tests {
             let mut next = self.statement(owner, 82).await?;
             next.statement_total = 300.into();
             next.remaining_payment = Some(300.into());
-            next.period = BillingPeriod::containing("2025-01-15".parse().unwrap(), 20, 20)?;
+            next.period = BillingPeriod::containing(
+                "2025-01-15".parse().unwrap(),
+                20,
+                &spendsense_app::credit_card::DueRule::DaysAfterClose { days: 20 },
+            )?;
             let mut open = self.statement(owner, 81).await?;
             open.statement_total = 1300.into();
-            open.period = BillingPeriod::containing("2025-03-15".parse().unwrap(), 20, 20)?;
+            open.period = BillingPeriod::containing(
+                "2025-03-15".parse().unwrap(),
+                20,
+                &spendsense_app::credit_card::DueRule::DaysAfterClose { days: 20 },
+            )?;
             Ok(CardSummary {
                 account_id: input.account_id,
                 currency_id: 2,
@@ -1573,7 +1714,11 @@ mod tests {
                     let prior = month.checked_sub_months(chrono::Months::new(1)).unwrap();
                     vec![ForecastBill {
                         statement_id: if n == 1 { Some(81) } else { None },
-                        period: BillingPeriod::containing(prior, 20, 20)?,
+                        period: BillingPeriod::containing(
+                            prior,
+                            20,
+                            &spendsense_app::credit_card::DueRule::DaysAfterClose { days: 20 },
+                        )?,
                         scheduled_principal: 1300.into(),
                         installment_count: 2,
                     }]
@@ -1602,6 +1747,32 @@ mod tests {
             })
         }
 
+        async fn payment_preview(
+            &self,
+            owner: i64,
+            input: PaymentPreviewInput,
+        ) -> Result<PaymentPreview, CardError> {
+            let bill = self.statement(owner, input.statement_id).await?;
+            if input.source_account_id != 8 {
+                return Err(CardError::NotFound);
+            }
+            if bill.status != StatementStatus::Closed || input.amount > 3800 {
+                return Err(CardError::AllocationConflict);
+            }
+            Ok(PaymentPreview {
+                source_account_id: 8,
+                destination_account_id: 7,
+                currency_id: 2,
+                currency_code: "MXN".into(),
+                decimal_places: 2,
+                source_balance_after: bigdecimal::BigDecimal::from(10000) - &input.amount,
+                destination_balance_after: bigdecimal::BigDecimal::from(-3800) + &input.amount,
+                remaining_payment_after: bigdecimal::BigDecimal::from(3800) - &input.amount,
+                allocation_amount: input.amount,
+                statement_version: bill.version,
+                calculated_at: "2026-11-16T12:00:00Z".parse().unwrap(),
+            })
+        }
         async fn pay_statement(
             &self,
             owner: i64,
@@ -1717,7 +1888,11 @@ mod tests {
                 account_id: 7,
                 currency_id: 2,
                 currency_code: "MXN".into(),
-                period: BillingPeriod::containing("2025-02-15".parse().unwrap(), 20, 20)?,
+                period: BillingPeriod::containing(
+                    "2025-02-15".parse().unwrap(),
+                    20,
+                    &spendsense_app::credit_card::DueRule::DaysAfterClose { days: 20 },
+                )?,
                 billing_timezone: "America/Mexico_City".into(),
                 status: if closed {
                     StatementStatus::Closed
@@ -1810,11 +1985,7 @@ mod tests {
         ) -> Result<InstallmentPreview, CardError> {
             let settings = self.settings(owner, input.account_id).await?;
             let date = input.transaction_date.date_naive();
-            let period = BillingPeriod::containing(
-                date,
-                settings.closing_day,
-                settings.due_days_after_close,
-            )?;
+            let period = BillingPeriod::containing(date, settings.closing_day, &settings.due_rule)?;
             let installments =
                 build_schedule(&input.amount, 2, &input.plan, &settings, date, &period)?;
             let balance = bigdecimal::BigDecimal::from(-19500);
@@ -1839,11 +2010,7 @@ mod tests {
             }
             let settings = self.settings(owner, 7).await?;
             let date = "2026-11-15".parse().unwrap();
-            let period = BillingPeriod::containing(
-                date,
-                settings.closing_day,
-                settings.due_days_after_close,
-            )?;
+            let period = BillingPeriod::containing(date, settings.closing_day, &settings.due_rule)?;
             let summary = PlanSummary {
                 id,
                 installment_count: 12,
@@ -2097,6 +2264,13 @@ mod tests {
         let mut cases = vec![];
         for (name, method, path, body, key) in [
             (
+                "payment_preview",
+                "POST",
+                "/v1/statements/82/payment-preview",
+                r#"{"source_account_id":8,"amount":"2000","transfer_date":"2025-02-10T12:00:00Z"}"#,
+                None,
+            ),
+            (
                 "card_settings",
                 "GET",
                 "/v1/accounts/7/credit-card-settings",
@@ -2229,6 +2403,15 @@ mod tests {
         cases.push(serde_json::json!({"name":"zero_debt_card_create","verification":"serialized_dto","method":"POST","path":"/v1/accounts","idempotency_key":"new-card",
             "request":{"name":"Travel","account_type_id":10,"currencies":[{"currency_id":2,"is_primary":true}],"credit_card_settings":{"credit_limit":"20000","closing_day":20,"due_days_after_close":20,"billing_timezone":"America/Mexico_City"}},"status":201,
             "response":serde_json::to_value(DataEnvelope {data:crate::account::AccountResponse::from(account)}).unwrap()}));
+        let fixed = CardSettings {
+            due_rule: DueRule::DayOfMonth {
+                day: 5,
+                month_offset: 1,
+            },
+            ..initial()
+        };
+        cases.push(serde_json::json!({"name":"fixed_day_card_settings","verification":"serialized_dto","method":"GET","path":"/v1/accounts/7/credit-card-settings","request":null,"status":200,
+            "response":serde_json::to_value(DataEnvelope { data: CardSettingsResponse::from(fixed) }).unwrap()}));
         let transaction = Transaction {
             id: 101,
             transfer_id: None,
@@ -2414,6 +2597,46 @@ mod tests {
                 assert!(op["responses"][status].is_object());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn payment_preview_is_keyless_validated_and_documented() {
+        let body =
+            r#"{"source_account_id":8,"amount":"2000","transfer_date":"2025-02-10T12:00:00Z"}"#;
+        let (status, value) =
+            request(app(), "POST", "/v1/statements/82/payment-preview", body).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(value["data"]["source_balance_after"], "8000");
+        assert_eq!(value["data"]["destination_balance_after"], "-1800");
+        assert_eq!(value["data"]["remaining_payment_after"], "1800");
+        for bad in [
+            body.replace("2000", "-1"),
+            body.replace("2000", "0"),
+            body.replace("2000", "4000"),
+            body.replace(":8,", ":0,"),
+            body.replace("Z\"", "\""),
+            body.replace("}", ",\"expected_version\":3}"),
+        ] {
+            let (status, _) =
+                request(app(), "POST", "/v1/statements/82/payment-preview", &bad).await;
+            assert!(status == StatusCode::BAD_REQUEST || status == StatusCode::CONFLICT);
+        }
+        assert_eq!(
+            request(app(), "POST", "/v1/statements/81/payment-preview", body)
+                .await
+                .0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            request(app(), "POST", "/v1/statements/999/payment-preview", body)
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+        let (_, spec) = request(app(), "GET", "/openapi.json", "").await;
+        let op = &spec["paths"]["/v1/statements/{statementId}/payment-preview"]["post"];
+        assert_eq!(op["security"], serde_json::json!([{"bearer_auth": []}]));
+        assert_eq!(op["parameters"].as_array().unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -2877,4 +3100,41 @@ pub(crate) async fn credit_preview(
     Ok(Json(DataEnvelope {
         data: result.into(),
     }))
+}
+
+#[cfg(test)]
+#[test]
+fn due_rule_input_accepts_one_representation_and_rejects_invalid_variants() {
+    let input = |extra: &str| {
+        format!("{{\"closing_day\":20,\"billing_timezone\":\"America/Mexico_City\",{extra}}}")
+    };
+    for extra in [
+        r#""due_days_after_close":15"#,
+        r#""due_rule":{"type":"days_after_close","days":15}"#,
+        r#""due_rule":{"type":"day_of_month","day":5,"month_offset":1}"#,
+    ] {
+        let v: CardSettingsInput = serde_json::from_str(&input(extra)).unwrap();
+        assert!(v.settings().is_ok());
+    }
+    for extra in [
+        r#""due_rule":{"type":"days_after_close","days":0}"#,
+        r#""due_rule":{"type":"day_of_month","day":20,"month_offset":0}"#,
+        r#""due_days_after_close":15,"due_rule":{"type":"days_after_close","days":15}"#,
+    ] {
+        let v: CardSettingsInput = serde_json::from_str(&input(extra)).unwrap();
+        assert!(v.settings().is_err());
+    }
+    for extra in [
+        r#""due_rule":null"#,
+        r#""due_days_after_close":null"#,
+        r#""due_rule":{"type":"day_of_month","day":5,"month_offset":1,"days":15}"#,
+    ] {
+        assert!(serde_json::from_str::<CardSettingsInput>(&input(extra)).is_err());
+    }
+    assert!(
+        serde_json::from_str::<CardSettingsInput>(r#"{"closing_day":20,"billing_timezone":"UTC"}"#)
+            .unwrap()
+            .settings()
+            .is_err()
+    );
 }

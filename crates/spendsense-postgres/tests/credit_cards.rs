@@ -268,7 +268,7 @@ fn configured_options(key: &str) -> spendsense_app::account::AccountCreateOption
         card_settings: Some(spendsense_app::credit_card::CardSettings {
             credit_limit: Some(BigDecimal::from(20000)),
             closing_day: 20,
-            due_days_after_close: 20,
+            due_rule: spendsense_app::credit_card::DueRule::DaysAfterClose { days: 20 },
             billing_timezone: "America/Mexico_City".into(),
             version: 1,
         }),
@@ -349,7 +349,7 @@ async fn configured_create_replays_original_settings_and_rolls_back_failed_inten
     assert_eq!(
         svc.create_configured(user, "Invalid", None, kind, &positions, invalid)
             .await,
-        Err(spendsense_app::account::AccountError::CardConfiguration)
+        Err(spendsense_app::account::AccountError::BillingTimezoneUnavailable)
     );
     let count: i64 =
         sqlx::query_scalar("SELECT count(*) FROM account_create_receipt WHERE user_id=$1")
@@ -707,4 +707,271 @@ async fn all_card_migrations_preserve_populated_transfers_tombstones_and_receipt
             .balance,
         BigDecimal::from(20)
     );
+}
+
+#[sqlx::test(migrations = false)]
+async fn due_rules_match_sql_preserve_replays_and_reject_calendar_edits(pool: PgPool) {
+    use spendsense_app::credit_card::{BillingPeriod, DueRule};
+    let db = Arc::new(Postgres::from_pool(pool.clone()));
+    db.migrate().await.unwrap();
+    let user = owner(&db).await;
+    let kind: i64 =
+        sqlx::query_scalar("SELECT id FROM account_type WHERE category='credit' LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let svc = Accounts::new(db.clone());
+    let positions = [CurrencySetup::zero(2, true)];
+    let mut options = configured_options("fixed-card");
+    options.card_settings.as_mut().unwrap().due_rule = DueRule::DayOfMonth {
+        day: 31,
+        month_offset: 1,
+    };
+    let created = svc
+        .create_configured(user, "Fixed card", None, kind, &positions, options.clone())
+        .await
+        .unwrap();
+    let settings = created.credit_card_settings.as_ref().unwrap();
+    assert_eq!(
+        settings.due_rule,
+        DueRule::DayOfMonth {
+            day: 31,
+            month_offset: 1
+        }
+    );
+    let stored: (chrono::NaiveDate, chrono::NaiveDate) = sqlx::query_as(
+        "SELECT closing_date,due_date FROM credit_card_statement WHERE account_id=$1",
+    )
+    .bind(created.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(settings.due_rule.due_date(stored.0).unwrap(), stored.1);
+    sqlx::query("UPDATE credit_card_settings SET credit_limit=19000 WHERE account_id=$1")
+        .bind(created.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let replay = svc
+        .create_configured(user, "Fixed card", None, kind, &positions, options.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        replay.credit_card_settings.unwrap().credit_limit,
+        Some(BigDecimal::from(20000))
+    );
+    options.card_settings.as_mut().unwrap().due_rule = DueRule::DayOfMonth {
+        day: 5,
+        month_offset: 1,
+    };
+    assert!(
+        svc.create_configured(user, "Fixed card", None, kind, &positions, options)
+            .await
+            .is_err()
+    );
+    let e = sqlx::query("UPDATE credit_card_settings SET due_day_of_month=5 WHERE account_id=$1")
+        .bind(created.id)
+        .execute(&pool)
+        .await
+        .unwrap_err();
+    assert_eq!(constraint(&e), Some("card_calendar_immutable"));
+    for year in [2027, 2028] {
+        for month in 1..=12 {
+            for close_day in [1, 5, 20, 27, 28, 29, 30, 31] {
+                let local = chrono::NaiveDate::from_ymd_opt(year, month, 1).unwrap();
+                for rule in [
+                    DueRule::DaysAfterClose { days: 1 },
+                    DueRule::DaysAfterClose { days: 90 },
+                    DueRule::DayOfMonth {
+                        day: 5,
+                        month_offset: 1,
+                    },
+                    DueRule::DayOfMonth {
+                        day: 31,
+                        month_offset: 1,
+                    },
+                    DueRule::DayOfMonth {
+                        day: 31,
+                        month_offset: 0,
+                    },
+                ] {
+                    if rule.validate(close_day).is_err() {
+                        continue;
+                    }
+                    let period = BillingPeriod::containing(local, close_day, &rule).unwrap();
+                    let (tag, days, day, offset) = match rule {
+                        DueRule::DaysAfterClose { days } => {
+                            ("days_after_close", Some(days as i16), None, None)
+                        }
+                        DueRule::DayOfMonth { day, month_offset } => (
+                            "day_of_month",
+                            None,
+                            Some(day as i16),
+                            Some(month_offset as i16),
+                        ),
+                    };
+                    let sql: chrono::NaiveDate =
+                        sqlx::query_scalar("SELECT card_payment_due($1,$2,$3,$4,$5)")
+                            .bind(period.closing_date)
+                            .bind(tag)
+                            .bind(days)
+                            .bind(day)
+                            .bind(offset)
+                            .fetch_one(&pool)
+                            .await
+                            .unwrap();
+                    assert_eq!(period.due_date, sql);
+                }
+            }
+        }
+    }
+    for (tag, days, day, offset) in [
+        ("unknown", Some(15i16), None, None),
+        ("days_after_close", None, None, None),
+        ("days_after_close", Some(15), Some(5i16), Some(1i16)),
+        ("day_of_month", None, None, Some(1)),
+        ("day_of_month", Some(15), Some(5), Some(1)),
+        ("day_of_month", None, Some(31), None),
+        ("day_of_month", None, Some(20), Some(0)),
+    ] {
+        let mut tx = pool.begin().await.unwrap();
+        let invalid = insert_card(&mut tx, user, None).await;
+        let err = sqlx::query("INSERT INTO credit_card_settings(account_id,closing_day,due_date_rule,due_days_after_close,due_day_of_month,due_month_offset,billing_timezone) VALUES($1,20,$2,$3,$4,$5,'UTC')")
+            .bind(invalid).bind(tag).bind(days).bind(day).bind(offset).execute(&mut *tx).await.unwrap_err();
+        assert_eq!(constraint(&err), Some("card_due_rule"));
+        tx.rollback().await.unwrap();
+    }
+    for (tag, days, day, offset) in [
+        ("unknown", None, None, None),
+        ("days_after_close", None, None, None),
+        ("days_after_close", Some(0i16), None, None),
+        ("day_of_month", None, None, Some(1i16)),
+        ("day_of_month", None, Some(31i16), None),
+        ("day_of_month", None, Some(31), Some(0)),
+    ] {
+        assert!(
+            sqlx::query("SELECT card_payment_due('2027-02-28'::date,$1,$2,$3,$4)")
+                .bind(tag)
+                .bind(days)
+                .bind(day)
+                .bind(offset)
+                .execute(&pool)
+                .await
+                .is_err()
+        );
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn offered_timezones_are_authoritative_for_new_cards_but_preserve_history(pool: PgPool) {
+    use spendsense_app::{
+        account::AccountError, credit_card::CardStore, reference_data::TIMEZONES,
+    };
+    let db = Arc::new(Postgres::from_pool(pool.clone()));
+    db.migrate().await.unwrap();
+    let user = owner(&db).await;
+    let kind: i64 =
+        sqlx::query_scalar("SELECT id FROM account_type WHERE category='credit' LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let svc = Accounts::new(db.clone());
+    let positions = [CurrencySetup::zero(2, true)];
+    for zone in [
+        "Europe/London",
+        "UTC",
+        "US/Eastern",
+        "Invalid/Zone",
+        "",
+        " America/Mexico_City ",
+    ] {
+        let mut options = configured_options("rejected-zone");
+        options.card_settings.as_mut().unwrap().billing_timezone = zone.into();
+        let result = svc
+            .create_configured(user, "Rejected", None, kind, &positions, options)
+            .await;
+        assert!(
+            matches!(
+                result,
+                Err(AccountError::BillingTimezoneUnavailable | AccountError::CardConfiguration)
+            ),
+            "{zone}: {result:?}"
+        );
+        let counts: (i64,i64,i64,i64,i64) = sqlx::query_as("SELECT (SELECT count(*) FROM account), (SELECT count(*) FROM account_currency), (SELECT count(*) FROM credit_card_settings), (SELECT count(*) FROM financial_transaction), (SELECT count(*) FROM account_create_receipt)")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(counts, (0, 0, 0, 0, 0), "{zone}");
+    }
+    // All offered IDs must be accepted by the deployed PostgreSQL timezone database.
+    for (index, &(zone, _, _)) in TIMEZONES.iter().enumerate() {
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_timezone_names WHERE name=$1)")
+                .bind(zone)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(exists, "{zone}");
+        let mut options = configured_options(&format!("timezone-{index}"));
+        options.card_settings.as_mut().unwrap().billing_timezone = zone.into();
+        let card = svc
+            .create_configured(user, zone, None, kind, &positions, options.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            card.credit_card_settings.as_ref().unwrap().billing_timezone,
+            zone
+        );
+        assert_eq!(
+            svc.create_configured(user, zone, None, kind, &positions, options)
+                .await
+                .unwrap(),
+            card
+        );
+    }
+    // Seed a pre-catalog saved card through the existing schema; API reads retain it.
+    let mut tx = pool.begin().await.unwrap();
+    let historic = insert_card(&mut tx, user, Some("Europe/London")).await;
+    tx.commit().await.unwrap();
+    assert_eq!(
+        db.get(user, historic)
+            .await
+            .unwrap()
+            .unwrap()
+            .credit_card_settings
+            .unwrap()
+            .billing_timezone,
+        "Europe/London"
+    );
+    assert_eq!(
+        db.settings(user, historic).await.unwrap().billing_timezone,
+        "Europe/London"
+    );
+    // A pre-catalog completed receipt is a historical fixture, not a new selection.
+    sqlx::query("UPDATE account_create_receipt SET request=replace(request::text,'America/Mexico_City','Europe/London')::jsonb,snapshot=replace(snapshot::text,'America/Mexico_City','Europe/London')::jsonb WHERE user_id=$1 AND key='timezone-0'")
+        .bind(user).execute(&pool).await.unwrap();
+    let mut historical_options = configured_options("timezone-0");
+    historical_options
+        .card_settings
+        .as_mut()
+        .unwrap()
+        .billing_timezone = "Europe/London".into();
+    let replay = svc
+        .create_configured(
+            user,
+            "Europe/London",
+            None,
+            kind,
+            &positions,
+            historical_options,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        replay.credit_card_settings.unwrap().billing_timezone,
+        "Europe/London"
+    );
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM account")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, TIMEZONES.len() as i64 + 1);
 }

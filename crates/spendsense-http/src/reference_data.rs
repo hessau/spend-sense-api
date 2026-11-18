@@ -80,6 +80,36 @@ pub(crate) async fn account_types(
     Ok(Json(DataEnvelope { data }))
 }
 
+#[derive(Serialize, utoipa::ToSchema)]
+pub(crate) struct TimezoneResponse {
+    id: &'static str,
+    name: &'static str,
+    country_code: &'static str,
+}
+
+#[utoipa::path(get, path="/v1/timezones", tag="Reference data",
+    security(("bearer_auth"=[])),
+    description="Available billing timezone IDs for Mexico and the 50 US states plus DC. New card selections must use an exact returned ID. Static catalog ordered by country and region; no database reads or writes in this handler.",
+    responses(
+        (status=200, description="Available billing timezones", body=DataEnvelope<Vec<TimezoneResponse>>),
+        (status=401, description="unauthorized", body=crate::error::ErrorEnvelope),
+        (status=403, description="profile_required", body=crate::error::ErrorEnvelope)
+    ))]
+pub(crate) async fn timezones(
+    Extension(_profile): Extension<AuthenticatedProfile>,
+) -> Json<DataEnvelope<Vec<TimezoneResponse>>> {
+    Json(DataEnvelope {
+        data: spendsense_app::reference_data::TIMEZONES
+            .iter()
+            .map(|&(id, name, country_code)| TimezoneResponse {
+                id,
+                name,
+                country_code,
+            })
+            .collect(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,6 +121,26 @@ mod tests {
         identity::{Identity, User},
         reference_data::{ReferenceData, ReferenceDataError, ReferenceDataStore},
     };
+
+    #[tokio::test]
+    async fn timezone_options_match_the_shared_catalog_for_both_users() {
+        let first = timezones(Extension(profile(1))).await;
+        let second = timezones(Extension(profile(2))).await;
+        let value = serde_json::to_value(first.0).unwrap();
+        assert_eq!(value, serde_json::to_value(second.0).unwrap());
+        assert_eq!(value["data"].as_array().unwrap().len(), 41);
+        for (row, &(id, name, country)) in value["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(spendsense_app::reference_data::TIMEZONES)
+        {
+            assert_eq!(
+                row,
+                &serde_json::json!({"id": id, "name": name, "country_code": country})
+            );
+        }
+    }
 
     struct Ready;
 
