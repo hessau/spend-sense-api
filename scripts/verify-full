@@ -31,7 +31,8 @@ fi
 if ! size=$(./scripts/pr-size "$base" 2>/dev/null); then
   skip "Size" "cannot compare with $base; run git fetch"
 elif [ "$size" -gt 800 ]; then
-  echo "  WARNING  Size: $size changed lines since $base, over 800. Split it into a stack."
+  echo "  FAIL     Size: $size changed lines since $base, over 800. Split it into a stack, or set BASE to the branch below this one."
+  failed=$((failed + 1))
 else
   echo "  ok       Size: $size of 800 changed lines since $base"
 fi

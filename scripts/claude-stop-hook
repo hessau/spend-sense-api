@@ -8,14 +8,9 @@ state=$(git rev-parse --absolute-git-dir 2>/dev/null) || exit 0
 session=$(printf '%s' "$input" | sed -nE 's/.*"session_id" *: *"([A-Za-z0-9-]+)".*/\1/p')
 blocks="$state/verify-blocks-${session:-unknown}"
 
-# Nothing uncommitted, and the commit is already on GitHub: it was checked before the push.
-if [ -z "$(git status --porcelain)" ] && [ -n "$(git branch -r --contains HEAD 2>/dev/null)" ]; then
-  rm -f "$blocks"; exit 0
-fi
-
-# Skip when these exact files already passed.
-now=$({ git rev-parse HEAD; git diff HEAD --binary; git ls-files -z --others --exclude-standard | xargs -0 shasum; } 2>/dev/null | shasum | cut -d' ' -f1)
-if [ "$(cat "$state/verify-passed" 2>/dev/null)" = "$now" ]; then rm -f "$blocks"; exit 0; fi
+# Skip only when these exact files already passed. Being on GitHub proves nothing: a push can skip the checks.
+now=$({ git rev-parse HEAD; git diff HEAD --binary; git ls-files --others --exclude-standard; git ls-files --others --exclude-standard | git hash-object --stdin-paths; } 2>/dev/null | git hash-object --stdin)
+if [ -n "$now" ] && [ "$(cat "$state/verify-passed" 2>/dev/null)" = "$now" ]; then rm -f "$blocks"; exit 0; fi
 
 if output=$(./scripts/verify 2>&1); then
   echo "$now" >"$state/verify-passed"; rm -f "$blocks"; exit 0
