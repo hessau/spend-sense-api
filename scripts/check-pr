@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Checks the rules a pull request must follow: its size, and a plan for risky changes.
+# Usage: PR_BODY="<description>" ./scripts/check-pr <base> [head]
+set -eu -o pipefail
+cd "$(dirname "$0")/.."
+base=$1 head=${2:-HEAD}
+limit=800
+failed=0
+
+size=$(./scripts/pr-size "$base" "$head")
+if [ "$size" -gt "$limit" ]; then
+  echo "  FAIL  Size: $size changed lines, over the limit of $limit."
+  echo "        Split it into a stack of smaller PRs. The owner can overrule this when splitting would make it harder to understand."
+  failed=1
+else
+  echo "  ok    Size: $size of $limit changed lines"
+fi
+
+# Changes here need a plan file. Add a path when a new place starts holding business rules.
+needs_plan=$(git diff --name-only --no-renames "$base...$head" -- crates/spendsense-domain crates/spendsense-postgres/migrations)
+if [ -z "$needs_plan" ]; then
+  echo "  ok    Plan: not needed"
+else
+  plan=""
+  for path in $(printf '%s' "${PR_BODY:-}" | grep -oE 'docs/exec-plans/(active|completed)/[A-Za-z0-9._-]+\.md' | sort -u || true); do
+    if git cat-file -e "$head:$path" 2>/dev/null; then plan=$path; break; fi
+  done
+  if [ -n "$plan" ]; then
+    echo "  ok    Plan: $plan"
+  else
+    echo "  FAIL  Plan: these files need a plan, and the description does not name one that exists in this branch:"
+    printf '%s\n' "$needs_plan" | sed 's/^/          /'
+    echo "        Write it in docs/exec-plans/active/ (see docs/PLANS.md) and put its path in the PR description."
+    failed=1
+  fi
+fi
+exit "$failed"

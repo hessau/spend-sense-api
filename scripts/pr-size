@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Prints how many changed lines a branch adds up to for review.
+# Lock files, generated files and code moved without edits do not count.
+# Usage: ./scripts/pr-size <base> [head]
+set -eu -o pipefail
+cd "$(dirname "$0")/.."
+base=$1 head=${2:-HEAD}
+
+# Git marks moved blocks with their own colors, so count only the plain added and removed lines.
+esc=$(printf '\033')
+git -c color.diff.old=red -c color.diff.new=green \
+  -c color.diff.oldMoved=magenta -c color.diff.newMoved=cyan \
+  -c color.diff.meta=bold -c color.diff.whitespace=normal \
+  diff --no-ext-diff --color=always --color-moved=blocks --color-moved-ws=ignore-all-space \
+  --find-renames --unified=0 "$base...$head" -- . \
+  ':(exclude)*.lock' |
+  { grep -cE "^${esc}\[3[12]m[+-]" || true; }

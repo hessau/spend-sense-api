@@ -4,3 +4,17 @@
 - `./scripts/setup-hooks` makes `verify` run before each push. Run it once after cloning.
 
 Install the spelling checker with `brew install typos-cli`. If it reports a word that is correct, add that word to `_typos.toml` under `[default.extend-words]`.
+
+# Pull request checks
+
+| Check on GitHub | What it does | Blocks the merge |
+| --- | --- | --- |
+| Checks | Runs `verify` and the slower checks from a clean copy | Yes |
+| PR rules | Runs `./scripts/check-pr`: at most 800 changed lines, and a plan for risky changes | Yes |
+| Review (quality), Review (breaker) | Two Claude agents comment on the change | Not yet |
+
+`./scripts/pr-size origin/main` shows the size of your branch. Lock files, generated files and code moved without edits do not count.
+
+The owner can merge past a failed check from the pull request page. GitHub records it.
+
+The review agents need a `CLAUDE_CODE_OAUTH_TOKEN` repository secret. Create the token with `claude setup-token`, then store it with `gh secret set CLAUDE_CODE_OAUTH_TOKEN`. Without it the reviews fail and say so.

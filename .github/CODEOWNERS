@@ -1,0 +1,22 @@
+# Protected files: a change here needs the owner's approval.
+# GitHub enforces this once "Require review from Code Owners" is on in the main ruleset.
+# That waits for Claude's own GitHub identity: nobody can approve their own pull request.
+
+# The checks themselves
+/.github/ @hessau
+/.githooks/ @hessau
+/.claude/ @hessau
+/scripts/ @hessau
+/_typos.toml @hessau
+/clippy.toml @hessau
+/rust-toolchain.toml @hessau
+
+# Business rules and the database
+/crates/spendsense-domain/ @hessau
+/crates/spendsense-postgres/migrations/ @hessau
+/crates/spendsense-postgres/tests/ @hessau
+
+# Sign-in and access
+/crates/spendsense-app/src/identity.rs @hessau
+/crates/spendsense-http/src/auth.rs @hessau
+/crates/spendsense-http/src/oidc.rs @hessau
