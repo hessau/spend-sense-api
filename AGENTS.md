@@ -39,6 +39,12 @@ Run `./scripts/verify`. It checks typos, formatting, Clippy and the tests that n
 
 Report what you ran and the result. Do not say something works if you did not run it.
 
+## Pull requests
+
+- Keep each one under 800 changed lines (`./scripts/pr-size origin/main`). Split larger work into a stack of about four small PRs, each built on the one before, and say where each one sits.
+- When a check asks for a plan, put the plan file's path in the PR description.
+- Two agents review every PR. Fix or answer each comment before merging. [How the checks work](scripts/README.md).
+
 ## Code rules
 
 - Target design: hexagonal architecture. Business rules belong in Rust, in one place; the database keeps data integrity only. The code is not fully there yet: some rules still live in SQL functions and triggers.

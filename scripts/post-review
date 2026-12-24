@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Posts one agent's review on the pull request. Used by .github/workflows/review.yml.
+# Fails when there is no complete review, so a crashed one never looks clean.
+set -eu -o pipefail
+
+if ! jq -e '(.summary | type == "string") and (.problems | type == "array")' <<<"${REVIEW:-}" >/dev/null 2>&1; then
+  echo "::error::The $AGENT review did not finish, so nothing was reviewed."
+  exit 1
+fi
+for secret in "${CLAUDE_TOKEN:-}" "${GH_TOKEN:-}"; do
+  if [ -n "$secret" ] && grep -qF -- "$secret" <<<"$REVIEW"; then
+    echo "::error::The $AGENT review contains a secret and was not posted. Replace the token."
+    exit 1
+  fi
+done
+
+count=$(jq '.problems | length' <<<"$REVIEW")
+elsewhere=""
+for ((i = 0; i < count; i++)); do
+  item=$(jq -c ".problems[$i]" <<<"$REVIEW")
+  # GitHub refuses a line that is not part of the diff; those go in the summary instead.
+  if ! jq --arg sha "$HEAD_SHA" --arg agent "$AGENT" \
+    '{commit_id: $sha, path, line, side: "RIGHT", body: "**\($agent):** \(.problem)"}' <<<"$item" |
+    gh api -X POST "repos/$REPO/pulls/$PR/comments" --input - >/dev/null 2>&1; then
+    elsewhere+=$(jq -r '"\n- `\(.path):\(.line)` \(.problem)"' <<<"$item")$'\n'
+  fi
+done
+
+jq -n --arg agent "$AGENT" --arg count "$count" --arg sha "${HEAD_SHA:0:7}" --arg more "$elsewhere" \
+  --arg summary "$(jq -r .summary <<<"$REVIEW")" \
+  '{body: "**\($agent) review of \($sha):** \($count) problem(s). \($summary)\n\($more)"}' |
+  gh api -X POST "repos/$REPO/issues/$PR/comments" --input - >/dev/null
+echo "$AGENT review posted: $count problem(s)"

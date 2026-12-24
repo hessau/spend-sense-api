@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Prints a diff with each line's number in the new version of its file, so reviewers can cite it.
+# Usage: ./scripts/numbered-diff <base> <head>
+set -eu -o pipefail
+cd "$(dirname "$0")/.."
+git diff --text --no-ext-diff --no-textconv --no-color "$1...$2" | awk '
+  /^diff --git / { inside = 0 }
+  /^@@ / { split($3, start, ","); line = substr(start[1], 2) + 0; inside = 1; print; next }
+  !inside { print; next }
+  /^[-\\]/ { printf "%6s %s\n", "", $0; next }
+  { printf "%6d %s\n", line++, $0 }'

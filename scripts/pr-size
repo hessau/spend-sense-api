@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Prints how many changed lines a branch adds up to for review.
+# Lock files, generated files and code moved without edits do not count.
+# Usage: ./scripts/pr-size <base> [head]
+set -eu -o pipefail
+cd "$(dirname "$0")/.."
+base=$1 head=${2:-HEAD}
+
+# Git marks moved blocks with their own colors. A block pasted more often than it was removed
+# is new code, so only as many moved lines as were really taken from elsewhere are free.
+esc=$(printf '\033')
+git -c color.diff.old=red -c color.diff.new=green \
+  -c color.diff.oldMoved=magenta -c color.diff.newMoved=cyan \
+  -c color.diff.meta=bold -c color.diff.whitespace=normal \
+  diff --text --no-ext-diff --no-textconv --color=always --color-moved=blocks --color-moved-ws=ignore-all-space \
+  --find-renames --unified=0 "$base...$head" -- . \
+  ':(exclude)Cargo.lock' |
+  awk -v esc="$esc" '
+    index($0, esc "[31m-") == 1 || index($0, esc "[32m+") == 1 { changed++ }
+    index($0, esc "[35m-") == 1 { taken++ }
+    index($0, esc "[36m+") == 1 { placed++ }
+    END { extra = placed - taken; print changed + (extra > 0 ? extra : -extra) }'
