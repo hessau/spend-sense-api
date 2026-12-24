@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Claude Code runs this when it is about to finish. If verify fails, Claude is told why and
+# keeps working. After three blocks in a row it lets go, so it can never loop forever.
+set -u
+cd "$(dirname "$0")/.." || exit 0
+input=$(cat)
+state=$(git rev-parse --absolute-git-dir 2>/dev/null) || exit 0
+session=$(printf '%s' "$input" | sed -nE 's/.*"session_id" *: *"([A-Za-z0-9-]+)".*/\1/p')
+blocks="$state/verify-blocks-${session:-unknown}"
+
+# Skip only when these exact files already passed. Being on GitHub proves nothing: a push can skip the checks.
+now=$({ git rev-parse HEAD; git diff HEAD --binary; git ls-files --others --exclude-standard; git ls-files --others --exclude-standard | git hash-object --stdin-paths; } 2>/dev/null | git hash-object --stdin)
+if [ -n "$now" ] && [ "$(cat "$state/verify-passed" 2>/dev/null)" = "$now" ]; then rm -f "$blocks"; exit 0; fi
+
+if output=$(./scripts/verify 2>&1); then
+  echo "$now" >"$state/verify-passed"; rm -f "$blocks"; exit 0
+fi
+
+count=$(($(cat "$blocks" 2>/dev/null || echo 0) + 1))
+if [ "$count" -gt 3 ]; then
+  rm -f "$blocks"
+  echo '{"systemMessage": "verify still fails after three attempts. The work is NOT done: run ./scripts/verify to see why."}'
+  exit 0
+fi
+echo "$count" >"$blocks"
+{
+  echo "./scripts/verify fails, so the work is not done (attempt $count of 3)."
+  echo "Fix the cause. Do not weaken, skip or delete a test. If you cannot fix it, tell the owner what fails and what you tried."
+  echo
+  printf '%s\n' "$output" | tail -n 80
+} >&2
+exit 2

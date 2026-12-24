@@ -45,6 +45,15 @@ Report what you ran and the result. Do not say something works if you did not ru
 - When a check asks for a plan, put the plan file's path in the PR description.
 - Two agents review every PR. Fix or answer each comment before merging. [How the checks work](scripts/README.md).
 
+## Long runs
+
+When you carry out an agreed plan with several steps by yourself:
+
+- Start on your own branch with `verify` passing. Do one step at a time, with its tests, and commit only when `verify` passes.
+- Keep the plan's Progress and Surprises sections current, so another session can continue.
+- Finish with `./scripts/verify-full`, then have a second agent review the changes against the plan. Report anything that was not run.
+- Stop and ask when the same check fails after three different fixes, when the plan's intent turns out to be wrong, or when you need something from "Ask the owner first" that the plan does not mention. If nobody can answer, leave that step undone, write down why, and continue only with steps that do not depend on it.
+
 ## Code rules
 
 - Target design: hexagonal architecture. Business rules belong in Rust, in one place; the database keeps data integrity only. The code is not fully there yet: some rules still live in SQL functions and triggers.

@@ -1,6 +1,8 @@
 # Local checks
 
 - `./scripts/verify` runs every fast check: typos, formatting, Clippy and the tests that need no database.
+- `./scripts/verify-full` runs `verify` and then the slow checks. A check that cannot run is reported as not run, never as passed.
+- `./scripts/claude-stop-hook` keeps Claude Code from finishing while `verify` fails. It lets go after three blocks in a row. It works when Claude is opened in this folder, not in a parent folder.
 - `./scripts/setup-hooks` makes `verify` run before each push. Run it once after cloning.
 
 Install the spelling checker with `brew install typos-cli`. If it reports a word that is correct, add that word to `_typos.toml` under `[default.extend-words]`.
