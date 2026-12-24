@@ -1,0 +1,49 @@
+# SpendSense API
+
+Rust API with PostgreSQL for a personal finance app. The frontend is a separate project. This file is a map: keep it under 100 lines and put details in the linked documents.
+
+## Where things are
+
+| Path | What it is |
+| --- | --- |
+| `crates/spendsense-app` | Use cases, business rules and the interfaces they need |
+| `crates/spendsense-postgres` | Database adapter and migrations |
+| `crates/spendsense-http` | HTTP routes, sign-in and startup |
+| [README](README.md) | Setup, configuration and the API contract |
+| [How to write a plan](docs/PLANS.md) | When a plan is needed and what goes in it |
+| [Plans](docs/exec-plans/) | `active/` for work in progress, `completed/` for finished work |
+| [Knowledge index](.agents/knowledge/INDEX.md) | Verified facts about how the API behaves |
+
+`.agents/plans/` holds older plans, for reference only. If `.agents/skills/` has planning or implementation instructions, `docs/PLANS.md` replaces them: do not write every code edit into a plan before building.
+
+## Before changing code
+
+1. Check [docs/PLANS.md](docs/PLANS.md) to see whether the change needs a plan.
+2. If it does, draft it and get the owner's agreement on the intent before writing code.
+3. Update the plan while building, and update the knowledge pages when documented behavior changes.
+
+## Ask the owner first
+
+- Changing a business rule, in Rust or SQL
+- Adding or changing a database migration
+- Changing sign-in or access code (`auth.rs`, `oidc.rs`, `identity.rs`)
+- Weakening, skipping or deleting a test
+- Changing the checks themselves: workflows, lint settings, `scripts/` or `.githooks/`
+- Refactoring that was not part of the agreed work
+
+## Checks
+
+Run `./scripts/verify`. It checks typos, formatting, Clippy and the tests that need no database, and says how to fix what failed. It also runs before every push; never skip it with `git push --no-verify`. In a new clone, run `./scripts/setup-hooks` once.
+
+`make test` also runs the database tests. It needs Docker.
+
+Report what you ran and the result. Do not say something works if you did not run it.
+
+## Code rules
+
+- Target design: hexagonal architecture. Business rules belong in Rust, in one place; the database keeps data integrity only. The code is not fully there yet: some rules still live in SQL functions and triggers.
+- Do not add a new copy of a rule. If you find one, report it.
+- Dependencies point inward: `http` and `postgres` use `app`, never the reverse.
+- The frontend depends on this API's contract. Add the new behavior first, and remove the old one only after the frontend has moved.
+- Do not add an abstraction before it is needed.
+- Money uses an exact decimal type, never a floating-point number.
