@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Runs every check, including the slow ones. Use it at the end of a long piece of work.
+# Exits with 0 when everything passed, 1 when something failed, and 2 when something could not run.
+# Usage: ./scripts/verify-full
+set -u
+cd "$(dirname "$0")/.." || exit 1
+base=${BASE:-origin/main}
+failed=0 not_run=0
+
+# step <name> <command...>
+step() {
+  local name=$1; shift
+  echo "== $name"
+  if "$@"; then echo "  ok       $name"; else echo "  FAIL     $name"; failed=$((failed + 1)); fi
+}
+skip() { echo "  NOT RUN  $1: $2"; not_run=$((not_run + 1)); }
+
+step "Fast checks" ./scripts/verify
+
+if docker info >/dev/null 2>&1; then
+  if make db-test-up; then
+    export DATABASE_URL="${TEST_DATABASE_URL:-postgres://spendsense:spendsense@127.0.0.1:5432/spendsense_test}"
+    step "Database tests" cargo test --workspace --locked --test '*'
+  else
+    skip "Database tests" "the test database did not start"
+  fi
+else
+  skip "Database tests" "Docker is not running"
+fi
+
+if ! size=$(./scripts/pr-size "$base" 2>/dev/null); then
+  skip "Size" "cannot compare with $base; run git fetch"
+elif [ "$size" -gt 800 ]; then
+  echo "  WARNING  Size: $size changed lines since $base, over 800. Split it into a stack."
+else
+  echo "  ok       Size: $size of 800 changed lines since $base"
+fi
+
+echo
+if [ "$failed" -gt 0 ]; then echo "verify-full: $failed check(s) failed, $not_run not run (${SECONDS}s)"; exit 1; fi
+if [ "$not_run" -gt 0 ]; then echo "verify-full: INCOMPLETE, $not_run check(s) not run (${SECONDS}s)"; exit 2; fi
+echo "verify-full: every check passed (${SECONDS}s)"
