@@ -295,7 +295,7 @@ impl TransactionStore for Postgres {
                     settings.closing_day,
                     &settings.due_rule,
                 )
-                .map_err(TransactionError::Card)?;
+                .map_err(|e| TransactionError::Card(e.into()))?;
                 schedule = spendsense_app::credit_card::build_schedule(
                     &v.amount, places, input, &settings, local_date, &period,
                 )

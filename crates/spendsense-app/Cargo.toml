@@ -9,6 +9,7 @@ rust-version.workspace = true
 bigdecimal.workspace = true
 chrono.workspace = true
 async-trait.workspace = true
+spendsense-domain = { path = "../spendsense-domain" }
 
 [dev-dependencies]
 tokio.workspace = true
