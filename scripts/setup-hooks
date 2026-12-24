@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Turns on this repository's git hooks. Run once after cloning.
+set -eu
+cd "$(dirname "$0")/.."
+git config core.hooksPath .githooks
+echo "Hooks are on: ./scripts/verify now runs before every push."

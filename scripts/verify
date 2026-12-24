@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Runs every fast check at the same time and reports all failures together.
+# Usage: ./scripts/verify
+set -u
+cd "$(dirname "$0")/.." || exit 1
+
+logs=$(mktemp -d) || exit 1
+trap 'rm -rf "$logs"' EXIT
+names=(); hints=(); pids=()
+
+# check <name> <how to fix it> <command...>
+check() {
+  local name=$1 hint=$2
+  shift 2
+  "$@" >"$logs/${#names[@]}" 2>&1 </dev/null &
+  names+=("$name"); hints+=("$hint"); pids+=($!)
+}
+
+for tool in typos cargo; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    echo "verify: '$tool' is not installed or not on PATH. See scripts/README.md." >&2
+    exit 1
+  fi
+done
+
+check "Typos" "typos --write-changes, then review the result" typos
+check "Formatting" "cargo fmt --all" cargo fmt --all -- --check
+check "Linter and types" "fix the warnings above" cargo clippy --workspace --all-targets --locked -- -D warnings
+check "Fast tests" "fix the code, or ask the owner before changing what a test expects" cargo test --workspace --lib --bins --locked
+
+failed=()
+for i in "${!pids[@]}"; do
+  if wait "${pids[$i]}"; then
+    echo "  ok    ${names[$i]}"
+  else
+    echo "  FAIL  ${names[$i]}"
+    failed+=("$i")
+  fi
+done
+
+if [ "${#failed[@]}" -eq 0 ]; then
+  echo "verify: all checks passed (${SECONDS}s)"
+  exit 0
+fi
+
+for i in "${failed[@]}"; do
+  echo
+  echo "--- ${names[$i]} ---"
+  tail -n 60 "$logs/$i"
+  echo "How to fix: ${hints[$i]}"
+done
+echo
+echo "verify: ${#failed[@]} check(s) failed (${SECONDS}s)"
+exit 1
