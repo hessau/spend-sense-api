@@ -17,7 +17,7 @@ else
 fi
 
 # Changes here need a plan file. Add a path when a new place starts holding business rules.
-needs_plan=$(git diff --name-only --no-renames "$base...$head" -- crates/spendsense-domain crates/spendsense-postgres/migrations)
+needs_plan=$(git diff --name-only --no-renames "$base...$head" -- crates/spendsense-domain crates/spendsense-app/src crates/spendsense-postgres/migrations)
 if [ -z "$needs_plan" ]; then
   echo "  ok    Plan: not needed"
 else
