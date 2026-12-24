@@ -1,6 +1,6 @@
 # Credit card rules
 
-Last verified: 2026-11-17
+Last verified: 2026-11-17 (source links updated 2026-12-24)
 
 ## Purchases and credit
 
@@ -28,4 +28,4 @@ The backend suite passes 126 tests (21 app, 40 HTTP, 65 PostgreSQL) through make
 
 The 2026-11-17 due-rule change passed source, Rust/SQL integration, frontend unit and local UI checks. Dedicated authenticated mutation browser tests for the new rule were not run; earlier integration evidence is tracked separately. Bank import/reconciliation and production deployment were not verified. Refunds/reversals, opening debt imports, early-payoff rescheduling, interest/minimum payments, automatic allocation/closing, calendar changes and shared/multiple card currencies remain deferred. The frontend integration implements warning cancellation/Record anyway and refresh/error states; see the integration knowledge for its verification scope.
 
-Sources: [core](../../../../crates/spendsense-app/src/credit_card.rs), [adapter](../../../../crates/spendsense-postgres/src/credit_card.rs), [HTTP/tests](../../../../crates/spendsense-http/src/credit_card.rs), [billing storage](../../data/tables/credit-card-billing.md), [reporting tests](../../../../crates/spendsense-postgres/tests/credit_card_reporting.rs), [frontend fixtures](../../../../docs/fixtures/credit-card-contracts.json), [implementation plan](../../../plans/credit-card-installments.md).
+Sources: [billing dates](../../../../crates/spendsense-domain/src/billing.rs), [core](../../../../crates/spendsense-app/src/credit_card.rs), [adapter](../../../../crates/spendsense-postgres/src/credit_card.rs), [HTTP/tests](../../../../crates/spendsense-http/src/credit_card.rs), [billing storage](../../data/tables/credit-card-billing.md), [reporting tests](../../../../crates/spendsense-postgres/tests/credit_card_reporting.rs), [frontend fixtures](../../../../docs/fixtures/credit-card-contracts.json), [implementation plan](../../../plans/credit-card-installments.md).

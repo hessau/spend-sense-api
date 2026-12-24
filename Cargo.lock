@@ -1655,7 +1655,16 @@ dependencies = [
  "async-trait",
  "bigdecimal",
  "chrono",
+ "spendsense-domain",
  "tokio",
+]
+
+[[package]]
+name = "spendsense-domain"
+version = "0.1.0"
+dependencies = [
+ "bigdecimal",
+ "chrono",
 ]
 
 [[package]]

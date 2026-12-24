@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/spendsense-app", "crates/spendsense-postgres", "crates/spendsense-http"]
+members = ["crates/spendsense-domain", "crates/spendsense-app", "crates/spendsense-postgres", "crates/spendsense-http"]
 resolver = "2"
 
 [workspace.package]

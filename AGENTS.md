@@ -6,7 +6,8 @@ Rust API with PostgreSQL for a personal finance app. The frontend is a separate 
 
 | Path | What it is |
 | --- | --- |
-| `crates/spendsense-app` | Use cases, business rules and the interfaces they need |
+| `crates/spendsense-domain` | Business rules with no database, HTTP or async code. Protected: ask first. Holds the billing dates so far |
+| `crates/spendsense-app` | Use cases, the interfaces they need, and the rules that have not moved to the domain yet |
 | `crates/spendsense-postgres` | Database adapter and migrations |
 | `crates/spendsense-http` | HTTP routes, sign-in and startup |
 | [README](README.md) | Setup, configuration and the API contract |
@@ -56,9 +57,9 @@ When you carry out an agreed plan with several steps by yourself:
 
 ## Code rules
 
-- Target design: hexagonal architecture. Business rules belong in Rust, in one place; the database keeps data integrity only. The code is not fully there yet: some rules still live in SQL functions and triggers.
+- Target design: hexagonal architecture. Business rules belong in `spendsense-domain`, in one place; the database keeps data integrity only. The code is not fully there yet: some rules still live in SQL functions and triggers.
 - Do not add a new copy of a rule. If you find one, report it.
-- Dependencies point inward: `http` and `postgres` use `app`, never the reverse.
+- Dependencies point inward: `http` and `postgres` use `app`, and `app` uses `domain`, never the reverse.
 - The frontend depends on this API's contract. Add the new behavior first, and remove the old one only after the frontend has moved.
 - Do not add an abstraction before it is needed.
 - Money uses an exact decimal type, never a floating-point number.
