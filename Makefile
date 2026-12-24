@@ -11,4 +11,9 @@ db-test-up: db-up
 	fi
 
 test: db-test-up
-	@if [ -f .env ]; then set -a; . ./.env; set +a; fi; DATABASE_URL="$${TEST_DATABASE_URL:-$(TEST_DATABASE_URL)}" cargo test --workspace --locked
+	@if [ -f .env ]; then set -a; . ./.env; set +a; fi; DATABASE_URL="$${TEST_DATABASE_URL:-$(TEST_DATABASE_URL)}" cargo test --workspace --locked $(TEST_ARGS)
+
+# Only the tests that need the database. verify-full uses this.
+.PHONY: test-db
+test-db: TEST_ARGS := --test '*'
+test-db: test
