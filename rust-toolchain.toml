@@ -1,0 +1,6 @@
+# The one Rust version used locally and on GitHub.
+# To upgrade, change it here in its own PR and fix any new lint errors there.
+[toolchain]
+channel = "1.101.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

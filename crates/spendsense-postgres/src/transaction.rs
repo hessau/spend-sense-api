@@ -551,12 +551,12 @@ fn restore_metadata(
             let (limit, current, projected, available, projected_available, excess): Snapshot =
                 serde_json::from_value(x.clone()).map_err(|_| TransactionError::Storage)?;
             Ok::<_, TransactionError>(spendsense_app::credit_card::CreditImpact {
-                credit_limit: limit.map(&parse).transpose()?,
+                credit_limit: limit.map(parse).transpose()?,
                 current_balance: parse(current)?,
                 projected_balance: parse(projected)?,
-                available_credit: available.map(&parse).transpose()?,
-                projected_available_credit: projected_available.map(&parse).transpose()?,
-                projected_over_limit_amount: excess.map(&parse).transpose()?,
+                available_credit: available.map(parse).transpose()?,
+                projected_available_credit: projected_available.map(parse).transpose()?,
+                projected_over_limit_amount: excess.map(parse).transpose()?,
             })
         })
         .transpose()?;
