@@ -19,8 +19,7 @@ step "Fast checks" ./scripts/verify
 
 if docker info >/dev/null 2>&1; then
   if make db-test-up; then
-    export DATABASE_URL="${TEST_DATABASE_URL:-postgres://spendsense:spendsense@127.0.0.1:5432/spendsense_test}"
-    step "Database tests" cargo test --workspace --locked --test '*'
+    step "Database tests" make test-db
   else
     skip "Database tests" "the test database did not start"
   fi
@@ -28,13 +27,14 @@ else
   skip "Database tests" "Docker is not running"
 fi
 
+limit=$(./scripts/pr-size --limit)
 if ! size=$(./scripts/pr-size "$base" 2>/dev/null); then
   skip "Size" "cannot compare with $base; run git fetch"
-elif [ "$size" -gt 800 ]; then
-  echo "  FAIL     Size: $size changed lines since $base, over 800. Split it into a stack, or set BASE to the branch below this one."
+elif [ "$size" -gt "$limit" ]; then
+  echo "  FAIL     Size: $size changed lines since $base, over $limit. Split it into a stack, or set BASE to the branch below this one."
   failed=$((failed + 1))
 else
-  echo "  ok       Size: $size of 800 changed lines since $base"
+  echo "  ok       Size: $size of $limit changed lines since $base"
 fi
 
 echo

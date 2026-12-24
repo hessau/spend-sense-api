@@ -2,7 +2,9 @@
 # Prints how many changed lines a branch adds up to for review.
 # Lock files, generated files and code moved without edits do not count.
 # Usage: ./scripts/pr-size <base> [head]
+#        ./scripts/pr-size --limit   prints the most a pull request may have
 set -eu -o pipefail
+if [ "$1" = --limit ]; then echo 800; exit; fi
 cd "$(dirname "$0")/.."
 base=$1 head=${2:-HEAD}
 
