@@ -23,12 +23,18 @@ if [ -z "$needs_plan" ]; then
 else
   plan=""
   for path in $(printf '%s' "${PR_BODY:-}" | grep -oE 'docs/exec-plans/(active|completed)/[A-Za-z0-9._-]+\.md' | sort -u || true); do
-    if git cat-file -e "$head:$path" 2>/dev/null; then plan=$path; break; fi
+    git cat-file -e "$head:$path" 2>/dev/null || continue
+    # A finished plan counts only in the PR that finishes it.
+    case $path in
+      */active/*) ;;
+      *) [ -n "$(git diff --name-only "$base...$head" -- "$path")" ] || continue ;;
+    esac
+    plan=$path; break
   done
   if [ -n "$plan" ]; then
-    echo "  ok    Plan: $plan"
+    echo "  ok    Plan: $plan ($(git show "$head:$plan" | sed -n '1s/^# *//p'))"
   else
-    echo "  FAIL  Plan: these files need a plan, and the description does not name one that exists in this branch:"
+    echo "  FAIL  Plan: these files need a plan, and the description does not name an active one:"
     printf '%s\n' "$needs_plan" | sed 's/^/          /'
     echo "        Write it in docs/exec-plans/active/ (see docs/PLANS.md) and put its path in the PR description."
     failed=1
