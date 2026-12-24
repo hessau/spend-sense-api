@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Blocks a push when ./scripts/verify fails.
+set -u
+
+# Deleting a remote branch sends no code, so there is nothing to check.
+sends_code=false
+while read -r _ local_sha _ _; do
+  case $local_sha in *[!0]*) sends_code=true ;; esac
+done
+$sends_code || exit 0
+
+cd "$(git rev-parse --show-toplevel)" || exit 1
+if [ -n "$(git status --porcelain)" ]; then
+  echo "Note: you have uncommitted changes. The checks run on your files as they are now, not on the exact commit being pushed."
+fi
+
+# Git sets these for hooks; they would confuse tools that call git themselves.
+unset $(git rev-parse --local-env-vars)
+
+if ! ./scripts/verify; then
+  echo "Push blocked. Fix the problems above and push again." >&2
+  exit 1
+fi
