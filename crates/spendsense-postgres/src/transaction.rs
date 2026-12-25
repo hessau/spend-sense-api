@@ -276,14 +276,15 @@ impl TransactionStore for Postgres {
             let settings = crate::credit_card::read_settings(&mut tx, owner, v.account_id)
                 .await
                 .map_err(TransactionError::Card)?;
-            let (balance,places,local_date,tracked_start):(BigDecimal,i16,chrono::NaiveDate,chrono::NaiveDate)=sqlx::query_as(
+            let local_date = v.transaction_date.date_naive();
+            let (balance,places,tracked_start):(BigDecimal,i16,chrono::NaiveDate)=sqlx::query_as(
                 "SELECT COALESCE((SELECT SUM(CASE WHEN ft.type IN ('income','transfer_in') OR
                     (ft.type='adjustment' AND ft.adjustment_direction='increase') THEN ft.amount ELSE -ft.amount END)
                     FROM financial_transaction ft WHERE ft.account_id=cc.account_id AND ft.currency_id=$2 AND ft.deleted_at IS NULL),0),
-                    c.decimal_places,($3::timestamptz AT TIME ZONE cc.billing_timezone)::date,
+                    c.decimal_places,
                     card_period_start((cc.created_at AT TIME ZONE cc.billing_timezone)::date,cc.closing_day)
                 FROM credit_card_settings cc JOIN currency c ON c.id=$2 WHERE cc.account_id=$1")
-                .bind(v.account_id).bind(v.currency_id).bind(v.transaction_date).fetch_one(&mut *tx).await.map_err(storage)?;
+                .bind(v.account_id).bind(v.currency_id).fetch_one(&mut *tx).await.map_err(storage)?;
             if local_date < tracked_start {
                 return Err(TransactionError::Card(
                     spendsense_app::credit_card::CardError::ClosedPeriod,
