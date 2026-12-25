@@ -74,16 +74,17 @@ impl BillingPeriod {
         due_rule: &DueRule,
     ) -> Result<Self, InvalidBilling> {
         due_rule.validate(closing_day)?;
-        let mut month = local_date.with_day(1).ok_or(InvalidBilling)?;
-        let mut closing_date = closing_in_month(month, closing_day)?;
-        if local_date > closing_date {
-            month = monthly_date(month, 1)?;
-            closing_date = closing_in_month(month, closing_day)?;
-        }
-        let previous_month = month
-            .checked_sub_months(Months::new(1))
-            .ok_or(InvalidBilling)?;
-        let previous_close = closing_in_month(previous_month, closing_day)?;
+        let month = local_date.with_day(1).ok_or(InvalidBilling)?;
+        let close = closing_in_month(month, closing_day)?;
+        let (previous_close, closing_date) = if local_date > close {
+            let next_month = monthly_date(month, 1)?;
+            (close, closing_in_month(next_month, closing_day)?)
+        } else {
+            let previous_month = month
+                .checked_sub_months(Months::new(1))
+                .ok_or(InvalidBilling)?;
+            (closing_in_month(previous_month, closing_day)?, close)
+        };
         Ok(Self {
             period_start: previous_close
                 .checked_add_days(Days::new(1))
