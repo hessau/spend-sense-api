@@ -77,13 +77,8 @@ fn movement(v: &TransferDraft, source: bool) -> TransactionDraft {
     }
 }
 async fn validate(tx: &mut Tx<'_, Pg>, v: &TransferDraft) -> Result<(), TransactionError> {
-    position(tx, &movement(v, true)).await?;
+    let places = position(tx, &movement(v, true)).await?;
     position(tx, &movement(v, false)).await?;
-    let places: i16 = sqlx::query_scalar("SELECT decimal_places FROM currency WHERE id=$1")
-        .bind(v.destination_currency_id)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(storage)?;
     if (&v.source_amount * &v.exchange_rate)
         .with_scale_round(i64::from(places), RoundingMode::HalfUp)
         != v.destination_amount

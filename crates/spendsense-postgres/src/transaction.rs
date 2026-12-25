@@ -102,13 +102,16 @@ pub(crate) async fn lock_accounts(
     }
     Ok(())
 }
+/// Checks the account's currency and the amount, and returns the currency's decimal places.
 pub(crate) async fn position(
     tx: &mut Tx<'_, Pg>,
     v: &TransactionDraft,
-) -> Result<(), TransactionError> {
+) -> Result<i16, TransactionError> {
     let places:Option<i16>=sqlx::query_scalar("SELECT c.decimal_places FROM account_currency ac JOIN currency c ON c.id=ac.currency_id WHERE ac.account_id=$1 AND ac.currency_id=$2 AND ac.status='active' AND ac.deleted_at IS NULL FOR SHARE OF c")
         .bind(v.account_id).bind(v.currency_id).fetch_optional(&mut **tx).await.map_err(storage)?;
-    validate_amount(&v.amount, places.ok_or(TransactionError::CurrencyInactive)?)
+    let places = places.ok_or(TransactionError::CurrencyInactive)?;
+    validate_amount(&v.amount, places)?;
+    Ok(places)
 }
 async fn category(
     tx: &mut Tx<'_, Pg>,
