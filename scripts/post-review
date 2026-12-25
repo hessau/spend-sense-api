@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Posts one agent's review on the pull request. Used by .github/workflows/review.yml.
-# Fails when there is no complete review, so a crashed one never looks clean.
+# Fails when it finds a problem, when an earlier one is not fixed, and when there is no complete
+# review, so that none of them can look clean.
 set -eu -o pipefail
 
-if ! jq -e '(.summary | type == "string") and (.problems | type == "array")' <<<"${REVIEW:-}" >/dev/null 2>&1; then
+if ! jq -e '(.summary | type == "string") and (.problems | type == "array") and (.unfixed | type == "array")' <<<"${REVIEW:-}" >/dev/null 2>&1; then
   echo "::error::The $AGENT review did not finish, so nothing was reviewed."
   exit 1
 fi
@@ -15,6 +16,7 @@ for secret in "${CLAUDE_TOKEN:-}" "${GH_TOKEN:-}"; do
 done
 
 count=$(jq '.problems | length' <<<"$REVIEW")
+unfixed=$(jq '.unfixed | length' <<<"$REVIEW")
 elsewhere=""
 for ((i = 0; i < count; i++)); do
   item=$(jq -c ".problems[$i]" <<<"$REVIEW")
@@ -26,8 +28,16 @@ for ((i = 0; i < count; i++)); do
   fi
 done
 
-jq -n --arg agent "$AGENT" --arg count "$count" --arg sha "${HEAD_SHA:0:7}" --arg more "$elsewhere" \
+if [ "$unfixed" -gt 0 ]; then
+  elsewhere+=$(jq -r '"\nRaised earlier and not fixed:", (.unfixed[] | "- `\(.path):\(.line)` \(.problem)")' <<<"$REVIEW")$'\n'
+fi
+
+jq -n --arg agent "$AGENT" --arg count "$count" --arg unfixed "$unfixed" --arg sha "${HEAD_SHA:0:7}" --arg more "$elsewhere" \
   --arg summary "$(jq -r .summary <<<"$REVIEW")" \
-  '{body: "**\($agent) review of \($sha):** \($count) problem(s). \($summary)\n\($more)"}' |
+  '{body: "**\($agent) review of \($sha):** \($count) new problem(s), \($unfixed) not fixed. \($summary)\n\($more)"}' |
   gh api -X POST "repos/$REPO/issues/$PR/comments" --input - >/dev/null
-echo "$AGENT review posted: $count problem(s)"
+echo "$AGENT review posted: $count new problem(s), $unfixed not fixed"
+if [ $((count + unfixed)) -gt 0 ]; then
+  echo "::error::Fix what the $AGENT review found. If it is wrong, say why in the description and run this check again."
+  exit 1
+fi

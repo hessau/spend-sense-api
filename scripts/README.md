@@ -13,10 +13,12 @@ Install the spelling checker with `brew install typos-cli`. If it reports a word
 | --- | --- | --- |
 | Checks | Runs `verify` and the slower checks from a clean copy | Yes |
 | PR rules | Runs `./scripts/check-pr`: at most 800 changed lines, and a plan for risky changes | Yes |
-| Review (quality), Review (breaker) | Two Claude agents comment on the change | Not yet |
+| Review (quality), Review (breaker) | Two Claude agents comment on the change. Each fails while a problem it found, or an earlier one, is not fixed | Yes |
 
 `./scripts/pr-size origin/main` shows the size of your branch. Lock files, generated files and code moved without edits do not count.
 
 The owner can merge past a failed check from the pull request page. GitHub records it.
 
 The review agents need a `CLAUDE_CODE_OAUTH_TOKEN` repository secret. Create the token with `claude setup-token`, then store it with `gh secret set CLAUDE_CODE_OAUTH_TOKEN`. Without it the reviews fail and say so.
+
+If a reviewer is wrong, say why in the pull request description and run its check again. It reads the new description.
