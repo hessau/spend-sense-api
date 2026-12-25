@@ -3,6 +3,8 @@ use async_trait::async_trait;
 use spendsense_app::category::{
     Category, CategoryChange, CategoryError, CategoryFilter, CategoryStore, CategoryType,
 };
+/// How many live transactions use the category. Each query already limits the category to its owner.
+const TRANSACTION_COUNT: &str = "(SELECT count(*) FROM financial_transaction ft JOIN account a ON a.id=ft.account_id JOIN person p ON p.id=a.person_id WHERE ft.category_id=category.id AND ft.deleted_at IS NULL AND a.deleted_at IS NULL AND p.deleted_at IS NULL)";
 type Row = (i64, Option<i64>, String, String, String, bool, i64);
 fn decode(row: Row) -> Result<Category, CategoryError> {
     let active = match row.4.as_str() {
@@ -42,12 +44,12 @@ impl CategoryStore for Postgres {
         owner: i64,
         filter: CategoryFilter,
     ) -> Result<Vec<Category>, CategoryError> {
-        let rows: Vec<Row> = sqlx::query_as(
-            "SELECT id,user_id,name,type,status,is_system,(SELECT count(*) FROM financial_transaction ft JOIN account a ON a.id=ft.account_id JOIN person p ON p.id=a.person_id WHERE ft.category_id=category.id AND ft.deleted_at IS NULL AND a.deleted_at IS NULL AND p.deleted_at IS NULL AND p.user_id=$1) FROM category
+        let rows: Vec<Row> = sqlx::query_as(&format!(
+            "SELECT id,user_id,name,type,status,is_system,{TRANSACTION_COUNT} FROM category
              WHERE deleted_at IS NULL AND (is_system OR user_id=$1)
              AND ($2::text IS NULL OR type=$2) AND ($3::text IS NULL OR status=$3)
-             ORDER BY type,lower(name),is_system DESC,id",
-        )
+             ORDER BY type,lower(name),is_system DESC,id"
+        ))
         .bind(owner)
         .bind(filter.kind.map(CategoryType::as_str))
         .bind(filter.active.map(|a| if a { "active" } else { "inactive" }))
@@ -57,10 +59,10 @@ impl CategoryStore for Postgres {
         rows.into_iter().map(decode).collect()
     }
     async fn visible(&self, owner: i64, id: i64) -> Result<Option<Category>, CategoryError> {
-        let row: Option<Row> = sqlx::query_as(
-            "SELECT id,user_id,name,type,status,is_system,(SELECT count(*) FROM financial_transaction ft JOIN account a ON a.id=ft.account_id JOIN person p ON p.id=a.person_id WHERE ft.category_id=category.id AND ft.deleted_at IS NULL AND a.deleted_at IS NULL AND p.deleted_at IS NULL AND p.user_id=$2) FROM category
-             WHERE id=$1 AND deleted_at IS NULL AND (is_system OR user_id=$2)",
-        )
+        let row: Option<Row> = sqlx::query_as(&format!(
+            "SELECT id,user_id,name,type,status,is_system,{TRANSACTION_COUNT} FROM category
+             WHERE id=$1 AND deleted_at IS NULL AND (is_system OR user_id=$2)"
+        ))
         .bind(id)
         .bind(owner)
         .fetch_optional(&self.pool)
@@ -93,7 +95,7 @@ impl CategoryStore for Postgres {
         change: CategoryChange,
     ) -> Result<Category, CategoryError> {
         let mut tx = self.pool.begin().await.map_err(map_error)?;
-        let row:Option<Row>=sqlx::query_as("SELECT id,user_id,name,type,status,is_system,(SELECT count(*) FROM financial_transaction ft JOIN account a ON a.id=ft.account_id JOIN person p ON p.id=a.person_id WHERE ft.category_id=category.id AND ft.deleted_at IS NULL AND a.deleted_at IS NULL AND p.deleted_at IS NULL AND p.user_id=$2) FROM category WHERE id=$1 AND deleted_at IS NULL AND (is_system OR user_id=$2) FOR UPDATE")
+        let row:Option<Row>=sqlx::query_as(&format!("SELECT id,user_id,name,type,status,is_system,{TRANSACTION_COUNT} FROM category WHERE id=$1 AND deleted_at IS NULL AND (is_system OR user_id=$2) FOR UPDATE"))
             .bind(id).bind(owner).fetch_optional(&mut *tx).await.map_err(map_error)?;
         let current = decode(row.ok_or(CategoryError::NotFound)?)?;
         if current.is_system {
@@ -117,12 +119,11 @@ impl CategoryStore for Postgres {
                 return Err(CategoryError::Referenced);
             }
         }
-        let row: Option<Row> = sqlx::query_as(
-            "UPDATE category SET name=COALESCE($3::text,name),status=COALESCE($4::text,status),type=COALESCE($5::text,type),
+        let row: Option<Row> = sqlx::query_as(&format!("UPDATE category SET name=COALESCE($3::text,name),status=COALESCE($4::text,status),type=COALESCE($5::text,type),
              updated_at=CASE WHEN name IS DISTINCT FROM COALESCE($3::text,name)
              OR status IS DISTINCT FROM COALESCE($4::text,status) OR type IS DISTINCT FROM COALESCE($5::text,type) THEN now() ELSE updated_at END
              WHERE id=$1 AND user_id=$2 AND NOT is_system AND deleted_at IS NULL
-             RETURNING id,user_id,name,type,status,is_system,(SELECT count(*) FROM financial_transaction ft JOIN account a ON a.id=ft.account_id JOIN person p ON p.id=a.person_id WHERE ft.category_id=category.id AND ft.deleted_at IS NULL AND a.deleted_at IS NULL AND p.deleted_at IS NULL AND p.user_id=$2)")
+             RETURNING id,user_id,name,type,status,is_system,{TRANSACTION_COUNT}"))
             .bind(id).bind(owner).bind(name).bind(status).bind(kind)
             .fetch_optional(&mut *tx).await.map_err(map_error)?;
         let result = decode(row.ok_or(CategoryError::NotFound)?)?;
