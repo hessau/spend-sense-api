@@ -129,6 +129,24 @@ mod tests {
     }
 
     #[test]
+    fn late_closing_days_use_the_end_of_short_months() {
+        for closing_day in 28..=31 {
+            for month in 1..=12 {
+                let first = NaiveDate::from_ymd_opt(2028, month, 1).unwrap();
+                let period = BillingPeriod::containing(
+                    first,
+                    closing_day,
+                    &DueRule::DaysAfterClose { days: 20 },
+                )
+                .unwrap();
+                let close = closing_in_month(first, closing_day).unwrap();
+                assert_eq!(period.closing_date, close);
+                assert_eq!(period.due_date, close + Days::new(20));
+            }
+        }
+    }
+
+    #[test]
     fn billing_periods_include_close_day_and_cross_years() {
         let p = BillingPeriod::containing(
             date("2026-11-20"),
