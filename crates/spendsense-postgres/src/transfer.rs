@@ -223,9 +223,9 @@ impl TransferStore for Postgres {
         id: i64,
         p: TransferPatch,
     ) -> Result<Transfer, TransactionError> {
-        // Transfer row first, then sorted parents. Ordinary movements cannot lock a transfer.
+        // The sorted account locks below already make changes to one transfer wait for each other.
         let mut tx = self.pool.begin().await.map_err(storage)?;
-        let current = fetch(&mut tx, owner, id, true, false).await?;
+        let current = fetch(&mut tx, owner, id, false, false).await?;
         let v = p.apply(current.fields.clone())?;
         lock_accounts(
             &mut tx,
