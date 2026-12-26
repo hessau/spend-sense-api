@@ -68,4 +68,4 @@ The due-date rule lives only in `spendsense-domain`. Changing 90 to 91 there was
 
 The database would no longer notice a due date that is wrong but still after the closing date. The tests in `billing.rs` and the exact dates in the statement tests cover that now.
 
-Moving one rule took six small PRs. The useful order was: record today's behavior in tests, move the calculation, and remove the old copy last.
+Moving one rule took one small PR per step, plus one with only tests. The useful order was: record today's behavior in tests, move the calculation, and remove the old copy last.
