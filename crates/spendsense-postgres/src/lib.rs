@@ -6,6 +6,7 @@ mod transaction;
 mod transfer;
 
 use async_trait::async_trait;
+pub use credit_card::open_first_statement;
 use spendsense_app::{
     DatabaseHealth, HealthError,
     identity::{CompleteFields, Identity, IdentityError, IdentityLookup, IdentityStore, User},

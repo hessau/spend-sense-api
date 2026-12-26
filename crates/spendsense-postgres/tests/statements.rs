@@ -7,7 +7,7 @@ use spendsense_app::{
     transaction::*,
     transfer::{TransferDraft, TransferStore},
 };
-use spendsense_postgres::Postgres;
+use spendsense_postgres::{Postgres, open_first_statement};
 use sqlx::PgPool;
 use std::sync::Arc;
 fn time(s: &str) -> DateTime<Utc> {
@@ -47,6 +47,7 @@ async fn fixture(pool: PgPool) -> (Arc<Postgres>, i64, i64, i64) {
     // Historical origin is fixture-only; production HTTP always starts at actual creation.
     sqlx::query("INSERT INTO credit_card_settings(account_id,credit_limit,closing_day,due_days_after_close,billing_timezone,created_at) VALUES($1,20000,20,20,'America/Mexico_City','2025-01-10T18:00:00Z')")
         .bind(card).execute(&mut *tx).await.unwrap();
+    open_first_statement(&mut tx, u.id, card).await.unwrap();
     tx.commit().await.unwrap();
     let category: i64 = sqlx::query_scalar(
         "SELECT id FROM category WHERE type='expense' AND is_system ORDER BY id LIMIT 1",
@@ -745,6 +746,7 @@ async fn fixed_day_statements_and_installments_share_saved_due_dates(pool: PgPoo
     .await
     .unwrap();
     sqlx::query("INSERT INTO credit_card_settings(account_id,closing_day,due_date_rule,due_day_of_month,due_month_offset,billing_timezone,created_at) VALUES($1,20,'day_of_month',31,1,'America/Mexico_City','2025-01-10T18:00:00Z')").bind(card).execute(&mut *tx).await.unwrap();
+    open_first_statement(&mut tx, u, card).await.unwrap();
     tx.commit().await.unwrap();
     let initial = draft(db.as_ref(), u, card).await;
     assert_eq!(initial.period.due_date.to_string(), "2025-02-28");
@@ -778,7 +780,7 @@ async fn fixed_day_statements_and_installments_share_saved_due_dates(pool: PgPoo
     );
 }
 
-/// Creates a card the way an account is created: the database makes its first statement.
+/// Creates a card with an old creation date and opens its first statement the way the app does.
 async fn scheduled_card(
     pool: &PgPool,
     user: i64,
@@ -814,6 +816,7 @@ async fn scheduled_card(
             .unwrap();
         }
     }
+    open_first_statement(&mut tx, user, card).await.unwrap();
     tx.commit().await.unwrap();
     card
 }
