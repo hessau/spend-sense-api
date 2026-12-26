@@ -778,7 +778,7 @@ impl CardStore for Postgres {
                 COALESCE((SELECT SUM(CASE WHEN ft.type='transfer_in' THEN ft.amount ELSE -ft.amount END)
                     FROM financial_transaction ft WHERE ft.account_id=a.id AND ft.currency_id=c.id AND ft.deleted_at IS NULL),0),
                 ($4::timestamptz AT TIME ZONE cc.billing_timezone)::date,
-                card_period_start((cc.created_at AT TIME ZONE cc.billing_timezone)::date,cc.closing_day),
+                (SELECT min(s.period_start) FROM credit_card_statement s WHERE s.account_id=cc.account_id),
                 $4::timestamptz>clock_timestamp()
             FROM account a JOIN person p ON p.id=a.person_id JOIN credit_card_settings cc ON cc.account_id=a.id
             JOIN account_currency ac ON ac.account_id=a.id JOIN currency c ON c.id=ac.currency_id
