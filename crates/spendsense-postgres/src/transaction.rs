@@ -281,7 +281,7 @@ impl TransactionStore for Postgres {
                     (ft.type='adjustment' AND ft.adjustment_direction='increase') THEN ft.amount ELSE -ft.amount END)
                     FROM financial_transaction ft WHERE ft.account_id=cc.account_id AND ft.currency_id=$2 AND ft.deleted_at IS NULL),0),
                     c.decimal_places,($3::timestamptz AT TIME ZONE cc.billing_timezone)::date,
-                    card_period_start((cc.created_at AT TIME ZONE cc.billing_timezone)::date,cc.closing_day)
+                    (SELECT min(s.period_start) FROM credit_card_statement s WHERE s.account_id=cc.account_id)
                 FROM credit_card_settings cc JOIN currency c ON c.id=$2 WHERE cc.account_id=$1")
                 .bind(v.account_id).bind(v.currency_id).bind(v.transaction_date).fetch_one(&mut *tx).await.map_err(storage)?;
             if local_date < tracked_start {

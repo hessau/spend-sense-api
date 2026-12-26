@@ -516,46 +516,6 @@ async fn previews_are_read_only_and_plan_reads_are_paged_and_owner_scoped(pool: 
 }
 
 #[sqlx::test(migrations = false)]
-async fn sql_periods_match_date_only_rust_rules_in_any_connection_timezone(pool: PgPool) {
-    let db = Postgres::from_pool(pool.clone());
-    db.migrate().await.unwrap();
-    for zone in ["UTC", "America/Mexico_City", "Pacific/Kiritimati"] {
-        let mut tx = pool.begin().await.unwrap();
-        sqlx::query("SELECT set_config('TimeZone',$1,true)")
-            .bind(zone)
-            .execute(&mut *tx)
-            .await
-            .unwrap();
-        for value in [
-            "1994-12-31",
-            "2027-01-31",
-            "2027-02-28",
-            "2028-02-29",
-            "2026-11-20",
-            "2026-11-21",
-        ] {
-            let date: chrono::NaiveDate = value.parse().unwrap();
-            for cut in [20_u8, 29, 30, 31] {
-                let expected = spendsense_app::credit_card::BillingPeriod::containing(
-                    date,
-                    cut,
-                    &spendsense_app::credit_card::DueRule::DaysAfterClose { days: 20 },
-                )
-                .unwrap();
-                let (start,close):(chrono::NaiveDate,chrono::NaiveDate)=sqlx::query_as("SELECT card_period_start($1::date,$2::smallint),card_period_close($1::date,$2::smallint)")
-                    .bind(date).bind(i16::from(cut)).fetch_one(&mut *tx).await.unwrap();
-                assert_eq!(
-                    (start, close),
-                    (expected.period_start, expected.closing_date),
-                    "{zone} {value} {cut}"
-                );
-            }
-        }
-        tx.rollback().await.unwrap();
-    }
-}
-
-#[sqlx::test(migrations = false)]
 async fn concurrent_independent_purchases_can_exceed_limit_with_committed_impacts(pool: PgPool) {
     let (db, u, card, c) = fixture(pool.clone()).await;
     let command = purchase(&pool, card, c, "15000").await;

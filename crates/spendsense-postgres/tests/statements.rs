@@ -943,7 +943,7 @@ async fn first_and_following_statements_keep_their_exact_dates(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn a_statement_with_wrong_dates_is_refused(pool: PgPool) {
+async fn a_statement_that_does_not_follow_the_last_one_is_refused(pool: PgPool) {
     let (_, u, _, _) = fixture(pool.clone()).await;
     let rule = DueRule::DaysAfterClose { days: 20 };
     let card = scheduled_card(&pool, u, 20, &rule, "2025-01-10T18:00:00Z", true).await;
@@ -964,21 +964,10 @@ async fn a_statement_with_wrong_dates_is_refused(pool: PgPool) {
             })
         }
     };
+    // Only the application knows the due rule. The database checks that periods follow each other.
     // The right dates pass this check. A card can have only one open statement, so another stops it.
     assert_eq!(insert(right).await.as_deref(), Some("card_one_draft"));
     for (reason, dates) in [
-        (
-            "due one day early",
-            ["2025-01-21", "2025-02-21", "2025-02-20", "2025-03-11"],
-        ),
-        (
-            "due one day late",
-            ["2025-01-21", "2025-02-21", "2025-02-20", "2025-03-13"],
-        ),
-        (
-            "closes on the wrong day",
-            ["2025-01-21", "2025-02-22", "2025-02-21", "2025-03-13"],
-        ),
         (
             "starts one day late",
             ["2025-01-22", "2025-02-21", "2025-02-20", "2025-03-12"],
@@ -997,5 +986,67 @@ async fn a_statement_with_wrong_dates_is_refused(pool: PgPool) {
             Some("card_statement_integrity"),
             "{reason}"
         );
+    }
+    for (reason, dates) in [
+        (
+            "due on its closing date",
+            ["2025-01-21", "2025-02-21", "2025-02-20", "2025-02-20"],
+        ),
+        (
+            "ends two days after closing",
+            ["2025-01-21", "2025-02-22", "2025-02-20", "2025-03-12"],
+        ),
+    ] {
+        let refused = insert(dates).await.unwrap();
+        assert!(
+            refused.starts_with("credit_card_statement_check"),
+            "{reason}"
+        );
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn purchases_start_on_the_first_day_of_the_first_statement(pool: PgPool) {
+    let (db, u, card, c) = fixture(pool.clone()).await;
+    let svc = Transactions::new(db.clone());
+    // The first period starts on December 21 at midnight in Mexico City, which is 06:00 UTC.
+    for (key, date, allowed) in [
+        ("before", "2024-12-21T05:59:59Z", false),
+        ("start", "2024-12-21T06:00:00Z", true),
+    ] {
+        let purchase = expense(card, c, 100, date, key);
+        let preview = db
+            .installment_preview(
+                u,
+                InstallmentPreviewInput {
+                    account_id: card,
+                    currency_id: 2,
+                    amount: 100.into(),
+                    transaction_date: time(date),
+                    plan: PlanInput {
+                        installment_count: 2,
+                        first_billing_date: None,
+                        expected_settings_version: 1,
+                    },
+                },
+            )
+            .await;
+        let saved = svc.create(u, key, purchase).await;
+        let direct = sqlx::query("INSERT INTO financial_transaction(account_id,currency_id,type,category_id,amount,transaction_date,description) VALUES($1,2,'expense',$2,1,$3,'Direct')")
+            .bind(card).bind(c).bind(time(date)).execute(&pool).await;
+        if allowed {
+            assert!(preview.is_ok() && saved.is_ok() && direct.is_ok());
+        } else {
+            assert_eq!(preview.unwrap_err(), CardError::ClosedPeriod);
+            assert_eq!(
+                saved.unwrap_err(),
+                TransactionError::Card(CardError::ClosedPeriod)
+            );
+            let error = direct.unwrap_err();
+            assert_eq!(
+                error.as_database_error().and_then(|e| e.constraint()),
+                Some("card_purchase_period")
+            );
+        }
     }
 }

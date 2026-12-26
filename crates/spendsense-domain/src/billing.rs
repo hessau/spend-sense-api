@@ -1,5 +1,5 @@
 //! When a card closes and when its payment is due.
-//! SQL and the frontend still hold copies; docs/exec-plans/active/due-rule-domain.md tracks their removal.
+//! This is the only home of that rule: the database and the frontend do not repeat it.
 use bigdecimal::{BigDecimal, Zero};
 use chrono::{Datelike, Days, Months, NaiveDate};
 
@@ -301,5 +301,66 @@ mod tests {
         );
         assert!(cycles("2027-01-20", DueRule::DaysAfterClose { days: 91 }).is_err());
         assert!(upcoming_cycles(NaiveDate::MAX, &DueRule::DaysAfterClose { days: 1 }, 3).is_err());
+    }
+
+    /// Checks every day of a normal year and a leap year against what the rule promises.
+    #[test]
+    fn periods_and_due_dates_hold_for_every_day_and_schedule() {
+        let last_day = |d: NaiveDate| {
+            let next = monthly_date(d.with_day(1).unwrap(), 1).unwrap();
+            next.pred_opt().unwrap().day()
+        };
+        for closing_day in [1, 5, 20, 27, 28, 29, 30, 31] {
+            for rule in [
+                DueRule::DaysAfterClose { days: 1 },
+                DueRule::DaysAfterClose { days: 90 },
+                DueRule::DayOfMonth {
+                    day: 5,
+                    month_offset: 1,
+                },
+                DueRule::DayOfMonth {
+                    day: 31,
+                    month_offset: 1,
+                },
+                DueRule::DayOfMonth {
+                    day: 31,
+                    month_offset: 0,
+                },
+            ] {
+                if rule.validate(closing_day).is_err() {
+                    continue;
+                }
+                let mut previous: Option<BillingPeriod> = None;
+                for day in date("2027-01-01").iter_days().take(731) {
+                    let label = format!("{day}, closing day {closing_day}, {rule:?}");
+                    let p = BillingPeriod::containing(day, closing_day, &rule).unwrap();
+                    assert!(p.contains(day), "{label}");
+                    let close = p.closing_date;
+                    assert_eq!(p.period_end_exclusive, close.succ_opt().unwrap(), "{label}");
+                    // It closes on the chosen day, or on the last day of a shorter month.
+                    let expected = u32::from(closing_day).min(last_day(close));
+                    assert_eq!(close.day(), expected, "{label}");
+                    // Each day continues the same period or starts the one right after it.
+                    if let Some(before) = previous.filter(|before| *before != p) {
+                        assert_eq!(p.period_start, before.period_end_exclusive, "{label}");
+                        assert_eq!(p.period_start, day, "{label}");
+                    }
+                    match rule {
+                        DueRule::DaysAfterClose { days } => {
+                            assert_eq!((p.due_date - close).num_days(), i64::from(days), "{label}");
+                        }
+                        DueRule::DayOfMonth { day, month_offset } => {
+                            let month = |d: NaiveDate| d.year() * 12 + d.month() as i32;
+                            let months = month(p.due_date) - month(close);
+                            assert_eq!(months, i32::from(month_offset), "{label}");
+                            let expected = u32::from(day).min(last_day(p.due_date));
+                            assert_eq!(p.due_date.day(), expected, "{label}");
+                        }
+                    }
+                    assert!(p.due_date > close, "{label}");
+                    previous = Some(p);
+                }
+            }
+        }
     }
 }

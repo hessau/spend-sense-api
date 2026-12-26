@@ -1,6 +1,6 @@
 # One home for the payment due-date rule
 
-**Status:** Building
+**Status:** Done
 **Updated:** December 26, 2026
 
 ## Purpose
@@ -39,7 +39,7 @@ Each step is its own PR.
 - [x] Step 3 (December 26, 2026): done in the frontend project
 - [x] Step 4 (December 26, 2026)
 - [x] Step 5 (December 26, 2026): Rust creates every statement; the database still checks its dates until step 6
-- [ ] Step 6
+- [x] Step 6 (December 26, 2026)
 
 ## Surprises & Discoveries
 
@@ -47,6 +47,8 @@ Each step is its own PR.
 - An existing database test, `due_rules_match_sql_preserve_replays_and_reject_calendar_edits`, already compares Rust with SQL. It guards against the copies drifting until step 6.
 - The frontend also has the 1 to 90 limit in the form itself (`billing-date-fields.tsx`), and `dates.ts` has an unused function that repeats it. Step 3 must remove both.
 - A database trigger creates each card's first statement, so step 5 must also move that to Rust. The trigger runs as soon as the settings are saved, so step 5 needs a migration to remove it.
+- Two Rust queries and the check on old purchases also used the SQL dates. They only needed the day a card's tracking starts, which is the start of its first statement, so they read that instead.
+- The database refused two installments that land in the same statement by comparing calculated closing dates. That is the same as asking whether every installment falls on the same side of the closing day. Both versions agreed on 317,254 combinations.
 
 ## Decision Log
 
@@ -56,8 +58,14 @@ Each step is its own PR.
 | 2026-12-26 | The preview takes a closing date, not a closing day, and returns three cycles | The form asks for a date and shows three cycles | - |
 | 2026-12-26 | The database refuses a card without a statement | The old trigger guaranteed this, and nothing would repair such a card later | - |
 | 2026-12-26 | `open_first_statement` is public in `spendsense-postgres` | Database tests need cards with an old creation date, which the app never makes. They now run the same code as the app | - |
+| 2026-12-26 | The database keeps these checks: the due date is after the closing date, statements follow each other without gaps or overlaps, the first one contains the day the card was created, and no two installments of a purchase share a statement | They protect the data without repeating the rule | - |
+| 2026-12-26 | Tests that compared Rust with SQL became independent ones: every day of two years in `billing.rs`, and forecasts compared with the statements that are really closed later | The copy they compared with is gone | - |
 | 2026-12-24 | `spendsense-app` re-exports the moved types | The adapters keep their imports, so this step stays a pure move | - |
 
 ## Outcomes & Retrospective
 
-To be filled in when done.
+The due-date rule lives only in `spendsense-domain`. Changing 90 to 91 there was enough for the app and the database to accept 91 days; only the message next to it, `DueRule::REQUIREMENT`, needs the same change. The old migrations still show the rule as it was, but they no longer act on new data.
+
+The database would no longer notice a due date that is wrong but still after the closing date. The tests in `billing.rs` and the exact dates in the statement tests cover that now.
+
+Moving one rule took six small PRs. The useful order was: record today's behavior in tests, move the calculation, and remove the old copy last.

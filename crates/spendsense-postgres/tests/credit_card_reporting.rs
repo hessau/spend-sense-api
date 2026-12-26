@@ -654,7 +654,8 @@ async fn fixed_day_forecast_groups_by_payment_month_and_reports_more(pool: PgPoo
     assert!(!all.has_more);
 }
 
-type ForecastRow = (
+/// Statement, period start, closing date, due date, principal and number of installments.
+type Bill = (
     Option<i64>,
     chrono::NaiveDate,
     chrono::NaiveDate,
@@ -662,74 +663,62 @@ type ForecastRow = (
     BigDecimal,
     i64,
 );
-/// The forecast as the database calculated it before it moved to Rust.
-/// Remove it, and the test below, together with the SQL functions.
-async fn forecast_in_sql(pool: &PgPool, card: i64) -> Vec<ForecastRow> {
-    sqlx::query_as(
-        "SELECT s.id,parts.period_start,parts.closing_date,parts.due_date,sum(parts.principal_amount),count(*)
-        FROM (SELECT i.principal_amount,card_period_start(i.scheduled_billing_date,cc.closing_day) AS period_start,
-            card_period_close(i.scheduled_billing_date,cc.closing_day) AS closing_date,
-            card_payment_due(card_period_close(i.scheduled_billing_date,cc.closing_day),cc.due_date_rule,cc.due_days_after_close,cc.due_day_of_month,cc.due_month_offset) AS due_date
-            FROM installment i JOIN installment_plan ip ON ip.id=i.installment_plan_id JOIN financial_transaction ft ON ft.id=ip.purchase_transaction_id
-            JOIN credit_card_settings cc ON cc.account_id=ft.account_id WHERE ft.account_id=$1 AND ft.currency_id=2
-            AND NOT EXISTS(SELECT 1 FROM credit_card_statement_item bi WHERE bi.installment_id=i.id)) parts
-        LEFT JOIN credit_card_statement s ON s.account_id=$1 AND s.currency_id=2 AND s.period_start=parts.period_start
-        GROUP BY s.id,parts.period_start,parts.closing_date,parts.due_date ORDER BY parts.due_date,parts.period_start",
-    )
-    .bind(card)
-    .fetch_all(pool)
-    .await
-    .unwrap()
-}
-async fn assert_forecast_matches_sql(db: &Postgres, pool: &PgPool, user: i64, card: i64) {
-    let expected = forecast_in_sql(pool, card).await;
-    assert!(!expected.is_empty());
-    for (from, months) in [("2025-01", 1), ("2025-03", 2), ("2025-02", 24)] {
+const WINDOWS: [(&str, u8); 3] = [("2025-01", 1), ("2025-03", 2), ("2025-02", 24)];
+async fn forecasts(db: &Postgres, user: i64, card: i64) -> Vec<(Vec<Bill>, bool)> {
+    let mut result = Vec::new();
+    for (from, months) in WINDOWS {
         let forecast = db.forecast(user, window(card, from, months)).await.unwrap();
-        let start: chrono::NaiveDate = format!("{from}-01").parse().unwrap();
-        let end = start
-            .checked_add_months(chrono::Months::new(u32::from(months)))
-            .unwrap();
-        let bills: Vec<ForecastRow> = forecast
-            .items
-            .iter()
-            .flat_map(|month| {
-                let total = month
-                    .bills
-                    .iter()
-                    .fold(BigDecimal::from(0), |sum, b| sum + &b.scheduled_principal);
-                assert_eq!(month.scheduled_principal, total);
-                month.bills.iter().map(|b| {
-                    assert_eq!(
-                        chrono::Datelike::with_day(&b.period.due_date, 1),
-                        Some(month.month)
-                    );
-                    assert_eq!(
-                        b.period.period_end_exclusive,
-                        b.period.closing_date.succ_opt().unwrap()
-                    );
-                    (
-                        b.statement_id,
-                        b.period.period_start,
-                        b.period.closing_date,
-                        b.period.due_date,
-                        b.scheduled_principal.clone(),
-                        b.installment_count,
-                    )
-                })
-            })
-            .collect();
-        let inside: Vec<ForecastRow> = expected
-            .iter()
-            .filter(|row| start <= row.3 && row.3 < end)
-            .cloned()
-            .collect();
-        assert_eq!(bills, inside, "card {card} from {from} for {months} months");
-        assert_eq!(forecast.has_more, expected.iter().any(|row| row.3 >= end));
+        let mut bills = Vec::new();
+        for month in &forecast.items {
+            let total = month
+                .bills
+                .iter()
+                .fold(BigDecimal::from(0), |sum, b| sum + &b.scheduled_principal);
+            assert_eq!(month.scheduled_principal, total);
+            for b in &month.bills {
+                let due_month = chrono::Datelike::with_day(&b.period.due_date, 1);
+                assert_eq!(due_month, Some(month.month));
+                let after_close = b.period.closing_date.succ_opt().unwrap();
+                assert_eq!(b.period.period_end_exclusive, after_close);
+                bills.push((
+                    b.statement_id,
+                    b.period.period_start,
+                    b.period.closing_date,
+                    b.period.due_date,
+                    b.scheduled_principal.clone(),
+                    b.installment_count,
+                ));
+            }
+        }
+        result.push((bills, forecast.has_more));
     }
+    result
+}
+/// What the forecasts should have said, given the statements that were really closed later.
+/// Only the statement that was open at the time already had an id.
+fn expected_forecasts(open: i64, closed: &[Bill]) -> Vec<(Vec<Bill>, bool)> {
+    WINDOWS
+        .iter()
+        .map(|(from, months)| {
+            let start: chrono::NaiveDate = format!("{from}-01").parse().unwrap();
+            let end = start
+                .checked_add_months(chrono::Months::new(u32::from(*months)))
+                .unwrap();
+            let bills = closed
+                .iter()
+                .filter(|b| start <= b.3 && b.3 < end)
+                .cloned()
+                .map(|mut b| {
+                    b.0 = b.0.filter(|id| *id == open);
+                    b
+                })
+                .collect();
+            (bills, closed.iter().any(|b| b.3 >= end))
+        })
+        .collect()
 }
 #[sqlx::test(migrations = false)]
-async fn forecast_matches_the_sql_calculation_for_every_kind_of_schedule(pool: PgPool) {
+async fn forecast_matches_the_statements_that_follow_for_every_kind_of_schedule(pool: PgPool) {
     let (db, u, _, c) = fixture(pool.clone()).await;
     // Rule, days after closing, day of the month, month offset.
     let rules = [
@@ -782,9 +771,32 @@ async fn forecast_matches_the_sql_calculation_for_every_kind_of_schedule(pool: P
                     .await
                     .unwrap();
             }
-            assert_forecast_matches_sql(&db, &pool, u, card).await;
-            finish(&db, u, card).await;
-            assert_forecast_matches_sql(&db, &pool, u, card).await;
+            let first = forecasts(&db, u, card).await;
+            let mut second = None;
+            let mut closed: Vec<Bill> = Vec::new();
+            // Close every statement that has an installment, 14 in all.
+            for _ in 0..14 {
+                let s = finish(&db, u, card).await;
+                closed.push((
+                    Some(s.id),
+                    s.period.period_start,
+                    s.period.closing_date,
+                    s.period.due_date,
+                    s.statement_total,
+                    s.item_count,
+                ));
+                if second.is_none() {
+                    second = Some(forecasts(&db, u, card).await);
+                }
+            }
+            let billed = closed.iter().fold(BigDecimal::from(0), |sum, b| sum + &b.4);
+            assert_eq!(billed, BigDecimal::from(1100));
+            let label = format!("closing day {closing_day}, {rule} {days:?} {day:?} {offset:?}");
+            let first_open = closed[0].0.unwrap();
+            assert_eq!(first, expected_forecasts(first_open, &closed), "{label}");
+            let next_open = closed[1].0.unwrap();
+            let expected = expected_forecasts(next_open, &closed[1..]);
+            assert_eq!(second.unwrap(), expected, "{label}");
             cards += 1;
         }
     }

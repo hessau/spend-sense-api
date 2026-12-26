@@ -714,8 +714,8 @@ async fn all_card_migrations_preserve_populated_transfers_tombstones_and_receipt
 }
 
 #[sqlx::test(migrations = false)]
-async fn due_rules_match_sql_preserve_replays_and_reject_calendar_edits(pool: PgPool) {
-    use spendsense_app::credit_card::{BillingPeriod, DueRule};
+async fn due_rules_are_saved_preserve_replays_and_reject_calendar_edits(pool: PgPool) {
+    use spendsense_app::{account::AccountError, credit_card::DueRule};
     let db = Arc::new(Postgres::from_pool(pool.clone()));
     db.migrate().await.unwrap();
     let user = owner(&db).await;
@@ -779,56 +779,36 @@ async fn due_rules_match_sql_preserve_replays_and_reject_calendar_edits(pool: Pg
         .await
         .unwrap_err();
     assert_eq!(constraint(&e), Some("card_calendar_immutable"));
-    for year in [2027, 2028] {
-        for month in 1..=12 {
-            for close_day in [1, 5, 20, 27, 28, 29, 30, 31] {
-                let local = chrono::NaiveDate::from_ymd_opt(year, month, 1).unwrap();
-                for rule in [
-                    DueRule::DaysAfterClose { days: 1 },
-                    DueRule::DaysAfterClose { days: 90 },
-                    DueRule::DayOfMonth {
-                        day: 5,
-                        month_offset: 1,
-                    },
-                    DueRule::DayOfMonth {
-                        day: 31,
-                        month_offset: 1,
-                    },
-                    DueRule::DayOfMonth {
-                        day: 31,
-                        month_offset: 0,
-                    },
-                ] {
-                    if rule.validate(close_day).is_err() {
-                        continue;
-                    }
-                    let period = BillingPeriod::containing(local, close_day, &rule).unwrap();
-                    let (tag, days, day, offset) = match rule {
-                        DueRule::DaysAfterClose { days } => {
-                            ("days_after_close", Some(days as i16), None, None)
-                        }
-                        DueRule::DayOfMonth { day, month_offset } => (
-                            "day_of_month",
-                            None,
-                            Some(day as i16),
-                            Some(month_offset as i16),
-                        ),
-                    };
-                    let sql: chrono::NaiveDate =
-                        sqlx::query_scalar("SELECT card_payment_due($1,$2,$3,$4,$5)")
-                            .bind(period.closing_date)
-                            .bind(tag)
-                            .bind(days)
-                            .bind(day)
-                            .bind(offset)
-                            .fetch_one(&pool)
-                            .await
-                            .unwrap();
-                    assert_eq!(period.due_date, sql);
-                }
-            }
-        }
+    // Only the application knows which values are allowed. A refused rule saves nothing.
+    for (n, due_rule) in [
+        DueRule::DaysAfterClose { days: 0 },
+        DueRule::DaysAfterClose { days: 91 },
+        DueRule::DayOfMonth {
+            day: 20,
+            month_offset: 0,
+        },
+        DueRule::DayOfMonth {
+            day: 5,
+            month_offset: 2,
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut options = configured_options(&format!("refused-{n}"));
+        options.card_settings.as_mut().unwrap().due_rule = due_rule;
+        assert_eq!(
+            svc.create_configured(user, "Refused", None, kind, &positions, options)
+                .await,
+            Err(AccountError::CardConfiguration)
+        );
     }
+    let accounts: i64 = sqlx::query_scalar("SELECT count(*) FROM account")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(accounts, 1);
+    // The database still refuses columns that do not belong together.
     for (tag, days, day, offset) in [
         ("unknown", Some(15i16), None, None),
         ("days_after_close", None, None, None),
@@ -836,7 +816,8 @@ async fn due_rules_match_sql_preserve_replays_and_reject_calendar_edits(pool: Pg
         ("day_of_month", None, None, Some(1)),
         ("day_of_month", Some(15), Some(5), Some(1)),
         ("day_of_month", None, Some(31), None),
-        ("day_of_month", None, Some(20), Some(0)),
+        ("days_after_close", Some(0), None, None),
+        ("day_of_month", None, Some(32), Some(1)),
     ] {
         let mut tx = pool.begin().await.unwrap();
         let invalid = insert_card(&mut tx, user, None).await;
@@ -844,25 +825,6 @@ async fn due_rules_match_sql_preserve_replays_and_reject_calendar_edits(pool: Pg
             .bind(invalid).bind(tag).bind(days).bind(day).bind(offset).execute(&mut *tx).await.unwrap_err();
         assert_eq!(constraint(&err), Some("card_due_rule"));
         tx.rollback().await.unwrap();
-    }
-    for (tag, days, day, offset) in [
-        ("unknown", None, None, None),
-        ("days_after_close", None, None, None),
-        ("days_after_close", Some(0i16), None, None),
-        ("day_of_month", None, None, Some(1i16)),
-        ("day_of_month", None, Some(31i16), None),
-        ("day_of_month", None, Some(31), Some(0)),
-    ] {
-        assert!(
-            sqlx::query("SELECT card_payment_due('2027-02-28'::date,$1,$2,$3,$4)")
-                .bind(tag)
-                .bind(days)
-                .bind(day)
-                .bind(offset)
-                .execute(&pool)
-                .await
-                .is_err()
-        );
     }
 }
 
@@ -1033,5 +995,43 @@ async fn a_new_card_and_its_first_statement_are_saved_together(pool: PgPool) {
         .bind(bare).execute(&mut *tx).await.unwrap();
     let error = tx.commit().await.unwrap_err();
     assert_eq!(constraint(&error), Some("card_first_statement"));
+
+    // It also refuses a first statement that starts after the day the card was created.
+    let mut tx = pool.begin().await.unwrap();
+    let late = insert_card(&mut tx, user, None).await;
+    sqlx::query("INSERT INTO credit_card_settings(account_id,closing_day,due_days_after_close,billing_timezone,created_at) VALUES($1,20,20,'UTC','2025-01-10T12:00:00Z')")
+        .bind(late).execute(&mut *tx).await.unwrap();
+    let error = sqlx::query("INSERT INTO credit_card_statement(account_id,currency_id,period_start,period_end_exclusive,closing_date,due_date,billing_timezone) VALUES($1,2,'2025-01-21','2025-02-21','2025-02-20','2025-03-12','UTC')")
+        .bind(late).execute(&mut *tx).await.unwrap_err();
+    assert_eq!(constraint(&error), Some("card_statement_integrity"));
+    tx.rollback().await.unwrap();
     assert_eq!(saved().await, (1, 1, 1));
+}
+
+#[sqlx::test(migrations = false)]
+async fn first_statement_dates_do_not_depend_on_the_connection_timezone(pool: PgPool) {
+    let db = Postgres::from_pool(pool.clone());
+    db.migrate().await.unwrap();
+    let user = owner(&db).await;
+    for zone in ["UTC", "America/Mexico_City", "Pacific/Kiritimati"] {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SELECT set_config('TimeZone',$1,true)")
+            .bind(zone)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let card = insert_card(&mut tx, user, None).await;
+        // Half an hour before the card's closing day ends in Mexico City.
+        sqlx::query("INSERT INTO credit_card_settings(account_id,closing_day,due_days_after_close,billing_timezone,created_at) VALUES($1,20,20,'America/Mexico_City','2025-01-21T05:30:00Z')")
+            .bind(card).execute(&mut *tx).await.unwrap();
+        open_first_statement(&mut tx, user, card).await.unwrap();
+        let dates: [chrono::NaiveDate; 3] = sqlx::query_as::<_, (_, _, _)>("SELECT period_start,closing_date,due_date FROM credit_card_statement WHERE account_id=$1")
+            .bind(card).fetch_one(&mut *tx).await.unwrap().into();
+        assert_eq!(
+            dates.map(|d| d.to_string()),
+            ["2024-12-21", "2025-01-20", "2025-02-09"],
+            "{zone}"
+        );
+        tx.rollback().await.unwrap();
+    }
 }
