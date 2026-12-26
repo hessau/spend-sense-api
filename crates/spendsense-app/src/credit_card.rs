@@ -2,7 +2,9 @@
 use bigdecimal::{BigDecimal, Zero};
 use chrono::{Datelike, NaiveDate};
 use spendsense_domain::billing::closing_in_month;
-pub use spendsense_domain::billing::{BillingPeriod, DueRule, InvalidBilling, monthly_date};
+pub use spendsense_domain::billing::{
+    BillingCycle, BillingPeriod, DueRule, InvalidBilling, monthly_date, upcoming_cycles,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CardError {
