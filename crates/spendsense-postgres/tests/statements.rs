@@ -777,3 +777,222 @@ async fn fixed_day_statements_and_installments_share_saved_due_dates(pool: PgPoo
             .is_err()
     );
 }
+
+/// Creates a card the way an account is created: the database makes its first statement.
+async fn scheduled_card(
+    pool: &PgPool,
+    user: i64,
+    closing_day: i16,
+    rule: &DueRule,
+    created_at: &str,
+    settings_first: bool,
+) -> i64 {
+    let (tag, days, day, offset) = match *rule {
+        DueRule::DaysAfterClose { days } => ("days_after_close", Some(days as i16), None, None),
+        DueRule::DayOfMonth { day, month_offset } => (
+            "day_of_month",
+            None,
+            Some(i16::from(day)),
+            Some(i16::from(month_offset)),
+        ),
+    };
+    let mut tx = pool.begin().await.unwrap();
+    let card: i64 = sqlx::query_scalar("INSERT INTO account(name,account_type_id,person_id) SELECT 'Card '||gen_random_uuid(),t.id,p.id FROM account_type t CROSS JOIN person p WHERE t.category='credit' AND p.user_id=$1 AND p.is_self RETURNING account.id")
+        .bind(user).fetch_one(&mut *tx).await.unwrap();
+    for settings in [settings_first, !settings_first] {
+        if settings {
+            sqlx::query("INSERT INTO credit_card_settings(account_id,closing_day,due_date_rule,due_days_after_close,due_day_of_month,due_month_offset,billing_timezone,created_at) VALUES($1,$2,$3,$4,$5,$6,'America/Mexico_City',$7)")
+                .bind(card).bind(closing_day).bind(tag).bind(days).bind(day).bind(offset).bind(time(created_at))
+                .execute(&mut *tx).await.unwrap();
+        } else {
+            sqlx::query(
+                "INSERT INTO account_currency(account_id,currency_id,is_primary) VALUES($1,2,true)",
+            )
+            .bind(card)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        }
+    }
+    tx.commit().await.unwrap();
+    card
+}
+
+// The dates are worked out by hand, not by the code, so they hold whichever part calculates them.
+#[sqlx::test(migrations = false)]
+async fn first_and_following_statements_keep_their_exact_dates(pool: PgPool) {
+    let (db, u, _, _) = fixture(pool.clone()).await;
+    let days = |days| DueRule::DaysAfterClose { days };
+    let monthly = |day, month_offset| DueRule::DayOfMonth { day, month_offset };
+    let noon = "2025-01-10T18:00:00Z";
+    // Closing day, rule, creation time, start of the first period, then closing and due dates.
+    for (closing_day, rule, created_at, start, expected) in [
+        (
+            20,
+            days(20),
+            noon,
+            "2024-12-21",
+            [
+                ("2025-01-20", "2025-02-09"),
+                ("2025-02-20", "2025-03-12"),
+                ("2025-03-20", "2025-04-09"),
+            ],
+        ),
+        (
+            20,
+            days(90),
+            noon,
+            "2024-12-21",
+            [
+                ("2025-01-20", "2025-04-20"),
+                ("2025-02-20", "2025-05-21"),
+                ("2025-03-20", "2025-06-18"),
+            ],
+        ),
+        (
+            31,
+            days(1),
+            noon,
+            "2025-01-01",
+            [
+                ("2025-01-31", "2025-02-01"),
+                ("2025-02-28", "2025-03-01"),
+                ("2025-03-31", "2025-04-01"),
+            ],
+        ),
+        (
+            31,
+            monthly(31, 1),
+            noon,
+            "2025-01-01",
+            [
+                ("2025-01-31", "2025-02-28"),
+                ("2025-02-28", "2025-03-31"),
+                ("2025-03-31", "2025-04-30"),
+            ],
+        ),
+        (
+            30,
+            monthly(5, 1),
+            noon,
+            "2024-12-31",
+            [
+                ("2025-01-30", "2025-02-05"),
+                ("2025-02-28", "2025-03-05"),
+                ("2025-03-30", "2025-04-05"),
+            ],
+        ),
+        // Created after this month's closing day, so the first period closes next month.
+        (
+            5,
+            monthly(31, 0),
+            noon,
+            "2025-01-06",
+            [
+                ("2025-02-05", "2025-02-28"),
+                ("2025-03-05", "2025-03-31"),
+                ("2025-04-05", "2025-04-30"),
+            ],
+        ),
+        // Half an hour before and after midnight on the closing day, in the card's time zone.
+        (
+            20,
+            days(20),
+            "2025-01-21T05:30:00Z",
+            "2024-12-21",
+            [
+                ("2025-01-20", "2025-02-09"),
+                ("2025-02-20", "2025-03-12"),
+                ("2025-03-20", "2025-04-09"),
+            ],
+        ),
+        (
+            20,
+            days(20),
+            "2025-01-21T06:30:00Z",
+            "2025-01-21",
+            [
+                ("2025-02-20", "2025-03-12"),
+                ("2025-03-20", "2025-04-09"),
+                ("2025-04-20", "2025-05-10"),
+            ],
+        ),
+    ] {
+        for settings_first in [true, false] {
+            let card =
+                scheduled_card(&pool, u, closing_day, &rule, created_at, settings_first).await;
+            let mut start: chrono::NaiveDate = start.parse().unwrap();
+            for (closing, due) in expected {
+                let current = draft(&db, u, card).await;
+                let label = format!("closing day {closing_day}, {rule:?}, created {created_at}");
+                assert_eq!(current.period.period_start, start, "{label}");
+                assert_eq!(current.period.closing_date.to_string(), closing, "{label}");
+                assert_eq!(current.period.due_date.to_string(), due, "{label}");
+                start = current.period.closing_date.succ_opt().unwrap();
+                assert_eq!(current.period.period_end_exclusive, start, "{label}");
+                assert_eq!(current.billing_timezone, "America/Mexico_City");
+                finish(&db, u, card).await;
+            }
+            let all = db.statements(u, filter(card, None)).await.unwrap().items;
+            assert_eq!(all.len(), 4, "three closed statements and the next draft");
+        }
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_statement_with_wrong_dates_is_refused(pool: PgPool) {
+    let (_, u, _, _) = fixture(pool.clone()).await;
+    let rule = DueRule::DaysAfterClose { days: 20 };
+    let card = scheduled_card(&pool, u, 20, &rule, "2025-01-10T18:00:00Z", true).await;
+    // The first statement covers December 21 to January 20, so the next one starts on January 21.
+    let right = ["2025-01-21", "2025-02-21", "2025-02-20", "2025-03-12"];
+    let insert = |dates: [&'static str; 4]| {
+        let pool = pool.clone();
+        async move {
+            let mut tx = pool.begin().await.unwrap();
+            let result = sqlx::query("INSERT INTO credit_card_statement(account_id,currency_id,period_start,period_end_exclusive,closing_date,due_date,billing_timezone) VALUES($1,2,$2::date,$3::date,$4::date,$5::date,'America/Mexico_City')")
+                .bind(card).bind(dates[0]).bind(dates[1]).bind(dates[2]).bind(dates[3])
+                .execute(&mut *tx).await;
+            tx.rollback().await.unwrap();
+            result.err().and_then(|e| {
+                e.as_database_error()
+                    .and_then(|e| e.constraint())
+                    .map(str::to_owned)
+            })
+        }
+    };
+    // The right dates pass this check. A card can have only one open statement, so another stops it.
+    assert_eq!(insert(right).await.as_deref(), Some("card_one_draft"));
+    for (reason, dates) in [
+        (
+            "due one day early",
+            ["2025-01-21", "2025-02-21", "2025-02-20", "2025-03-11"],
+        ),
+        (
+            "due one day late",
+            ["2025-01-21", "2025-02-21", "2025-02-20", "2025-03-13"],
+        ),
+        (
+            "closes on the wrong day",
+            ["2025-01-21", "2025-02-22", "2025-02-21", "2025-03-13"],
+        ),
+        (
+            "starts one day late",
+            ["2025-01-22", "2025-02-21", "2025-02-20", "2025-03-12"],
+        ),
+        (
+            "skips a month",
+            ["2025-02-21", "2025-03-21", "2025-03-20", "2025-04-09"],
+        ),
+        (
+            "repeats the first period",
+            ["2024-12-21", "2025-01-21", "2025-01-20", "2025-02-09"],
+        ),
+    ] {
+        assert_eq!(
+            insert(dates).await.as_deref(),
+            Some("card_statement_integrity"),
+            "{reason}"
+        );
+    }
+}
