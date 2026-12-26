@@ -36,9 +36,9 @@ Each step is its own PR.
 
 - [x] Step 1 (December 24, 2026)
 - [x] Step 2 (December 26, 2026): `POST /v1/billing-schedule-preview`
-- [ ] Step 3
+- [x] Step 3 (December 26, 2026): done in the frontend project
 - [x] Step 4 (December 26, 2026)
-- [ ] Step 5
+- [x] Step 5 (December 26, 2026): Rust creates every statement; the database still checks its dates until step 6
 - [ ] Step 6
 
 ## Surprises & Discoveries
@@ -46,7 +46,7 @@ Each step is its own PR.
 - The SQL copy is used in more places than the forecast: a trigger checks every new statement, and `card_initialize_statement` creates the first one.
 - An existing database test, `due_rules_match_sql_preserve_replays_and_reject_calendar_edits`, already compares Rust with SQL. It guards against the copies drifting until step 6.
 - The frontend also has the 1 to 90 limit in the form itself (`billing-date-fields.tsx`), and `dates.ts` has an unused function that repeats it. Step 3 must remove both.
-- A database trigger creates each card's first statement, so step 5 must also move that to Rust.
+- A database trigger creates each card's first statement, so step 5 must also move that to Rust. The trigger runs as soon as the settings are saved, so step 5 needs a migration to remove it.
 
 ## Decision Log
 
@@ -54,6 +54,8 @@ Each step is its own PR.
 | --- | --- | --- | --- |
 | 2026-12-24 | The domain has its own small error, `InvalidBilling`, and the app turns it into `CardError` | `CardError` also covers storage and versions, which the domain must not know about | - |
 | 2026-12-26 | The preview takes a closing date, not a closing day, and returns three cycles | The form asks for a date and shows three cycles | - |
+| 2026-12-26 | The database refuses a card without a statement | The old trigger guaranteed this, and nothing would repair such a card later | - |
+| 2026-12-26 | `open_first_statement` is public in `spendsense-postgres` | Database tests need cards with an old creation date, which the app never makes. They now run the same code as the app | - |
 | 2026-12-24 | `spendsense-app` re-exports the moved types | The adapters keep their imports, so this step stays a pure move | - |
 
 ## Outcomes & Retrospective

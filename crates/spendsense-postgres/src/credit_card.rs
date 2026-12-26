@@ -71,6 +71,41 @@ pub(crate) async fn read_settings(
     })
 }
 
+async fn insert_statement(
+    tx: &mut Transaction<'_, Pg>,
+    account: i64,
+    currency: i64,
+    period: &BillingPeriod,
+    timezone: &str,
+) -> Result<(), CardError> {
+    sqlx::query("INSERT INTO credit_card_statement(account_id,currency_id,period_start,period_end_exclusive,closing_date,due_date,billing_timezone) VALUES($1,$2,$3,$4,$5,$6,$7)")
+        .bind(account).bind(currency).bind(period.period_start).bind(period.period_end_exclusive).bind(period.closing_date)
+        .bind(period.due_date).bind(timezone).execute(&mut **tx).await.map_err(storage)?;
+    Ok(())
+}
+
+/// Opens a new card's first statement: the period with the day the card was created, in the card's
+/// timezone. Call it in the transaction that creates the card, after its currency and settings.
+/// Public so that database tests can create cards with an old creation date.
+pub async fn open_first_statement(
+    tx: &mut Transaction<'_, Pg>,
+    owner: i64,
+    account: i64,
+) -> Result<(), CardError> {
+    let settings = read_settings(tx, owner, account).await?;
+    let (created_on, currency): (chrono::NaiveDate, i64) = sqlx::query_as(
+        "SELECT (cc.created_at AT TIME ZONE cc.billing_timezone)::date,ac.currency_id
+        FROM credit_card_settings cc JOIN account_currency ac ON ac.account_id=cc.account_id
+        WHERE cc.account_id=$1 AND ac.deleted_at IS NULL",
+    )
+    .bind(account)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(storage)?;
+    let period = BillingPeriod::containing(created_on, settings.closing_day, &settings.due_rule)?;
+    insert_statement(tx, account, currency, &period, &settings.billing_timezone).await
+}
+
 #[async_trait]
 impl CardStore for Postgres {
     async fn summary(&self, owner: i64, input: SummaryInput) -> Result<CardSummary, CardError> {
@@ -711,9 +746,14 @@ impl CardStore for Postgres {
             settings.closing_day,
             &settings.due_rule,
         )?;
-        sqlx::query("INSERT INTO credit_card_statement(account_id,currency_id,period_start,period_end_exclusive,closing_date,due_date,billing_timezone) VALUES($1,$2,$3,$4,$5,$6,$7)")
-            .bind(account).bind(current.currency_id).bind(next.period_start).bind(next.period_end_exclusive).bind(next.closing_date)
-            .bind(next.due_date).bind(current.billing_timezone).execute(&mut *tx).await.map_err(storage)?;
+        insert_statement(
+            &mut tx,
+            account,
+            current.currency_id,
+            &next,
+            &current.billing_timezone,
+        )
+        .await?;
         let result = read_statement(&mut tx, owner, id).await?;
         tx.commit().await.map_err(storage)?;
         Ok(result)

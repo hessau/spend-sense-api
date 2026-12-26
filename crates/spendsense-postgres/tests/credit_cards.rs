@@ -3,7 +3,7 @@ use spendsense_app::{
     account::{AccountStore, Accounts, CurrencySetup},
     identity::{CompleteFields, Identity, IdentityStore},
 };
-use spendsense_postgres::Postgres;
+use spendsense_postgres::{Postgres, open_first_statement};
 use sqlx::{PgPool, Postgres as Pg, Transaction};
 use std::sync::Arc;
 
@@ -39,6 +39,10 @@ async fn insert_card(tx: &mut Transaction<'_, Pg>, user: i64, timezone: Option<&
     if let Some(timezone) = timezone {
         sqlx::query("INSERT INTO credit_card_settings(account_id,credit_limit,closing_day,due_days_after_close,billing_timezone) VALUES($1,20000,20,20,$2)")
             .bind(id).bind(timezone).execute(&mut **tx).await.unwrap();
+        // This name is wrong on purpose, so there is no local date to start from.
+        if timezone != "Not/A_Zone" {
+            open_first_statement(tx, user, id).await.unwrap();
+        }
     }
     id
 }
@@ -974,4 +978,60 @@ async fn offered_timezones_are_authoritative_for_new_cards_but_preserve_history(
         .await
         .unwrap();
     assert_eq!(count, TIMEZONES.len() as i64 + 1);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_new_card_and_its_first_statement_are_saved_together(pool: PgPool) {
+    use spendsense_app::account::AccountError;
+    let db = Arc::new(Postgres::from_pool(pool.clone()));
+    db.migrate().await.unwrap();
+    let user = owner(&db).await;
+    let kind: i64 =
+        sqlx::query_scalar("SELECT id FROM account_type WHERE category='credit' LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let svc = Accounts::new(db.clone());
+    let positions = [CurrencySetup::zero(2, true)];
+    let create = || {
+        svc.create_configured(
+            user,
+            "Card",
+            None,
+            kind,
+            &positions,
+            configured_options("first"),
+        )
+    };
+    let saved = || async {
+        sqlx::query_as::<_, (i64, i64, i64)>("SELECT (SELECT count(*) FROM account),(SELECT count(*) FROM credit_card_statement),(SELECT count(*) FROM account_create_receipt)")
+            .fetch_one(&pool).await.unwrap()
+    };
+
+    // A failure while saving the statement saves nothing at all.
+    sqlx::raw_sql("CREATE FUNCTION fail_statement() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''broken''; END'; CREATE TRIGGER a_fail BEFORE INSERT ON credit_card_statement FOR EACH ROW EXECUTE FUNCTION fail_statement()")
+        .execute(&pool).await.unwrap();
+    assert_eq!(create().await, Err(AccountError::Storage));
+    assert_eq!(saved().await, (0, 0, 0));
+    sqlx::raw_sql("DROP TRIGGER a_fail ON credit_card_statement")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // The same request then works, and repeating it adds nothing.
+    let card = create().await.unwrap();
+    assert_eq!(create().await.unwrap(), card);
+    assert_eq!(saved().await, (1, 1, 1));
+    let covers_creation: bool = sqlx::query_scalar("SELECT s.status='draft' AND s.currency_id=2 AND (cc.created_at AT TIME ZONE cc.billing_timezone)::date BETWEEN s.period_start AND s.closing_date FROM credit_card_statement s JOIN credit_card_settings cc USING(account_id) WHERE s.account_id=$1")
+        .bind(card.id).fetch_one(&pool).await.unwrap();
+    assert!(covers_creation);
+
+    // The database refuses a card that has no statement.
+    let mut tx = pool.begin().await.unwrap();
+    let bare = insert_card(&mut tx, user, None).await;
+    sqlx::query("INSERT INTO credit_card_settings(account_id,closing_day,due_days_after_close,billing_timezone) VALUES($1,20,20,'UTC')")
+        .bind(bare).execute(&mut *tx).await.unwrap();
+    let error = tx.commit().await.unwrap_err();
+    assert_eq!(constraint(&error), Some("card_first_statement"));
+    assert_eq!(saved().await, (1, 1, 1));
 }

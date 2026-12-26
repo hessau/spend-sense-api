@@ -7,7 +7,7 @@ use spendsense_app::{
     transaction::*,
     transfer::{TransferDraft, TransferPatch, TransferStore},
 };
-use spendsense_postgres::Postgres;
+use spendsense_postgres::{Postgres, open_first_statement};
 use sqlx::PgPool;
 use std::sync::Arc;
 fn time(s: &str) -> DateTime<Utc> {
@@ -47,6 +47,7 @@ async fn fixture(pool: PgPool) -> (Arc<Postgres>, i64, i64, i64) {
     // Historical origin is fixture-only; production HTTP always starts at actual creation.
     sqlx::query("INSERT INTO credit_card_settings(account_id,credit_limit,closing_day,due_days_after_close,billing_timezone,created_at) VALUES($1,20000,20,20,'America/Mexico_City','2025-01-10T18:00:00Z')")
         .bind(card).execute(&mut *tx).await.unwrap();
+    open_first_statement(&mut tx, u.id, card).await.unwrap();
     tx.commit().await.unwrap();
     let category: i64 = sqlx::query_scalar(
         "SELECT id FROM category WHERE type='expense' AND is_system ORDER BY id LIMIT 1",
@@ -873,6 +874,7 @@ async fn browser_billing_fixture(
     .unwrap();
     sqlx::query("INSERT INTO credit_card_settings(account_id,credit_limit,closing_day,due_days_after_close,billing_timezone,created_at) VALUES($1,20000,20,20,'America/Mexico_City','2025-01-10T18:00:00Z')")
         .bind(card).execute(&mut *tx).await.unwrap();
+    open_first_statement(&mut tx, owner, card).await.unwrap();
     tx.commit().await.unwrap();
     let category: i64 = sqlx::query_scalar(
         "SELECT id FROM category WHERE type='expense' AND is_system ORDER BY id LIMIT 1",

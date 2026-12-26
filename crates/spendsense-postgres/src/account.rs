@@ -271,6 +271,10 @@ impl AccountStore for Postgres {
                 .bind(id).bind(&settings.credit_limit).bind(i16::from(settings.closing_day))
                 .bind(days).bind(&settings.billing_timezone).bind(rule).bind(day).bind(month)
                 .execute(&mut *tx).await.map_err(storage)?;
+            // The settings were validated above, so a failure here is not the user's mistake.
+            crate::open_first_statement(&mut tx, user, id)
+                .await
+                .map_err(|_| AccountError::Storage)?;
         }
         let account = read_tx(&mut tx, user, id).await?;
         if let Some(key) = options.key.as_deref() {
