@@ -1,6 +1,6 @@
 # Protected files: a change here needs the owner's approval.
-# GitHub enforces this once "Require review from Code Owners" is on in the main ruleset.
-# That waits for Claude's own GitHub identity: nobody can approve their own pull request.
+# GitHub enforces this through "Require review from Code Owners" in the main ruleset.
+# Claude opens pull requests as its own app, because nobody can approve their own.
 
 # The checks themselves
 /.github/ @hessau
