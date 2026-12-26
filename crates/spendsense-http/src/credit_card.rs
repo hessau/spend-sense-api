@@ -364,7 +364,7 @@ impl ValidateInput for SchedulePreviewRequest {
         };
         match upcoming_cycles(close, &self.due_rule.clone().into(), PREVIEW_CYCLES) {
             Ok(_) => vec![],
-            Err(_) => error("due_rule", "Not valid for this closing day"),
+            Err(_) => error("due_rule", DueRule::REQUIREMENT),
         }
     }
 }
@@ -2972,6 +2972,9 @@ mod tests {
             assert_eq!(status, StatusCode::BAD_REQUEST, "{date} {rule}");
             assert_eq!(v["error"]["code"], "validation_error");
             assert_eq!(v["error"]["fields"][0]["field"], field, "{date} {rule}");
+            if field == "due_rule" {
+                assert_eq!(v["error"]["fields"][0]["message"], DueRule::REQUIREMENT);
+            }
         }
         let (status, v) = request(
             app(),

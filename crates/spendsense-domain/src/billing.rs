@@ -14,6 +14,9 @@ pub enum DueRule {
 }
 
 impl DueRule {
+    /// What `validate` accepts, in words for the person filling in the form. Keep the two in step.
+    pub const REQUIREMENT: &str = "Use 1 to 90 days after closing, or a payment day that falls after closing in every month, including February";
+
     pub fn validate(&self, closing_day: u8) -> Result<(), InvalidBilling> {
         let valid = (1..=31).contains(&closing_day)
             && match *self {
