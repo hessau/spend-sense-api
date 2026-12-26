@@ -19,6 +19,14 @@ Install the spelling checker with `brew install typos-cli`. If it reports a word
 
 The owner can merge past a failed check from the pull request page. GitHub records it.
 
+## Automatic merging
+
+When all four checks pass, `./scripts/auto-merge` merges a pull request that Claude opened and that adds or edits only low-risk documents: the README and `.agents/knowledge/`, except the business rules in `domains/`. Everything else waits for the owner, including deleted files. `./scripts/auto-merge --low-risk origin/main HEAD` tells whether a branch qualifies.
+
+To hold one back, make it a draft or request changes. To turn this off, disable "Merge low-risk documents" in the repository's Actions tab. `Checks` does not run again on `main` after an automatic merge, because GitHub starts no workflows for merges made with its own token.
+
+## Reviewers
+
 The review agents need a `CLAUDE_CODE_OAUTH_TOKEN` repository secret. Create the token with `claude setup-token`, then store it with `gh secret set CLAUDE_CODE_OAUTH_TOKEN`. Without it the reviews fail and say so.
 
 If a reviewer is wrong, say why in the pull request description and run its check again. It reads the new description.
