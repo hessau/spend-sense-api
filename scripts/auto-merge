@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Merges Claude's own pull request when it changes only low-risk documents and every check passed.
+# Used by .github/workflows/auto-merge.yml, which runs the version of this script that is on main.
+# Usage: ./scripts/auto-merge --low-risk <base> <head>, or REPO=<owner/name> HEAD_SHA=<commit> ./scripts/auto-merge
+set -eu -o pipefail
+cd "$(dirname "$0")/.."
+
+# Leave out documents that carry decisions or instructions: requirements, contracts, plans and agent guides.
+allowed='^(README|\.agents/knowledge/(api|architecture|data|flows|operations|testing)/[A-Za-z0-9._/-]+)\.md$'
+required='["Checks", "PR rules", "Review (quality)", "Review (breaker)"]'
+
+wait_for_owner() { echo "Not merging: $1"; exit "${2:-0}"; }
+
+# Fails, and names the first file that needs a person, unless every file is a low-risk document.
+low_risk() {
+  local changes meta path old new
+  changes=$(git -c core.quotePath=true diff --raw --no-renames "$1...$2") || return 1
+  [ -n "$changes" ] || { echo "it changes no files"; return 1; }
+  while IFS=$'\t' read -r meta path; do
+    read -r old new _ <<<"$meta"
+    # Only regular files: no links, submodules or programs.
+    case "$old $new" in
+      ":100644 100644" | ":000000 100644") ;;
+      *) echo "$path is deleted, or is not a plain file"; return 1 ;;
+    esac
+    # Agents obey these files wherever they are.
+    [[ ! ${path##*/} =~ ^(AGENTS|CLAUDE) ]] || { echo "$path gives instructions to agents"; return 1; }
+    [[ $path =~ $allowed ]] || { echo "$path is not on the low-risk list"; return 1; }
+  done <<<"$changes"
+}
+
+if [ "${1:-}" = --low-risk ]; then
+  why=$(low_risk "$2" "$3") || wait_for_owner "$why" 1
+  echo "Low risk"
+  exit 0
+fi
+
+pr=$(gh api --paginate "repos/$REPO/pulls?state=open&base=main&per_page=100" | jq -s --arg sha "$HEAD_SHA" '[.[][] | select(.head.sha == $sha)]')
+[ "$(jq length <<<"$pr")" = 1 ] || wait_for_owner "no single open pull request into main has this commit"
+number=$(jq -r '.[0].number' <<<"$pr")
+jq -e '.[0] | .user.login == "hessau-claude[bot]" and .head.repo.full_name == .base.repo.full_name' <<<"$pr" >/dev/null || wait_for_owner "Claude did not open it"
+jq -e '.[0].draft == false' <<<"$pr" >/dev/null || wait_for_owner "it is a draft"
+
+git fetch -q origin "$HEAD_SHA"
+why=$(low_risk origin/main "$HEAD_SHA") || wait_for_owner "$why"
+
+checks=$(gh api --paginate "repos/$REPO/commits/$HEAD_SHA/check-runs?per_page=100" | jq -s '[.[].check_runs[] | select(.app.slug == "github-actions")]')
+missing=$(jq -r --argjson required "$required" '. as $runs | [$required[] | . as $name | select([$runs[] | select(.name == $name)] | length == 0 or any(.conclusion != "success"))] | join(", ")' <<<"$checks")
+[ -z "$missing" ] || wait_for_owner "not passed yet: $missing"
+
+objections=$(gh api --paginate "repos/$REPO/pulls/$number/reviews?per_page=100" | jq -s '[.[][] | select(.state != "COMMENTED" and .state != "PENDING")] | group_by(.user.login) | map(last | select(.state == "CHANGES_REQUESTED")) | length')
+[ "$objections" = 0 ] || wait_for_owner "someone asked for changes"
+
+# GitHub refuses the merge if the pull request has moved on from this commit.
+gh pr merge "$number" -R "$REPO" --merge --match-head-commit "$HEAD_SHA"
+echo "Merged pull request $number"
