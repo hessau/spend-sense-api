@@ -37,7 +37,7 @@ Each step is its own PR.
 - [x] Step 1 (December 24, 2026)
 - [x] Step 2 (December 26, 2026): `POST /v1/billing-schedule-preview`
 - [ ] Step 3
-- [ ] Step 4
+- [x] Step 4 (December 26, 2026)
 - [ ] Step 5
 - [ ] Step 6
 
