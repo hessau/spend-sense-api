@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
+        .route("/v1/billing-schedule-preview", post(schedule_preview))
         .route("/v1/accounts/{accountId}/credit-card-summary", get(summary))
         .route(
             "/v1/statements/{statementId}/payment-preview",
@@ -332,6 +333,85 @@ pub(crate) fn map_error(e: CardError, id: RequestId) -> ApiError {
     };
     ApiError::new(status, code, message, id)
 }
+/// How many cycles the preview shows.
+const PREVIEW_CYCLES: u32 = 3;
+
+#[derive(Clone, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SchedulePreviewRequest {
+    #[schema(format=Date)]
+    closing_date: String,
+    due_rule: DueRuleDto,
+}
+impl SchedulePreviewRequest {
+    /// Date-only and with a four-digit year, so every date in the answer has the same format.
+    fn closing_date(&self) -> Option<chrono::NaiveDate> {
+        let date: chrono::NaiveDate = self.closing_date.parse().ok()?;
+        (date.to_string() == self.closing_date && chrono::Datelike::year(&date) < 9999)
+            .then_some(date)
+    }
+}
+impl ValidateInput for SchedulePreviewRequest {
+    fn validate(&self) -> Vec<FieldError> {
+        let error = |field: &str, message: &str| {
+            vec![FieldError {
+                field: field.into(),
+                message: message.into(),
+            }]
+        };
+        let Some(close) = self.closing_date() else {
+            return error("closing_date", "Must be a valid date (YYYY-MM-DD)");
+        };
+        match upcoming_cycles(close, &self.due_rule.clone().into(), PREVIEW_CYCLES) {
+            Ok(_) => vec![],
+            Err(_) => error("due_rule", "Not valid for this closing day"),
+        }
+    }
+}
+#[derive(Serialize, utoipa::ToSchema)]
+pub(crate) struct BillingCycleResponse {
+    #[schema(format=Date)]
+    closing_date: String,
+    #[schema(format=Date)]
+    due_date: String,
+}
+#[derive(Serialize, utoipa::ToSchema)]
+pub(crate) struct SchedulePreviewResponse {
+    closing_day: u8,
+    due_rule: DueRuleDto,
+    cycles: Vec<BillingCycleResponse>,
+}
+
+#[utoipa::path(post,path="/v1/billing-schedule-preview",tag="Credit cards",security(("bearer_auth"=[])),
+    request_body=SchedulePreviewRequest,
+    description="Read-only closing and due dates of three consecutive cycles, starting with closing_date. Its day becomes the closing day; shorter months use their final day. Needs no card and stores nothing.",
+    responses((status=200,description="Schedule preview",body=DataEnvelope<SchedulePreviewResponse>),
+    (status=400,description="invalid_json or validation_error",body=crate::error::ErrorEnvelope),(status=401,description="unauthorized",body=crate::error::ErrorEnvelope),
+    (status=403,description="profile_required",body=crate::error::ErrorEnvelope),(status=500,description="internal_error",body=crate::error::ErrorEnvelope)))]
+pub(crate) async fn schedule_preview(
+    Extension(id): Extension<RequestId>,
+    Extension(_profile): Extension<AuthenticatedProfile>,
+    ValidatedJson(body): ValidatedJson<SchedulePreviewRequest>,
+) -> Result<Json<DataEnvelope<SchedulePreviewResponse>>, ApiError> {
+    let invalid = |id| map_error(CardError::InvalidInput, id);
+    let close = body.closing_date().ok_or_else(|| invalid(id.clone()))?;
+    let cycles = upcoming_cycles(close, &body.due_rule.clone().into(), PREVIEW_CYCLES)
+        .map_err(|_| invalid(id))?;
+    Ok(Json(DataEnvelope {
+        data: SchedulePreviewResponse {
+            closing_day: chrono::Datelike::day(&close) as u8,
+            due_rule: body.due_rule,
+            cycles: cycles
+                .into_iter()
+                .map(|cycle| BillingCycleResponse {
+                    closing_date: cycle.closing_date.to_string(),
+                    due_date: cycle.due_date.to_string(),
+                })
+                .collect(),
+        },
+    }))
+}
+
 #[utoipa::path(get,path="/v1/accounts/{accountId}/credit-card-settings",tag="Credit cards",security(("bearer_auth"=[])),
     params(("accountId"=i64,Path,description="Owned credit card account ID")),
     description="Read preserved card settings. Missing, foreign and non-card accounts return the same 404.",
@@ -2849,6 +2929,59 @@ mod tests {
             spec["paths"]["/v1/statements/{statementId}/close"]["post"]["responses"]["409"]
                 .is_object()
         );
+    }
+
+    #[tokio::test]
+    async fn schedule_preview_returns_three_cycles_and_names_the_invalid_field() {
+        let path = "/v1/billing-schedule-preview";
+        let body =
+            |date: &str, rule: &str| format!("{{\"closing_date\":\"{date}\",\"due_rule\":{rule}}}");
+        let days = r#"{"type":"days_after_close","days":20}"#;
+        let (status, v) = request(app(), "POST", path, &body("2027-01-31", days)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            v["data"],
+            serde_json::json!({
+                "closing_day": 31,
+                "due_rule": {"type": "days_after_close", "days": 20},
+                "cycles": [
+                    {"closing_date": "2027-01-31", "due_date": "2027-02-20"},
+                    {"closing_date": "2027-02-28", "due_date": "2027-03-20"},
+                    {"closing_date": "2027-03-31", "due_date": "2027-04-20"},
+                ],
+            })
+        );
+        let same_month = r#"{"type":"day_of_month","day":25,"month_offset":0}"#;
+        let (status, v) = request(app(), "POST", path, &body("2026-11-20", same_month)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(v["data"]["cycles"][2]["due_date"], "2027-01-25");
+        for (date, rule, field) in [
+            ("2027-02-29", days, "closing_date"),
+            ("2027-2-1", days, "closing_date"),
+            ("2027-02-01T00:00:00Z", days, "closing_date"),
+            ("+12027-02-01", days, "closing_date"),
+            ("9999-12-31", days, "closing_date"),
+            (
+                "2027-01-20",
+                r#"{"type":"days_after_close","days":91}"#,
+                "due_rule",
+            ),
+            ("2027-01-25", same_month, "due_rule"),
+        ] {
+            let (status, v) = request(app(), "POST", path, &body(date, rule)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{date} {rule}");
+            assert_eq!(v["error"]["code"], "validation_error");
+            assert_eq!(v["error"]["fields"][0]["field"], field, "{date} {rule}");
+        }
+        let (status, v) = request(
+            app(),
+            "POST",
+            path,
+            &body("2027-01-20", r#"{"type":"weekly"}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(v["error"]["code"], "invalid_json");
     }
 
     #[tokio::test]

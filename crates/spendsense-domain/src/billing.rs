@@ -105,6 +105,33 @@ impl BillingPeriod {
     }
 }
 
+/// A closing date and the payment date that follows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BillingCycle {
+    pub closing_date: NaiveDate,
+    pub due_date: NaiveDate,
+}
+
+/// Consecutive cycles that start with this closing date. Its day repeats each month.
+pub fn upcoming_cycles(
+    first_close: NaiveDate,
+    due_rule: &DueRule,
+    count: u32,
+) -> Result<Vec<BillingCycle>, InvalidBilling> {
+    let closing_day = first_close.day() as u8;
+    due_rule.validate(closing_day)?;
+    let first_month = first_close.with_day(1).ok_or(InvalidBilling)?;
+    (0..count)
+        .map(|offset| {
+            let closing_date = closing_in_month(monthly_date(first_month, offset)?, closing_day)?;
+            Ok(BillingCycle {
+                closing_date,
+                due_date: due_rule.due_date(closing_date)?,
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,5 +261,42 @@ mod tests {
             );
         }
         assert!(rule.due_date(NaiveDate::MAX).is_err());
+    }
+
+    #[test]
+    fn upcoming_cycles_clamp_short_months_and_recover_the_closing_day() {
+        let cycles = |close, rule| {
+            upcoming_cycles(date(close), &rule, 3).map(|cycles| {
+                cycles
+                    .iter()
+                    .map(|c| (c.closing_date.to_string(), c.due_date.to_string()))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let expected = |dates: [(&str, &str); 3]| {
+            Ok(dates.map(|(c, d)| (c.to_owned(), d.to_owned())).to_vec())
+        };
+        assert_eq!(
+            cycles("2027-01-31", DueRule::DaysAfterClose { days: 20 }),
+            expected([
+                ("2027-01-31", "2027-02-20"),
+                ("2027-02-28", "2027-03-20"),
+                ("2027-03-31", "2027-04-20"),
+            ])
+        );
+        let last_day = DueRule::DayOfMonth {
+            day: 31,
+            month_offset: 1,
+        };
+        assert_eq!(
+            cycles("2027-12-20", last_day),
+            expected([
+                ("2027-12-20", "2028-01-31"),
+                ("2028-01-20", "2028-02-29"),
+                ("2028-02-20", "2028-03-31"),
+            ])
+        );
+        assert!(cycles("2027-01-20", DueRule::DaysAfterClose { days: 91 }).is_err());
+        assert!(upcoming_cycles(NaiveDate::MAX, &DueRule::DaysAfterClose { days: 1 }, 3).is_err());
     }
 }

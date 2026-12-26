@@ -16,6 +16,7 @@ A $12,000 purchase in 12 installments creates one $12,000 expense and twelve $1,
 | --- | --- |
 | Read/update settings | GET/PATCH /v1/accounts/{accountId}/credit-card-settings |
 | Preview expense credit | POST /v1/accounts/{accountId}/credit-impact-preview |
+| Preview closing and due dates | POST /v1/billing-schedule-preview |
 | Preview exact schedule | POST /v1/accounts/{accountId}/installment-preview |
 | List/read plans | GET /v1/accounts/{accountId}/installment-plans; GET /v1/installment-plans/{planId} |
 | List/read bill | GET /v1/accounts/{accountId}/statements; GET /v1/statements/{statementId} |
