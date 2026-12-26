@@ -650,3 +650,139 @@ async fn fixed_day_forecast_groups_by_payment_month_and_reports_more(pool: PgPoo
     );
     assert!(!all.has_more);
 }
+
+type ForecastRow = (
+    Option<i64>,
+    chrono::NaiveDate,
+    chrono::NaiveDate,
+    chrono::NaiveDate,
+    BigDecimal,
+    i64,
+);
+/// The forecast as the database calculated it before it moved to Rust.
+/// Remove it, and the test below, together with the SQL functions.
+async fn forecast_in_sql(pool: &PgPool, card: i64) -> Vec<ForecastRow> {
+    sqlx::query_as(
+        "SELECT s.id,parts.period_start,parts.closing_date,parts.due_date,sum(parts.principal_amount),count(*)
+        FROM (SELECT i.principal_amount,card_period_start(i.scheduled_billing_date,cc.closing_day) AS period_start,
+            card_period_close(i.scheduled_billing_date,cc.closing_day) AS closing_date,
+            card_payment_due(card_period_close(i.scheduled_billing_date,cc.closing_day),cc.due_date_rule,cc.due_days_after_close,cc.due_day_of_month,cc.due_month_offset) AS due_date
+            FROM installment i JOIN installment_plan ip ON ip.id=i.installment_plan_id JOIN financial_transaction ft ON ft.id=ip.purchase_transaction_id
+            JOIN credit_card_settings cc ON cc.account_id=ft.account_id WHERE ft.account_id=$1 AND ft.currency_id=2
+            AND NOT EXISTS(SELECT 1 FROM credit_card_statement_item bi WHERE bi.installment_id=i.id)) parts
+        LEFT JOIN credit_card_statement s ON s.account_id=$1 AND s.currency_id=2 AND s.period_start=parts.period_start
+        GROUP BY s.id,parts.period_start,parts.closing_date,parts.due_date ORDER BY parts.due_date,parts.period_start",
+    )
+    .bind(card)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+async fn assert_forecast_matches_sql(db: &Postgres, pool: &PgPool, user: i64, card: i64) {
+    let expected = forecast_in_sql(pool, card).await;
+    assert!(!expected.is_empty());
+    for (from, months) in [("2025-01", 1), ("2025-03", 2), ("2025-02", 24)] {
+        let forecast = db.forecast(user, window(card, from, months)).await.unwrap();
+        let start: chrono::NaiveDate = format!("{from}-01").parse().unwrap();
+        let end = start
+            .checked_add_months(chrono::Months::new(u32::from(months)))
+            .unwrap();
+        let bills: Vec<ForecastRow> = forecast
+            .items
+            .iter()
+            .flat_map(|month| {
+                let total = month
+                    .bills
+                    .iter()
+                    .fold(BigDecimal::from(0), |sum, b| sum + &b.scheduled_principal);
+                assert_eq!(month.scheduled_principal, total);
+                month.bills.iter().map(|b| {
+                    assert_eq!(
+                        chrono::Datelike::with_day(&b.period.due_date, 1),
+                        Some(month.month)
+                    );
+                    assert_eq!(
+                        b.period.period_end_exclusive,
+                        b.period.closing_date.succ_opt().unwrap()
+                    );
+                    (
+                        b.statement_id,
+                        b.period.period_start,
+                        b.period.closing_date,
+                        b.period.due_date,
+                        b.scheduled_principal.clone(),
+                        b.installment_count,
+                    )
+                })
+            })
+            .collect();
+        let inside: Vec<ForecastRow> = expected
+            .iter()
+            .filter(|row| start <= row.3 && row.3 < end)
+            .cloned()
+            .collect();
+        assert_eq!(bills, inside, "card {card} from {from} for {months} months");
+        assert_eq!(forecast.has_more, expected.iter().any(|row| row.3 >= end));
+    }
+}
+#[sqlx::test(migrations = false)]
+async fn forecast_matches_the_sql_calculation_for_every_kind_of_schedule(pool: PgPool) {
+    let (db, u, _, c) = fixture(pool.clone()).await;
+    // Rule, days after closing, day of the month, month offset.
+    let rules = [
+        ("days_after_close", Some(1i16), None, None),
+        ("days_after_close", Some(30), None, None),
+        ("days_after_close", Some(90), None, None),
+        ("day_of_month", None, Some(5i16), Some(1i16)),
+        ("day_of_month", None, Some(31), Some(1)),
+        ("day_of_month", None, Some(31), Some(0)),
+    ];
+    let mut cards = 0;
+    for closing_day in [1i16, 15, 27, 28, 30, 31] {
+        for (rule, days, day, offset) in rules {
+            if offset == Some(0) && closing_day > 27 {
+                continue;
+            }
+            let mut tx = pool.begin().await.unwrap();
+            let card: i64 = sqlx::query_scalar("INSERT INTO account(name,account_type_id,person_id) SELECT $2,t.id,p.id FROM account_type t CROSS JOIN person p WHERE t.category='credit' AND p.user_id=$1 AND p.is_self RETURNING account.id")
+                .bind(u).bind(format!("Card {cards}")).fetch_one(&mut *tx).await.unwrap();
+            sqlx::query(
+                "INSERT INTO account_currency(account_id,currency_id,is_primary) VALUES($1,2,true)",
+            )
+            .bind(card)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            sqlx::query("INSERT INTO credit_card_settings(account_id,closing_day,due_date_rule,due_days_after_close,due_day_of_month,due_month_offset,billing_timezone,created_at) VALUES($1,$2,$3,$4,$5,$6,'America/Mexico_City','2025-01-10T18:00:00Z')")
+                .bind(card).bind(closing_day).bind(rule).bind(days).bind(day).bind(offset)
+                .execute(&mut *tx).await.unwrap();
+            tx.commit().await.unwrap();
+            // Amounts that do not divide evenly, billed on two different days of the same period.
+            for (key, amount, count, first_billing_date) in [
+                ("long", 1000, 14, None),
+                ("short", 100, 3, Some("2025-01-13".parse().unwrap())),
+            ] {
+                Transactions::new(db.clone())
+                    .create_with_plan(
+                        u,
+                        &format!("{key}-{card}"),
+                        TransactionCreate {
+                            fields: expense(card, c, amount, "2025-01-11T12:00:00-06:00", key),
+                            installment_plan: Some(PlanInput {
+                                installment_count: count,
+                                first_billing_date,
+                                expected_settings_version: 1,
+                            }),
+                        },
+                    )
+                    .await
+                    .unwrap();
+            }
+            assert_forecast_matches_sql(&db, &pool, u, card).await;
+            finish(&db, u, card).await;
+            assert_forecast_matches_sql(&db, &pool, u, card).await;
+            cards += 1;
+        }
+    }
+    assert_eq!(cards, 33);
+}

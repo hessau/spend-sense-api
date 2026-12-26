@@ -4,6 +4,7 @@ use bigdecimal::BigDecimal;
 use chrono::Datelike;
 use spendsense_app::{credit_card::*, transaction::NullablePatch};
 use sqlx::{Postgres as Pg, Transaction};
+use std::collections::{BTreeMap, HashMap};
 
 pub(crate) fn storage(e: sqlx::Error) -> CardError {
     match e.as_database_error().and_then(|e| e.constraint()) {
@@ -183,19 +184,40 @@ impl CardStore for Postgres {
         let end = from
             .checked_add_months(chrono::Months::new(u32::from(input.months)))
             .ok_or(CardError::InvalidInput)?;
-        let rows:Vec<(Option<i64>,chrono::NaiveDate,chrono::NaiveDate,chrono::NaiveDate,BigDecimal,i64)>=sqlx::query_as(
-            "SELECT s.id,parts.period_start,parts.closing_date,parts.due_date,sum(parts.principal_amount),count(*)
-            FROM (SELECT i.principal_amount,card_period_start(i.scheduled_billing_date,cc.closing_day) AS period_start,
-                card_period_close(i.scheduled_billing_date,cc.closing_day) AS closing_date,
-                card_payment_due(card_period_close(i.scheduled_billing_date,cc.closing_day),cc.due_date_rule,cc.due_days_after_close,cc.due_day_of_month,cc.due_month_offset) AS due_date
-                FROM installment i JOIN installment_plan ip ON ip.id=i.installment_plan_id JOIN financial_transaction ft ON ft.id=ip.purchase_transaction_id
-                JOIN credit_card_settings cc ON cc.account_id=ft.account_id WHERE ft.account_id=$1 AND ft.currency_id=$2
-                AND NOT EXISTS(SELECT 1 FROM credit_card_statement_item bi WHERE bi.installment_id=i.id)) parts
-            LEFT JOIN credit_card_statement s ON s.account_id=$1 AND s.currency_id=$2 AND s.period_start=parts.period_start
-            WHERE parts.due_date>=$3 AND parts.due_date<$4 GROUP BY s.id,parts.period_start,parts.closing_date,parts.due_date ORDER BY parts.due_date,parts.period_start")
-            .bind(input.account_id).bind(context.currency_id).bind(from).bind(end).fetch_all(&mut *tx).await.map_err(storage)?;
-        let has_more:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM installment i JOIN installment_plan ip ON ip.id=i.installment_plan_id JOIN financial_transaction ft ON ft.id=ip.purchase_transaction_id JOIN credit_card_settings cc ON cc.account_id=ft.account_id WHERE ft.account_id=$1 AND ft.currency_id=$2 AND card_payment_due(card_period_close(i.scheduled_billing_date,cc.closing_day),cc.due_date_rule,cc.due_days_after_close,cc.due_day_of_month,cc.due_month_offset)>=$3 AND NOT EXISTS(SELECT 1 FROM credit_card_statement_item bi WHERE bi.installment_id=i.id))")
-            .bind(input.account_id).bind(context.currency_id).bind(end).fetch_one(&mut *tx).await.map_err(storage)?;
+        let settings = read_settings(&mut tx, owner, input.account_id).await?;
+        let scheduled: Vec<(chrono::NaiveDate, BigDecimal, i64)> = sqlx::query_as(
+            "SELECT i.scheduled_billing_date,sum(i.principal_amount),count(*)
+            FROM installment i JOIN installment_plan ip ON ip.id=i.installment_plan_id JOIN financial_transaction ft ON ft.id=ip.purchase_transaction_id
+            WHERE ft.account_id=$1 AND ft.currency_id=$2
+            AND NOT EXISTS(SELECT 1 FROM credit_card_statement_item bi WHERE bi.installment_id=i.id)
+            GROUP BY i.scheduled_billing_date ORDER BY i.scheduled_billing_date")
+            .bind(input.account_id).bind(context.currency_id).fetch_all(&mut *tx).await.map_err(storage)?;
+        let statements: HashMap<chrono::NaiveDate, i64> = sqlx::query_as(
+            "SELECT period_start,id FROM credit_card_statement WHERE account_id=$1 AND currency_id=$2",
+        )
+        .bind(input.account_id)
+        .bind(context.currency_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(storage)?
+        .into_iter()
+        .collect();
+        // Two dates of the same period share a bill. A later period never has an earlier due date.
+        let mut bills: BTreeMap<chrono::NaiveDate, ForecastBill> = BTreeMap::new();
+        for (date, principal, count) in scheduled {
+            let period = BillingPeriod::containing(date, settings.closing_day, &settings.due_rule)?;
+            let bill = bills
+                .entry(period.period_start)
+                .or_insert_with(|| ForecastBill {
+                    statement_id: statements.get(&period.period_start).copied(),
+                    period,
+                    scheduled_principal: 0.into(),
+                    installment_count: 0,
+                });
+            bill.scheduled_principal += principal;
+            bill.installment_count += count;
+        }
+        let has_more = bills.values().any(|bill| bill.period.due_date >= end);
         let mut items = Vec::with_capacity(input.months as usize);
         for n in 0..input.months {
             items.push(ForecastMonth {
@@ -207,35 +229,19 @@ impl CardStore for Postgres {
                 bills: vec![],
             });
         }
-        for (
-            statement_id,
-            period_start,
-            closing_date,
-            due_date,
-            scheduled_principal,
-            installment_count,
-        ) in rows
-        {
+        for bill in bills.into_values() {
+            let due_date = bill.period.due_date;
+            if due_date < from || due_date >= end {
+                continue;
+            }
             let month = due_date.with_day(1).ok_or(CardError::Storage)?;
             let bucket = items
                 .iter_mut()
                 .find(|v| v.month == month)
                 .ok_or(CardError::Storage)?;
-            bucket.scheduled_principal += &scheduled_principal;
-            bucket.installment_count += installment_count;
-            bucket.bills.push(ForecastBill {
-                statement_id,
-                period: BillingPeriod {
-                    period_start,
-                    period_end_exclusive: closing_date
-                        .checked_add_days(chrono::Days::new(1))
-                        .ok_or(CardError::Storage)?,
-                    closing_date,
-                    due_date,
-                },
-                scheduled_principal,
-                installment_count,
-            });
+            bucket.scheduled_principal += &bill.scheduled_principal;
+            bucket.installment_count += bill.installment_count;
+            bucket.bills.push(bill);
         }
         tx.commit().await.map_err(storage)?;
         Ok(InstallmentForecast {
