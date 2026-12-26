@@ -24,6 +24,7 @@ As discovery questions are answered, list each new page below under its area wit
 - [GET /v1/statements/{statementId}/items](api/endpoints/get__v1__statements__param-statementid__items.md) — Verified statement reads/closing contract.
 - [POST /v1/statements/{statementId}/close](api/endpoints/post__v1__statements__param-statementid__close.md) — Verified statement reads/closing contract.
 
+- [POST billing schedule preview](api/endpoints/post__v1__billing-schedule-preview.md) — Closing and due dates before a card exists.
 - [POST installment preview](api/endpoints/post__v1__accounts__param-accountid__installment-preview.md) — Exact read-only schedule, due dates and credit impact.
 - [GET installment plan](api/endpoints/get__v1__installment-plans__param-planid.md) — Owned full-price purchase and saved principal schedule.
 - [GET card installment plans](api/endpoints/get__v1__accounts__param-accountid__installment-plans.md) — Bounded owner-scoped billing-status list.
