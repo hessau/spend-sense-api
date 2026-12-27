@@ -1,4 +1,5 @@
 //! One month's budget: its settings, its account roles, and everything its figures are made of.
+use crate::{account::normalize_text, transaction::validate_amount};
 use async_trait::async_trait;
 use bigdecimal::BigDecimal;
 use chrono::{DateTime, NaiveDate, Utc};
@@ -64,10 +65,61 @@ pub struct BudgetCard {
 pub struct BudgetItem {
     pub id: i64,
     pub version: i64,
+    pub fields: ItemFields,
+}
+
+/// What the user decides about planned income or an expense.
+#[derive(Clone, Debug)]
+pub struct ItemFields {
     pub name: String,
     pub category_id: i64,
     pub expected_date: NaiveDate,
     pub planned: PlannedItem,
+}
+
+impl ItemFields {
+    /// Trims the name. The amount must be positive, with no more decimals than its currency has.
+    pub fn checked(mut self, decimal_places: i16) -> Result<Self, BudgetError> {
+        self.name = normalize_text(&self.name, 100).map_err(|_| BudgetError::InvalidInput)?;
+        validate_amount(&self.planned.amount, decimal_places)
+            .map_err(|_| BudgetError::InvalidInput)?;
+        Ok(self)
+    }
+}
+
+/// Changes to an item. `None` keeps what is saved.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ItemPatch {
+    pub kind: Option<ItemKind>,
+    pub name: Option<String>,
+    pub category_id: Option<i64>,
+    pub currency_id: Option<i64>,
+    pub amount: Option<BigDecimal>,
+    pub expected_date: Option<NaiveDate>,
+    pub included: Option<bool>,
+}
+
+impl ItemPatch {
+    pub fn apply_to(self, saved: ItemFields) -> ItemFields {
+        ItemFields {
+            name: self.name.unwrap_or(saved.name),
+            category_id: self.category_id.unwrap_or(saved.category_id),
+            expected_date: self.expected_date.unwrap_or(saved.expected_date),
+            planned: PlannedItem {
+                currency_id: self.currency_id.unwrap_or(saved.planned.currency_id),
+                kind: self.kind.unwrap_or(saved.planned.kind),
+                amount: self.amount.unwrap_or(saved.planned.amount),
+                included: self.included.unwrap_or(saved.planned.included),
+            },
+        }
+    }
+}
+
+/// An item's ID and the version its next change must be based on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SavedItem {
+    pub id: i64,
+    pub version: i64,
 }
 
 /// Everything shown for a month, read at one point in time.
@@ -99,7 +151,11 @@ impl MonthBudget {
                     })
             })
             .collect();
-        let items: Vec<_> = self.items.iter().map(|item| item.planned.clone()).collect();
+        let items: Vec<_> = self
+            .items
+            .iter()
+            .map(|i| i.fields.planned.clone())
+            .collect();
         let cards: Vec<_> = self.cards.iter().map(|card| card.bills.clone()).collect();
         month_figures(self.month, &balances, &items, &cards)
     }
@@ -138,4 +194,27 @@ pub trait BudgetStore: Send + Sync {
         role: AccountRole,
         now: DateTime<Utc>,
     ) -> Result<SavedMonth, BudgetError>;
+    /// Repeating a request with its key returns the first answer.
+    async fn add_item(
+        &self,
+        owner: i64,
+        key: &str,
+        month: BudgetMonth,
+        fields: ItemFields,
+        now: DateTime<Utc>,
+    ) -> Result<SavedItem, BudgetError>;
+    async fn change_item(
+        &self,
+        owner: i64,
+        item: SavedItem,
+        patch: ItemPatch,
+        now: DateTime<Utc>,
+    ) -> Result<SavedItem, BudgetError>;
+    /// Removing an item again succeeds, so a lost answer can be retried.
+    async fn remove_item(
+        &self,
+        owner: i64,
+        item: SavedItem,
+        now: DateTime<Utc>,
+    ) -> Result<(), BudgetError>;
 }

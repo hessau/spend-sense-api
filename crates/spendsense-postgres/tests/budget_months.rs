@@ -1,4 +1,5 @@
-//! Setting up budgets, starting a month and what the month then shows, on a real database.
+//! Setting up budgets, starting a month, planning items and what the month then shows, on a real
+//! database.
 use bigdecimal::BigDecimal;
 use chrono::{DateTime, Utc};
 use spendsense_app::{
@@ -536,4 +537,255 @@ async fn a_month_shows_only_its_own_users_data(pool: PgPool) {
     assert_eq!(view.accounts.len(), 1);
     assert!(view.cards.is_empty() && view.items.is_empty());
     assert_eq!(view.figures()[&1].projected_money_left(), money(7));
+}
+
+const JANUARY: &str = "2027-01-10T18:00:00Z";
+
+impl Fixture {
+    /// A user whose January has started, and their own expense category.
+    async fn planner(&self, name: &str) -> (i64, i64) {
+        let user = self.user(name).await;
+        let bank = self.account(user, 1, 1_000).await;
+        self.start(user, "k", setup(), &[(bank, Available)], JANUARY)
+            .await
+            .unwrap();
+        (user, self.category(user, "expense").await)
+    }
+
+    async fn category(&self, user: i64, kind: &str) -> i64 {
+        sqlx::query_scalar(
+            "INSERT INTO category(user_id,name,type) VALUES($1,'Own',$2) RETURNING id",
+        )
+        .bind(user)
+        .bind(kind)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn add(&self, user: i64, key: &str, item: ItemFields) -> Result<SavedItem, BudgetError> {
+        let january = month("2027-01-01");
+        self.db
+            .add_item(user, key, january, item, time(JANUARY))
+            .await
+    }
+
+    async fn change(
+        &self,
+        user: i64,
+        item: SavedItem,
+        patch: ItemPatch,
+    ) -> Result<SavedItem, BudgetError> {
+        self.db.change_item(user, item, patch, time(JANUARY)).await
+    }
+
+    async fn remove(&self, user: i64, item: SavedItem) -> Result<(), BudgetError> {
+        self.db.remove_item(user, item, time(JANUARY)).await
+    }
+}
+
+/// 40 pesos of rent on January 5.
+fn rent(category_id: i64) -> ItemFields {
+    ItemFields {
+        name: " Rent ".into(),
+        category_id,
+        expected_date: "2027-01-05".parse().unwrap(),
+        planned: PlannedItem {
+            currency_id: 1,
+            kind: ItemKind::Expense,
+            amount: 40.into(),
+            included: true,
+        },
+    }
+}
+fn amount(value: &str) -> ItemPatch {
+    ItemPatch {
+        amount: Some(value.parse().unwrap()),
+        ..Default::default()
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn planned_items_change_the_projection_but_never_a_balance(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let (user, food) = f.planner("alice").await;
+    let left = async || {
+        let figures = f.view(user, "2027-01-10").await.figures().remove(&1);
+        let figures = figures.unwrap();
+        assert_eq!(figures.available_now, money(1_000));
+        figures.projected_money_left()
+    };
+    let item = f.add(user, "a", rent(food)).await.unwrap();
+    assert_eq!(left().await, money(960));
+    let item = f.change(user, item, amount("50.25")).await.unwrap();
+    assert_eq!(left().await, "949.75".parse::<BigDecimal>().unwrap());
+    let exclude = ItemPatch {
+        included: Some(false),
+        ..Default::default()
+    };
+    let item = f.change(user, item, exclude).await.unwrap();
+    assert_eq!(left().await, money(1_000));
+    // Everything can change at once, also from an expense to income.
+    let everything = ItemPatch {
+        kind: Some(ItemKind::Income),
+        name: Some(" Salary ".into()),
+        category_id: Some(f.category(user, "income").await),
+        currency_id: Some(2),
+        amount: Some(700.into()),
+        expected_date: Some("2027-01-31".parse().unwrap()),
+        included: Some(true),
+    };
+    let salary = everything.category_id.unwrap();
+    let item = f.change(user, item, everything).await.unwrap();
+    let view = f.view(user, "2027-01-10").await;
+    let saved = &view.items[0];
+    assert_eq!((saved.id, saved.version), (item.id, 4));
+    assert_eq!(saved.fields.name, "Salary");
+    assert_eq!(saved.fields.category_id, salary);
+    assert_eq!(saved.fields.expected_date.to_string(), "2027-01-31");
+    assert_eq!(view.figures()[&2].income_expected, money(700));
+    assert_eq!(left().await, money(1_000));
+    f.remove(user, item).await.unwrap();
+    assert!(f.view(user, "2027-01-10").await.items.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_same_add_request_sent_twice_adds_one_item(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let (user, food) = f.planner("alice").await;
+    let mut late = rent(food);
+    late.expected_date = "2027-02-01".parse().unwrap();
+    let refused = f.add(user, "a", late).await;
+    assert_eq!(refused, Err(Refused(DateOutsideMonth)));
+    // A refused request leaves its key free.
+    let (first, second) = tokio::join!(f.add(user, "a", rent(food)), f.add(user, "a", rent(food)));
+    assert_eq!(first, second);
+    let first = first.unwrap();
+    f.change(user, first, amount("50")).await.unwrap();
+    assert_eq!(f.add(user, "a", rent(food)).await, Ok(first));
+    let mut other = rent(food);
+    other.planned.included = false;
+    assert_eq!(
+        f.add(user, "a", other).await,
+        Err(BudgetError::IdempotencyConflict)
+    );
+    assert_eq!(f.view(user, "2027-01-10").await.items.len(), 1);
+}
+
+#[sqlx::test(migrations = false)]
+async fn items_need_a_usable_category_a_known_currency_and_an_exact_amount(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let (user, food) = f.planner("alice").await;
+    let (_, foreign) = f.planner("bob").await;
+    let item = f.add(user, "a", rent(food)).await.unwrap();
+    let income = f.category(user, "income").await;
+    let category = |id| ItemPatch {
+        category_id: Some(id),
+        ..Default::default()
+    };
+    let to_income = ItemPatch {
+        kind: Some(ItemKind::Income),
+        ..Default::default()
+    };
+    let currency = ItemPatch {
+        currency_id: Some(999),
+        ..Default::default()
+    };
+    let name = ItemPatch {
+        name: Some("  ".into()),
+        ..Default::default()
+    };
+    let invalid = BudgetError::InvalidInput;
+    for (patch, error) in [
+        (category(foreign), Refused(CategoryUnavailable)),
+        (category(income), Refused(CategoryUnavailable)),
+        (to_income, Refused(CategoryUnavailable)),
+        (currency, invalid.clone()),
+        (name, invalid.clone()),
+        (amount("0"), invalid.clone()),
+        (amount("-1"), invalid.clone()),
+        (amount("1.005"), invalid),
+    ] {
+        // Adding and changing follow the same rules.
+        let added = patch.clone().apply_to(rent(food));
+        assert_eq!(
+            f.add(user, "b", added).await,
+            Err(error.clone()),
+            "{patch:?}"
+        );
+        let changed = f.change(user, item, patch.clone()).await;
+        assert_eq!(changed, Err(error), "{patch:?}");
+    }
+    let other = sqlx::query_scalar(
+        "INSERT INTO category(user_id,name,type) VALUES($1,'Other','expense') RETURNING id",
+    );
+    let other: i64 = other.bind(user).fetch_one(&f.pool).await.unwrap();
+    sqlx::query("UPDATE category SET status='inactive' WHERE user_id=$1")
+        .bind(user)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    // An item keeps its category after that becomes inactive, but no new one can choose it.
+    let item = f.change(user, item, amount("50")).await.unwrap();
+    assert_eq!(item.version, 2);
+    let moved = f.change(user, item, category(other)).await;
+    assert_eq!(moved, Err(Refused(CategoryUnavailable)));
+    let new = f.add(user, "b", rent(food)).await;
+    assert_eq!(new, Err(Refused(CategoryUnavailable)));
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_item_changes_only_from_its_current_version(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let (user, food) = f.planner("alice").await;
+    let first = f.add(user, "a", rent(food)).await.unwrap();
+    let (one, other) = tokio::join!(
+        f.change(user, first, amount("50")),
+        f.change(user, first, amount("60"))
+    );
+    let (saved, refused) = match (one, other) {
+        (Ok(saved), Err(refused)) | (Err(refused), Ok(saved)) => (saved, refused),
+        both => panic!("one of the two must be refused: {both:?}"),
+    };
+    assert_eq!(refused, Refused(VersionConflict));
+    let stale = f.remove(user, first).await;
+    assert_eq!(stale, Err(Refused(VersionConflict)));
+    f.remove(user, saved).await.unwrap();
+    // The answer may have been lost, so the same request succeeds again.
+    f.remove(user, saved).await.unwrap();
+    let gone = f.change(user, saved, amount("70")).await;
+    assert_eq!(gone, Err(Refused(ItemNotFound)));
+}
+
+#[sqlx::test(migrations = false)]
+async fn items_are_only_changed_by_their_user_in_their_month(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let (alice, food) = f.planner("alice").await;
+    let (bob, _) = f.planner("bob").await;
+    let item = f.add(alice, "a", rent(food)).await.unwrap();
+    let not_found = || Err(Refused(ItemNotFound));
+    assert_eq!(f.change(bob, item, amount("1")).await, not_found());
+    assert_eq!(f.remove(bob, item).await, Err(Refused(ItemNotFound)));
+    let outside = ItemPatch {
+        expected_date: Some("2026-12-31".parse().unwrap()),
+        ..Default::default()
+    };
+    assert_eq!(
+        f.change(alice, item, outside).await,
+        Err(Refused(DateOutsideMonth))
+    );
+    let february = time("2027-02-10T18:00:00Z");
+    let add = async |first_day| {
+        let mut fields = rent(food);
+        fields.expected_date = month(first_day).first_day();
+        let month = month(first_day);
+        f.db.add_item(alice, "b", month, fields, february).await
+    };
+    assert_eq!(add("2027-01-01").await, Err(Refused(MonthNotCurrent)));
+    assert_eq!(add("2027-02-01").await, Err(Refused(MonthNotStarted)));
+    let late = f.db.change_item(alice, item, amount("1"), february).await;
+    assert_eq!(late, Err(Refused(MonthNotCurrent)));
+    let late = f.db.remove_item(alice, item, february).await;
+    assert_eq!(late, Err(Refused(MonthNotCurrent)));
+    assert_eq!(f.view(alice, "2027-01-10").await.items[0].version, 1);
 }
