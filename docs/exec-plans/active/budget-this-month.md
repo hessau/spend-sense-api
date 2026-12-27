@@ -89,7 +89,7 @@ Run `./scripts/verify` at each step, and `./scripts/verify-full` at the end.
 ## Progress
 
 - [x] Step 1 (December 26, 2026)
-- [ ] Step 2
+- [x] Step 2 (December 26, 2026): the tables only; steps 3 and 4 add the code that uses them
 - [ ] Step 3
 - [ ] Step 4
 - [ ] Step 5
@@ -101,6 +101,7 @@ Run `./scripts/verify` at each step, and `./scripts/verify-full` at the end.
 - A bill stays open until the user closes it, even after its due date, so an open bill can be overdue. It still counts.
 - While a bill waits to be closed, the next bill does not exist yet. Its purchases are missing from what is due. Step 3 should tell the user, using the summary's `closing_pending`.
 - The domain has no time zone data. Step 3 turns the current instant into a local date before calling the rules, so the time zone case is tested there.
+- The database does not check who owns an account or category, whether an account is a card, or decimals. Doing so would need triggers. Steps 3 and 4 must check these; the [list](../../../.agents/knowledge/data/tables/budget.md) is in the knowledge pages.
 
 ## Decision Log
 
@@ -108,6 +109,8 @@ Run `./scripts/verify` at each step, and `./scripts/verify-full` at the end.
 | --- | --- | --- | --- |
 | 2026-12-26 | Build budgets in six slices, this one first | The full plan delivered little until near its end | Finishing the whole backend plan before coding |
 | 2026-12-26 | Require version checks on new budget routes only | The frontend does not send them yet, so its edits would fail | Requiring them on all edits (A16) |
+| 2026-12-26 | Every planned item needs a category of its own kind | The same rule as transactions, which items will be linked to in slice 2 | - |
+| 2026-12-26 | One table keeps the answers to all budget create requests | The existing receipt tables each belong to one kind of record and need a trigger | - |
 | 2026-12-26 | Budgets joins the menu with slice 2 | Until payments can be linked, a paid expense lowers available money and still shows as unpaid, so it counts twice | - |
 | 2026-12-26 | Payments not assigned to a bill lower what is due on that card | The money has already left the bank; without this it counts twice | - |
 | 2026-12-26 | A month with no budget shows a forecast and a Start this month button | Viewing must not save anything | - |

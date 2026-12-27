@@ -88,6 +88,7 @@ As discovery questions are answered, list each new page below under its area wit
 
 - [Account storage](data/tables/account.md) — Schema, owner traversal, locks and preservation.
 
+- [Budget storage](data/tables/budget.md) — Months, account roles, planned items, and what the application must check.
 - [Category storage](data/tables/category.md) — Tables, seeds and constraints.
 
 - [Shared reference tables](data/tables/reference-data.md) — Seeds, constraints, retirement, and access boundary.

@@ -14,6 +14,8 @@ Deactivation retains the row and ID, sets `inactive`, and makes the category una
 
 BE-09 transaction writes validate category selection under a SHARE lock in the ledger transaction. Newly assigned categories require active status and matching income/expense type; adjustments have no category. Unchanged inactive categories may remain on same-type edits. The category adapter locks before a separate reference query and rejects actual type changes when any live or soft-deleted transaction references the row (409 category_type_referenced). Name edits, same-type updates and deactivation/reactivation remain allowed. A database trigger also guards direct SQL type changes; post-lock-wait behavior is covered by a real PostgreSQL race test. Associated-transaction counts remain deferred.
 
+Since 2026-12-26 a category with [planned budget items](../../data/tables/budget.md), including removed ones, cannot change type either. A foreign key enforces it, and the error is the same.
+
 See [transaction rules](../transactions/rules.md) and [historical reference tests](../../../../crates/spendsense-postgres/tests/categories.rs).
 
 Sources: [application model/use cases](../../../../crates/spendsense-app/src/category.rs), [owner-scoped PostgreSQL adapter](../../../../crates/spendsense-postgres/src/category.rs), [HTTP contracts/tests](../../../../crates/spendsense-http/src/category.rs), [real database tests](../../../../crates/spendsense-postgres/tests/categories.rs), [category storage](../../data/tables/category.md).
