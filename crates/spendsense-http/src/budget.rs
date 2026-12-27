@@ -3,7 +3,7 @@ use crate::{
     auth::AuthenticatedProfile,
     error::{ApiError, DataEnvelope, ErrorEnvelope, FieldError, RequestId},
     transaction::key,
-    validation::{ValidateInput, ValidatedJson},
+    validation::{ValidateInput, ValidatedJson, first_day_of_month},
 };
 use axum::{
     Extension, Json, Router,
@@ -94,13 +94,8 @@ fn roles(choices: &[RoleChoice]) -> Result<AccountRoles, FieldError> {
     Ok(roles)
 }
 
-/// A month as YYYY-MM.
 fn parse_month(raw: &str) -> Option<BudgetMonth> {
-    let digits = raw.bytes().filter(u8::is_ascii_digit).count();
-    if raw.len() != 7 || digits != 6 {
-        return None;
-    }
-    BudgetMonth::containing(format!("{raw}-01").parse().ok()?)
+    BudgetMonth::containing(first_day_of_month(raw)?)
 }
 
 fn month_text(month: BudgetMonth) -> String {
@@ -329,35 +324,44 @@ impl From<MonthBudget> for MonthBudgetResponse {
 
 fn map_error(error: BudgetError, id: RequestId) -> ApiError {
     let conflict = |code, message| ApiError::new(StatusCode::CONFLICT, code, message, id.clone());
-    match error {
+    let refusal = match error {
+        BudgetError::Refused(refusal) => refusal,
         BudgetError::Storage => {
             tracing::warn!("budget request failed");
-            ApiError::internal(id)
+            return ApiError::internal(id);
         }
         BudgetError::InvalidInput => {
-            ApiError::validation(id, vec![field("input", "Invalid value")])
+            return ApiError::validation(id, vec![field("input", "Invalid value")]);
         }
-        BudgetError::AccountNotFound => ApiError::new(
+        BudgetError::IdempotencyConflict => {
+            return conflict(
+                "idempotency_conflict",
+                "Key was already used for different content",
+            );
+        }
+    };
+    match refusal {
+        BudgetRefusal::AccountNotFound => ApiError::new(
             StatusCode::NOT_FOUND,
             "not_found",
             "Account not found, or it cannot have a role",
             id,
         ),
-        BudgetError::SetupRequired => conflict("budget_setup_required", "Set up budgets first"),
-        BudgetError::AlreadySetUp => {
+        BudgetRefusal::SetupRequired => conflict("budget_setup_required", "Set up budgets first"),
+        BudgetRefusal::AlreadySetUp => {
             conflict("budget_already_set_up", "Budgets are already set up")
         }
-        BudgetError::MonthNotCurrent => conflict(
+        BudgetRefusal::MonthNotCurrent => conflict(
             "budget_month_not_current",
             "Only the current month's budget is available",
         ),
-        BudgetError::MonthExists => {
+        BudgetRefusal::MonthExists => {
             conflict("budget_month_exists", "This month has already started")
         }
-        BudgetError::MonthNotStarted => {
+        BudgetRefusal::MonthNotStarted => {
             conflict("budget_month_not_started", "Start this month first")
         }
-        BudgetError::RolesRequired(accounts) => conflict(
+        BudgetRefusal::RolesRequired(accounts) => conflict(
             "budget_roles_required",
             "Choose a role for every account that has none",
         )
@@ -367,13 +371,9 @@ fn map_error(error: BudgetError, id: RequestId) -> ApiError {
                 .map(|account| field("account_roles", format!("Account {account} needs a role")))
                 .collect(),
         ),
-        BudgetError::VersionConflict => conflict(
+        BudgetRefusal::VersionConflict => conflict(
             "budget_version_conflict",
             "The budget changed; refresh and review",
-        ),
-        BudgetError::IdempotencyConflict => conflict(
-            "idempotency_conflict",
-            "Key was already used for different content",
         ),
     }
 }
@@ -540,7 +540,7 @@ pub(crate) mod tests {
     use std::collections::BTreeMap;
     use tower::ServiceExt;
 
-    /// January 2027 has started with version 3. Account 7 is the only one that can have a role.
+    /// January 2027 has started with version 3. March is a forecast without roles. Account 7 is the only one that can have a role.
     pub(crate) struct TestStore;
 
     fn january() -> BudgetMonth {
@@ -571,18 +571,19 @@ pub(crate) mod tests {
             _: DateTime<Utc>,
         ) -> Result<MonthBudget, BudgetError> {
             assert_eq!(owner, 42);
-            if month != january() {
-                return Err(BudgetError::MonthNotCurrent);
+            let forecast = month == parse_month("2027-03").unwrap();
+            if month != january() && !forecast {
+                return Err(BudgetRefusal::MonthNotCurrent.into());
             }
             let day = |text: &str| text.parse().unwrap();
             Ok(MonthBudget {
                 month,
                 timezone: "America/Mexico_City".into(),
-                version: Some(3),
+                version: (!forecast).then_some(3),
                 accounts: vec![BudgetAccount {
                     id: 7,
                     name: "Bank".into(),
-                    role: Some(AccountRole::Available),
+                    role: (!forecast).then_some(AccountRole::Available),
                     balances: BTreeMap::from([(1, "100.5000".parse().unwrap())]),
                 }],
                 cards: vec![BudgetCard {
@@ -627,7 +628,7 @@ pub(crate) mod tests {
                 assert_eq!(month, january());
             }
             if !chosen.contains_key(&7) {
-                return Err(BudgetError::RolesRequired(vec![7]));
+                return Err(BudgetRefusal::RolesRequired(vec![7]).into());
             }
             Ok(SavedMonth {
                 month: january(),
@@ -648,8 +649,8 @@ pub(crate) mod tests {
                     version: 4,
                     ..saved
                 }),
-                (7, _) => Err(BudgetError::VersionConflict),
-                _ => Err(BudgetError::AccountNotFound),
+                (7, _) => Err(BudgetRefusal::VersionConflict.into()),
+                _ => Err(BudgetRefusal::AccountNotFound.into()),
             }
         }
     }
@@ -719,6 +720,23 @@ pub(crate) mod tests {
                     "expected_date": "2027-01-05", "included": true}]
             })
         );
+    }
+
+    #[tokio::test]
+    async fn a_forecast_is_not_saved_and_leaves_out_accounts_without_a_role() {
+        let (status, body) = request("GET", "/v1/budgets/2027-03", Value::Null).await;
+        assert_eq!(status, 200);
+        let data = &body["data"];
+        assert_eq!(data["saved"], json!(false));
+        // Present and null, not missing.
+        assert_eq!(data.get("version"), Some(&Value::Null));
+        assert_eq!(data["accounts"][0].get("role"), Some(&Value::Null));
+        assert_eq!(data["accounts"][0]["balances"][0]["balance"], "100.5");
+        assert_eq!(data["figures"][0]["available_now"], "0");
+    }
+
+    #[tokio::test]
+    async fn settings_say_that_setup_is_required() {
         let (status, body) = request("GET", "/v1/budget-settings", Value::Null).await;
         assert_eq!(status, 200);
         assert_eq!(
