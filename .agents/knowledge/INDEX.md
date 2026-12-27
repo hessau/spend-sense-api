@@ -11,6 +11,9 @@ As discovery questions are answered, list each new page below under its area wit
 - [POST /v1/budgets](api/endpoints/post__v1__budgets.md) — Start the current month with last month's roles.
 - [GET /v1/budgets/{month}](api/endpoints/get__v1__budgets__param-month.md) — The current month's figures, roles, card payments and items.
 - [PATCH /v1/budgets/{month}/accounts/{accountId}](api/endpoints/patch__v1__budgets__param-month__accounts__param-accountid.md) — Change an account's role for the month.
+- [POST /v1/budgets/{month}/items](api/endpoints/post__v1__budgets__param-month__items.md) — Plan income or an expense.
+- [PATCH /v1/budget-items/{itemId}](api/endpoints/patch__v1__budget-items__param-itemid.md) — Change, include or exclude a planned item.
+- [DELETE /v1/budget-items/{itemId}](api/endpoints/delete__v1__budget-items__param-itemid.md) — Remove a planned item.
 
 - [GET /v1/timezones](api/endpoints/get__v1__timezones.md) — Shared Mexico/US billing catalog, exact new-card validation and historical replay compatibility.
 
@@ -80,7 +83,7 @@ As discovery questions are answered, list each new page below under its area wit
 
 - [Account rules](domains/accounts/rules.md) — Ownership, metadata, filtering and terminal closure.
 
-- [Budget rules](domains/budgets/rules.md) — Setup, the current month, account roles, figures and repeated requests.
+- [Budget rules](domains/budgets/rules.md) — Setup, the current month, account roles, planned items, figures and repeated requests.
 
 - [Category rules](domains/categories/rules.md) — Ownership, names, lifecycle and compatibility.
 
