@@ -8,18 +8,14 @@ use std::collections::BTreeMap;
 pub enum BudgetError {
     Storage,
     InvalidInput,
-    /// Missing, another user's, or an account that cannot have a role.
-    AccountNotFound,
-    SetupRequired,
-    AlreadySetUp,
-    /// This slice only works on the month that is current in the user's time zone.
-    MonthNotCurrent,
-    MonthExists,
-    MonthNotStarted,
-    /// These accounts have no role yet, so the month cannot start.
-    RolesRequired(Vec<i64>),
-    VersionConflict,
     IdempotencyConflict,
+    Refused(BudgetRefusal),
+}
+
+impl From<BudgetRefusal> for BudgetError {
+    fn from(refusal: BudgetRefusal) -> Self {
+        Self::Refused(refusal)
+    }
 }
 
 /// The user's choices, by account ID.
@@ -60,14 +56,6 @@ pub trait BudgetStore: Send + Sync {
         key: &str,
         start: StartMonth,
         chosen: AccountRoles,
-        now: DateTime<Utc>,
-    ) -> Result<SavedMonth, BudgetError>;
-    async fn set_account_role(
-        &self,
-        owner: i64,
-        saved: SavedMonth,
-        account_id: i64,
-        role: AccountRole,
         now: DateTime<Utc>,
     ) -> Result<SavedMonth, BudgetError>;
 }

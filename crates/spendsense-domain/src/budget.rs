@@ -57,12 +57,55 @@ impl AccountRole {
     }
 }
 
+/// Why a budget request is refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RoleProblem {
-    /// A choice names something that is not one of the user's accounts with a role.
-    UnknownAccount,
-    /// These accounts are new since last month, and the user has not chosen their role.
-    Missing(Vec<i64>),
+pub enum BudgetRefusal {
+    SetupRequired,
+    AlreadySetUp,
+    MonthNotCurrent,
+    MonthExists,
+    /// Missing, another user's, or an account that cannot have a role.
+    AccountNotFound,
+    /// These accounts have no role yet, so the month cannot start.
+    RolesRequired(Vec<i64>),
+}
+
+/// The month it is now for a user who has set up budgets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CurrentMonth {
+    pub month: BudgetMonth,
+    /// `None` until the month starts.
+    pub version: Option<i64>,
+}
+
+/// Setup happens once.
+pub fn allow_setup(current: Option<CurrentMonth>) -> Result<(), BudgetRefusal> {
+    current.map_or(Ok(()), |_| Err(BudgetRefusal::AlreadySetUp))
+}
+
+/// Only the current month can be used. Balances are today's, so figures for another month would
+/// be wrong.
+pub fn require_current(
+    current: Option<CurrentMonth>,
+    asked: BudgetMonth,
+) -> Result<CurrentMonth, BudgetRefusal> {
+    let current = current.ok_or(BudgetRefusal::SetupRequired)?;
+    if current.month != asked {
+        return Err(BudgetRefusal::MonthNotCurrent);
+    }
+    Ok(current)
+}
+
+impl CurrentMonth {
+    pub fn allow_start(self) -> Result<(), BudgetRefusal> {
+        self.version
+            .map_or(Ok(()), |_| Err(BudgetRefusal::MonthExists))
+    }
+}
+
+/// Card debt is not money to plan with, and the dashboard leaves out inactive accounts too.
+pub fn can_have_role(is_active: bool, is_credit_card: bool) -> bool {
+    is_active && !is_credit_card
 }
 
 /// The roles a month starts with: last month's, replaced or completed by the user's choices.
@@ -71,9 +114,9 @@ pub fn starting_roles(
     accounts: &[i64],
     last_month: &BTreeMap<i64, AccountRole>,
     chosen: &BTreeMap<i64, AccountRole>,
-) -> Result<BTreeMap<i64, AccountRole>, RoleProblem> {
+) -> Result<BTreeMap<i64, AccountRole>, BudgetRefusal> {
     if chosen.keys().any(|id| !accounts.contains(id)) {
-        return Err(RoleProblem::UnknownAccount);
+        return Err(BudgetRefusal::AccountNotFound);
     }
     let mut roles = BTreeMap::new();
     let mut missing = Vec::new();
@@ -88,7 +131,7 @@ pub fn starting_roles(
     if missing.is_empty() {
         Ok(roles)
     } else {
-        Err(RoleProblem::Missing(missing))
+        Err(BudgetRefusal::RolesRequired(missing))
     }
 }
 
@@ -96,21 +139,6 @@ pub fn starting_roles(
 pub enum ItemKind {
     Income,
     Expense,
-}
-
-impl ItemKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Income => "income",
-            Self::Expense => "expense",
-        }
-    }
-
-    pub fn parse(name: &str) -> Option<Self> {
-        [Self::Income, Self::Expense]
-            .into_iter()
-            .find(|kind| kind.as_str() == name)
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -404,7 +432,7 @@ mod tests {
         let start = |chosen: &[(i64, AccountRole)]| {
             starting_roles(&[1, 2, 3], &last_month, &chosen.iter().copied().collect())
         };
-        assert_eq!(start(&[]), Err(RoleProblem::Missing(vec![3])));
+        assert_eq!(start(&[]), Err(BudgetRefusal::RolesRequired(vec![3])));
         assert_eq!(
             start(&[(3, Excluded), (2, Available)]),
             Ok(BTreeMap::from([
@@ -416,7 +444,34 @@ mod tests {
         // Account 9 had a role last month but is no longer one of the user's active accounts.
         assert_eq!(
             start(&[(3, Excluded), (9, Reserve)]),
-            Err(RoleProblem::UnknownAccount)
+            Err(BudgetRefusal::AccountNotFound)
         );
+    }
+
+    #[test]
+    fn budgets_are_set_up_once_and_only_the_current_month_is_used() {
+        let january = BudgetMonth(date("2027-01-01"));
+        let february = BudgetMonth(date("2027-02-01"));
+        let waiting = CurrentMonth {
+            month: january,
+            version: None,
+        };
+        assert_eq!(allow_setup(None), Ok(()));
+        assert_eq!(allow_setup(Some(waiting)), Err(BudgetRefusal::AlreadySetUp));
+        let ask = |current, month| require_current(current, month);
+        assert_eq!(ask(None, january), Err(BudgetRefusal::SetupRequired));
+        assert_eq!(ask(Some(waiting), january), Ok(waiting));
+        let refused = ask(Some(waiting), february);
+        assert_eq!(refused, Err(BudgetRefusal::MonthNotCurrent));
+    }
+
+    #[test]
+    fn a_month_starts_once_and_cards_have_no_role() {
+        let month = BudgetMonth(date("2027-01-01"));
+        let at = |version| CurrentMonth { month, version };
+        assert_eq!(at(None).allow_start(), Ok(()));
+        assert_eq!(at(Some(1)).allow_start(), Err(BudgetRefusal::MonthExists));
+        assert!(can_have_role(true, false));
+        assert!(!can_have_role(false, false) && !can_have_role(true, true));
     }
 }

@@ -1,8 +1,8 @@
-//! Setting up budgets, starting a month and changing roles, on a real database.
+//! Setting up budgets, and starting a month, on a real database.
 use chrono::{DateTime, Utc};
 use spendsense_app::{
     account::{Accounts, CurrencySetup},
-    budget::{AccountRole::*, *},
+    budget::{AccountRole::*, BudgetError::Refused, BudgetRefusal::*, *},
     identity::{CompleteFields, Identity, IdentityStore},
 };
 use spendsense_postgres::Postgres;
@@ -122,29 +122,29 @@ async fn a_new_month_copies_roles_and_asks_about_new_accounts(pool: PgPool) {
     assert_eq!(
         f.start(user, "a", current("2027-01-01"), &[], january)
             .await,
-        Err(BudgetError::SetupRequired)
+        Err(Refused(SetupRequired))
     );
     assert_eq!(
         f.start(user, "a", setup(), &[], january).await,
-        Err(BudgetError::RolesRequired(vec![bank]))
+        Err(Refused(RolesRequired(vec![bank])))
     );
     // The refused setup saved nothing, so its key and the time zone are still free.
     let roles = [(bank, Available)];
     f.start(user, "a", setup(), &roles, january).await.unwrap();
     assert_eq!(
         f.start(user, "b", setup(), &roles, january).await,
-        Err(BudgetError::AlreadySetUp)
+        Err(Refused(AlreadySetUp))
     );
     let new = f.account(user, 1, 50).await;
     assert_eq!(
         f.start(user, "c", current("2027-02-01"), &[], february)
             .await,
-        Err(BudgetError::RolesRequired(vec![new]))
+        Err(Refused(RolesRequired(vec![new])))
     );
     assert_eq!(
         f.start(user, "c", current("2027-03-01"), &[], february)
             .await,
-        Err(BudgetError::MonthNotCurrent)
+        Err(Refused(MonthNotCurrent))
     );
     f.start(
         user,
@@ -172,9 +172,8 @@ async fn repeating_a_start_returns_the_first_answer(pool: PgPool) {
     );
     assert_eq!(first, second);
     let first = first.unwrap();
-    f.db.set_account_role(user, first.clone(), bank, Excluded, time(january))
-        .await
-        .unwrap();
+    let change = "UPDATE budget_month SET version=2";
+    sqlx::query(change).execute(&f.pool).await.unwrap();
     // Also after a change, and in a later month.
     let again = f.start(user, "a", setup(), &roles, "2027-02-10T18:00:00Z");
     assert_eq!(again.await, Ok(first));
@@ -189,58 +188,7 @@ async fn repeating_a_start_returns_the_first_answer(pool: PgPool) {
         f.start(user, "c", february(), &[], "2027-02-10T18:00:00Z")
     );
     let refused = [one, other].into_iter().filter_map(Result::err);
-    assert_eq!(refused.collect::<Vec<_>>(), [BudgetError::MonthExists]);
-}
-
-#[sqlx::test(migrations = false)]
-async fn a_role_change_needs_the_current_version_and_stays_in_its_month(pool: PgPool) {
-    let f = Fixture::new(pool).await;
-    let user = f.user("alice").await;
-    let bank = f.account(user, 1, 0).await;
-    let january = "2027-01-10T18:00:00Z";
-    let february = "2027-02-10T18:00:00Z";
-    let roles = [(bank, Available)];
-    let first = f.start(user, "a", setup(), &roles, january).await.unwrap();
-    let next = StartMonth::Current(month("2027-02-01"));
-    let second = f.start(user, "b", next, &[], february).await.unwrap();
-    let set = |saved: &SavedMonth, account, role, now| {
-        f.db.set_account_role(user, saved.clone(), account, role, time(now))
-    };
-    let (one, other) = tokio::join!(
-        set(&second, bank, Reserve, february),
-        set(&second, bank, Reserve, february)
-    );
-    let mut versions = Vec::new();
-    for result in [one, other] {
-        match result {
-            Ok(saved) => versions.push(saved.version),
-            Err(error) => assert_eq!(error, BudgetError::VersionConflict),
-        }
-    }
-    assert_eq!(versions, [2]);
-    assert_eq!(f.roles(user, "2027-01-01").await, [(bank, "available")]);
-    assert_eq!(f.roles(user, "2027-02-01").await, [(bank, "reserve")]);
-    assert_eq!(
-        set(&first, bank, Reserve, february).await,
-        Err(BudgetError::MonthNotCurrent)
-    );
-    let march = SavedMonth {
-        month: month("2027-03-01"),
-        version: 1,
-    };
-    assert_eq!(
-        set(&march, bank, Reserve, "2027-03-10T18:00:00Z").await,
-        Err(BudgetError::MonthNotStarted)
-    );
-    // An account added later gets its role in the month that already started.
-    let new = f.account(user, 1, 0).await;
-    let changed = SavedMonth {
-        version: 2,
-        ..second
-    };
-    set(&changed, new, Excluded, february).await.unwrap();
-    let roles = f.roles(user, "2027-02-01").await;
-    assert_eq!(roles, [(bank, "reserve"), (new, "excluded")]);
+    assert_eq!(refused.collect::<Vec<_>>(), [Refused(MonthExists)]);
 }
 
 #[sqlx::test(migrations = false)]
@@ -256,16 +204,11 @@ async fn users_never_change_each_others_budgets(pool: PgPool) {
     let with_hers = [(his, Available), (hers, Available)];
     assert_eq!(
         f.start(bob, "k", setup(), &with_hers, january).await,
-        Err(BudgetError::AccountNotFound)
+        Err(Refused(AccountNotFound))
     );
     // The same key belongs to each user separately.
-    let started = f
-        .start(bob, "k", setup(), &[(his, Available)], january)
+    f.start(bob, "k", setup(), &[(his, Available)], january)
         .await
         .unwrap();
-    assert_eq!(
-        f.db.set_account_role(bob, started, hers, Reserve, time(january))
-            .await,
-        Err(BudgetError::AccountNotFound)
-    );
+    assert_eq!(f.roles(bob, "2027-01-01").await, [(his, "available")]);
 }
