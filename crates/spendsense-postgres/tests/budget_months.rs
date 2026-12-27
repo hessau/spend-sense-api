@@ -3,7 +3,7 @@ use bigdecimal::BigDecimal;
 use chrono::{DateTime, Utc};
 use spendsense_app::{
     account::{Accounts, CurrencySetup},
-    budget::{AccountRole::*, *},
+    budget::{AccountRole::*, BudgetError::Refused, BudgetRefusal::*, *},
     credit_card::*,
     identity::{CompleteFields, Identity, IdentityStore},
     transaction::*,
@@ -129,29 +129,29 @@ async fn a_new_month_copies_roles_and_asks_about_new_accounts(pool: PgPool) {
     assert_eq!(
         f.start(user, "a", current("2027-01-01"), &[], january)
             .await,
-        Err(BudgetError::SetupRequired)
+        Err(Refused(SetupRequired))
     );
     assert_eq!(
         f.start(user, "a", setup(), &[], january).await,
-        Err(BudgetError::RolesRequired(vec![bank]))
+        Err(Refused(RolesRequired(vec![bank])))
     );
     // The refused setup saved nothing, so its key and the time zone are still free.
     let roles = [(bank, Available)];
     f.start(user, "a", setup(), &roles, january).await.unwrap();
     assert_eq!(
         f.start(user, "b", setup(), &roles, january).await,
-        Err(BudgetError::AlreadySetUp)
+        Err(Refused(AlreadySetUp))
     );
     let new = f.account(user, 1, 50).await;
     assert_eq!(
         f.start(user, "c", current("2027-02-01"), &[], february)
             .await,
-        Err(BudgetError::RolesRequired(vec![new]))
+        Err(Refused(RolesRequired(vec![new])))
     );
     assert_eq!(
         f.start(user, "c", current("2027-03-01"), &[], february)
             .await,
-        Err(BudgetError::MonthNotCurrent)
+        Err(Refused(MonthNotCurrent))
     );
     f.start(
         user,
@@ -196,7 +196,7 @@ async fn repeating_a_start_returns_the_first_answer(pool: PgPool) {
         f.start(user, "c", february(), &[], "2027-02-10T18:00:00Z")
     );
     let refused = [one, other].into_iter().filter_map(Result::err);
-    assert_eq!(refused.collect::<Vec<_>>(), [BudgetError::MonthExists]);
+    assert_eq!(refused.collect::<Vec<_>>(), [Refused(MonthExists)]);
 }
 
 #[sqlx::test(migrations = false)]
@@ -221,7 +221,7 @@ async fn a_role_change_needs_the_current_version_and_stays_in_its_month(pool: Pg
     for result in [one, other] {
         match result {
             Ok(saved) => versions.push(saved.version),
-            Err(error) => assert_eq!(error, BudgetError::VersionConflict),
+            Err(error) => assert_eq!(error, Refused(VersionConflict)),
         }
     }
     assert_eq!(versions, [2]);
@@ -229,7 +229,7 @@ async fn a_role_change_needs_the_current_version_and_stays_in_its_month(pool: Pg
     assert_eq!(f.roles(user, "2027-02-01").await, [(bank, "reserve")]);
     assert_eq!(
         set(&first, bank, Reserve, february).await,
-        Err(BudgetError::MonthNotCurrent)
+        Err(Refused(MonthNotCurrent))
     );
     let march = SavedMonth {
         month: month("2027-03-01"),
@@ -237,7 +237,7 @@ async fn a_role_change_needs_the_current_version_and_stays_in_its_month(pool: Pg
     };
     assert_eq!(
         set(&march, bank, Reserve, "2027-03-10T18:00:00Z").await,
-        Err(BudgetError::MonthNotStarted)
+        Err(Refused(MonthNotStarted))
     );
     // An account added later gets its role in the month that already started.
     let new = f.account(user, 1, 0).await;
@@ -263,7 +263,7 @@ async fn users_never_change_each_others_budgets(pool: PgPool) {
     let with_hers = [(his, Available), (hers, Available)];
     assert_eq!(
         f.start(bob, "k", setup(), &with_hers, january).await,
-        Err(BudgetError::AccountNotFound)
+        Err(Refused(AccountNotFound))
     );
     // The same key belongs to each user separately.
     let started = f
@@ -273,7 +273,7 @@ async fn users_never_change_each_others_budgets(pool: PgPool) {
     assert_eq!(
         f.db.set_account_role(bob, started, hers, Reserve, time(january))
             .await,
-        Err(BudgetError::AccountNotFound)
+        Err(Refused(AccountNotFound))
     );
 }
 
@@ -386,7 +386,7 @@ async fn card_payments_are_due_once_until_they_are_paid(pool: PgPool) {
     };
     assert_eq!(
         start("a", &[(bank, Available), (card, Available)]).await,
-        Err(BudgetError::AccountNotFound)
+        Err(Refused(AccountNotFound))
     );
     start("b", &[(bank, Available)]).await.unwrap();
     f.spend(user, card, 2, 3_000, Some(3)).await;
@@ -444,14 +444,14 @@ async fn a_month_that_has_not_started_is_a_forecast(pool: PgPool) {
     let read = |first_day, now| f.db.month_budget(user, month(first_day), time(now));
     assert_eq!(
         read("2027-01-01", january).await.unwrap_err(),
-        BudgetError::SetupRequired
+        Refused(SetupRequired)
     );
     f.start(user, "a", setup(), &[(bank, Available)], january)
         .await
         .unwrap();
     assert_eq!(
         read("2027-02-01", january).await.unwrap_err(),
-        BudgetError::MonthNotCurrent
+        Refused(MonthNotCurrent)
     );
     let new = f.account(user, 1, 50).await;
     let rows = f.saved_rows().await;

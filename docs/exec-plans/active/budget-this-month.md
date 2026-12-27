@@ -90,7 +90,7 @@ Run `./scripts/verify` at each step, and `./scripts/verify-full` at the end.
 
 - [x] Step 1 (December 26, 2026)
 - [x] Step 2 (December 26, 2026): the tables only; steps 3 and 4 add the code that uses them
-- [ ] Step 3, in four PRs to stay under 800 lines each: starting a month and reading a month (December 27, 2026), the setup and start routes, the month route
+- [ ] Step 3, in four PRs to stay under 800 lines each: starting a month, and changing roles and reading a month (December 27, 2026), the setup and start routes, the month route
 - [ ] Step 4
 - [ ] Step 5
 
