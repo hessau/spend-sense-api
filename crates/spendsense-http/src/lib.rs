@@ -1,3 +1,4 @@
+mod budget;
 mod credit_card;
 mod dashboard;
 mod transaction;
@@ -114,6 +115,7 @@ pub fn router_with_services(
         transfers,
         dashboard,
         None,
+        None,
     )
 }
 
@@ -129,6 +131,7 @@ pub fn router_with_card_services(
     transfers: Option<Arc<dyn spendsense_app::transfer::TransferStore>>,
     dashboard: Option<Arc<dyn spendsense_app::dashboard::DashboardStore>>,
     cards: Option<Arc<dyn spendsense_app::credit_card::CardStore>>,
+    budgets: Option<Arc<dyn spendsense_app::budget::BudgetStore>>,
 ) -> Router {
     let state = Arc::new(AppState {
         readiness,
@@ -160,6 +163,9 @@ pub fn router_with_card_services(
     }
     if let Some(cards) = cards {
         protected = protected.merge(credit_card::routes().layer(axum::Extension(cards)));
+    }
+    if let Some(budgets) = budgets {
+        protected = protected.merge(budget::routes().layer(axum::Extension(budgets)));
     }
     let protected = protected.route_layer(middleware::from_fn_with_state(
         state.clone(),
@@ -550,6 +556,7 @@ mod tests {
             Some(Arc::new(UnusedTransactions)),
             Some(Arc::new(UnusedTransactions)),
             Some(Arc::new(UnusedTransactions)),
+            Some(Arc::new(crate::budget::tests::TestStore)),
         );
         for (method, path) in [
             ("GET", "/v1/accounts/7/credit-card-settings"),
@@ -629,6 +636,10 @@ mod tests {
             ("GET", "/v1/transfers/1"),
             ("PATCH", "/v1/transfers/1"),
             ("DELETE", "/v1/transfers/1"),
+            ("GET", "/v1/budget-settings"),
+            ("POST", "/v1/budget-settings"),
+            ("POST", "/v1/budgets"),
+            ("PATCH", "/v1/budgets/2027-01/accounts/1"),
             ("GET", "/v1/dashboard/summary"),
             ("GET", "/v1/transactions"),
             ("POST", "/v1/transactions"),
@@ -976,9 +987,29 @@ mod tests {
         let spec = json(response).await;
         assert_eq!(spec["openapi"], "3.1.0");
         assert_local_references(&spec, &spec);
-        assert_eq!(spec["paths"].as_object().unwrap().len(), 34);
+        assert_eq!(spec["paths"].as_object().unwrap().len(), 37);
         for (path, method, expected) in [
             ("/v1/timezones", "get", vec!["200", "401", "403"]),
+            (
+                "/v1/budget-settings",
+                "get",
+                vec!["200", "401", "403", "500"],
+            ),
+            (
+                "/v1/budget-settings",
+                "post",
+                vec!["201", "400", "401", "403", "404", "409", "500"],
+            ),
+            (
+                "/v1/budgets",
+                "post",
+                vec!["201", "400", "401", "403", "404", "409", "500"],
+            ),
+            (
+                "/v1/budgets/{month}/accounts/{accountId}",
+                "patch",
+                vec!["200", "400", "401", "403", "404", "409", "500"],
+            ),
             (
                 "/v1/billing-schedule-preview",
                 "post",
@@ -1137,7 +1168,7 @@ mod tests {
                 .count()
             })
             .sum();
-        assert_eq!(operation_count, 44);
+        assert_eq!(operation_count, 48);
         let account_key = &spec["paths"]["/v1/accounts"]["post"]["parameters"][0];
         assert_eq!(account_key["name"], "Idempotency-Key");
         assert_eq!(account_key["in"], "header");

@@ -299,6 +299,19 @@ for transfer edits/deletion. Missing/foreign resources return 404, invalid input
 lifecycle conflicts 409, and storage failure 500. Financial request failures emit a
 structured warning without amounts, tokens or notes. A failed transfer changes no balances.
 
+## Budgets
+
+All budget routes require a completed authenticated profile and work on the current month in the user's saved time zone.
+
+| Method | Route | Result |
+| --- | --- | --- |
+| GET | `/v1/budget-settings` | 200 time zone and current month, or `setup_required` |
+| POST | `/v1/budget-settings` | 201 saves the time zone and account roles, and starts the current month |
+| POST | `/v1/budgets` | 201 starts the current month with last month's roles |
+| PATCH | `/v1/budgets/{month}/accounts/{accountId}` | 200 changes an account's role; needs `expected_version` |
+
+Both POST routes require one `Idempotency-Key`, with the same syntax as transactions. Months are written `YYYY-MM` and roles are `available`, `reserve` or `excluded`. Errors and exact fields are in `/docs` and the [endpoint pages](.agents/knowledge/INDEX.md).
+
 ## Dashboard
 
 `GET /v1/dashboard/summary` requires a completed authenticated profile. Optional
