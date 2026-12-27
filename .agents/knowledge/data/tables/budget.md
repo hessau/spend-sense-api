@@ -1,8 +1,8 @@
 # Budget storage
 
-Last verified: 2026-12-26
+Last verified: 2026-12-27
 
-The tables exist, but no route uses them yet. See the [plan](../../../../docs/exec-plans/active/budget-this-month.md).
+The [budget rules](../../domains/budgets/rules.md) say how the tables are used. Nothing writes `budget_item` yet; see the [plan](../../../../docs/exec-plans/active/budget-this-month.md).
 
 | Table | Holds | One row for each |
 | --- | --- | --- |
@@ -24,7 +24,7 @@ There are no triggers. Removed items keep their row, with `removed_at` set.
 
 ## What the application must check
 
-The database accepts all of these, so the code that writes must refuse them:
+The database accepts all of these, so the code that writes must refuse them. The adapter already does for months, roles and time zones; items come with step 4.
 
 - An account, category or month that belongs to another user.
 - A role for a credit card or for a closed account.
@@ -32,4 +32,4 @@ The database accepts all of these, so the code that writes must refuse them:
 - An expected date outside the item's month. This is not a database rule because carryover will move items to later months.
 - A time zone that is not in `GET /v1/timezones`.
 
-Sources: [migration](../../../../crates/spendsense-postgres/migrations/20261228000000_budget_month.sql), [database tests](../../../../crates/spendsense-postgres/tests/budgets.rs), [rules](../../../../crates/spendsense-domain/src/budget.rs), [category adapter](../../../../crates/spendsense-postgres/src/category.rs).
+Sources: [migration](../../../../crates/spendsense-postgres/migrations/20261228000000_budget_month.sql), [database tests](../../../../crates/spendsense-postgres/tests/budgets.rs), [rules](../../../../crates/spendsense-domain/src/budget.rs), [budget adapter](../../../../crates/spendsense-postgres/src/budget.rs), [category adapter](../../../../crates/spendsense-postgres/src/category.rs).
