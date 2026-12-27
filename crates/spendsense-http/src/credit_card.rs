@@ -3,7 +3,7 @@ use crate::{
     auth::AuthenticatedProfile,
     error::{ApiError, DataEnvelope, FieldError, RequestId},
     transaction::{Input, path_id},
-    validation::{ValidateInput, ValidatedJson},
+    validation::{ValidateInput, ValidatedJson, first_day_of_month},
 };
 use axum::{
     Extension, Json, Router,
@@ -1602,19 +1602,7 @@ impl ForecastQuery {
     fn input(self, account_id: i64) -> Result<ForecastInput, CardError> {
         let from_month = self
             .from_month
-            .map(|s| {
-                if s.len() != 7
-                    || s.as_bytes()[4] != b'-'
-                    || !s
-                        .bytes()
-                        .enumerate()
-                        .all(|(i, c)| i == 4 || c.is_ascii_digit())
-                {
-                    return Err(CardError::InvalidInput);
-                }
-                chrono::NaiveDate::parse_from_str(&format!("{s}-01"), "%Y-%m-%d")
-                    .map_err(|_| CardError::InvalidInput)
-            })
+            .map(|month| first_day_of_month(&month).ok_or(CardError::InvalidInput))
             .transpose()?;
         let input = ForecastInput {
             account_id,

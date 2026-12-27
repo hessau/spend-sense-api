@@ -56,18 +56,23 @@ async fn lock_budget(tx: &mut Tx<'_, Pg>, owner: i64) -> Result<(), BudgetError>
         .map_err(storage)
 }
 
-/// The month's ID and version, if it has started.
-async fn saved_month(
+async fn current(
     tx: &mut Tx<'_, Pg>,
     owner: i64,
-    month: BudgetMonth,
-) -> Result<Option<(i64, i64)>, BudgetError> {
-    sqlx::query_as("SELECT id,version FROM budget_month WHERE user_id=$1 AND month=$2")
-        .bind(owner)
-        .bind(month.first_day())
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(storage)
+    settings: Option<&BudgetSettings>,
+) -> Result<Option<CurrentMonth>, BudgetError> {
+    let Some(settings) = settings else {
+        return Ok(None);
+    };
+    let month = settings.current_month;
+    let version =
+        sqlx::query_scalar("SELECT version FROM budget_month WHERE user_id=$1 AND month=$2")
+            .bind(owner)
+            .bind(month.first_day())
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(storage)?;
+    Ok(Some(CurrentMonth { month, version }))
 }
 
 async fn saved_roles(
@@ -104,18 +109,27 @@ async fn last_month_roles(
     }
 }
 
-/// The user's active accounts that are not credit cards: the ones that have a role.
+/// The user's accounts that can have a role: ID and name.
 async fn role_accounts(tx: &mut Tx<'_, Pg>, owner: i64) -> Result<Vec<(i64, String)>, BudgetError> {
-    sqlx::query_as(
-        "SELECT a.id,a.name FROM account a JOIN person p ON p.id=a.person_id
-         JOIN account_type t ON t.id=a.account_type_id
-         WHERE p.user_id=$1 AND p.deleted_at IS NULL AND a.deleted_at IS NULL
-         AND a.status='active' AND t.category<>'credit' ORDER BY a.id",
+    let rows: Vec<(i64, String, bool, bool)> = sqlx::query_as(
+        "SELECT a.id,a.name,a.status='active',t.category='credit' FROM account a
+         JOIN person p ON p.id=a.person_id JOIN account_type t ON t.id=a.account_type_id
+         WHERE p.user_id=$1 AND p.deleted_at IS NULL AND a.deleted_at IS NULL ORDER BY a.id",
     )
     .bind(owner)
     .fetch_all(&mut **tx)
     .await
-    .map_err(storage)
+    .map_err(storage)?;
+    Ok(rows
+        .into_iter()
+        .filter(|(_, _, active, card)| can_have_role(*active, *card))
+        .map(|(id, name, _, _)| (id, name))
+        .collect())
+}
+
+async fn role_account_ids(tx: &mut Tx<'_, Pg>, owner: i64) -> Result<Vec<i64>, BudgetError> {
+    let accounts = role_accounts(tx, owner).await?;
+    Ok(accounts.into_iter().map(|(id, _)| id).collect())
 }
 
 async fn accounts(
@@ -203,12 +217,18 @@ type ItemRow = (
     bool,
 );
 
-async fn items(tx: &mut Tx<'_, Pg>, month_id: i64) -> Result<Vec<BudgetItem>, BudgetError> {
+async fn items(
+    tx: &mut Tx<'_, Pg>,
+    owner: i64,
+    month: BudgetMonth,
+) -> Result<Vec<BudgetItem>, BudgetError> {
     let rows: Vec<ItemRow> = sqlx::query_as(
-        "SELECT id,version,name,category_id,expected_date,currency_id,kind,amount,included
-         FROM budget_item WHERE budget_month_id=$1 AND removed_at IS NULL ORDER BY expected_date,id",
+        "SELECT i.id,i.version,i.name,i.category_id,i.expected_date,i.currency_id,i.kind,i.amount,i.included
+         FROM budget_item i JOIN budget_month m ON m.id=i.budget_month_id
+         WHERE m.user_id=$1 AND m.month=$2 AND i.removed_at IS NULL ORDER BY i.expected_date,i.id",
     )
-    .bind(month_id)
+    .bind(owner)
+    .bind(month.first_day())
     .fetch_all(&mut **tx)
     .await
     .map_err(storage)?;
@@ -300,19 +320,12 @@ impl BudgetStore for Postgres {
             .execute(&mut *tx)
             .await
             .map_err(storage)?;
-        let settings = settings(&mut tx, owner, now)
-            .await?
-            .ok_or(BudgetError::SetupRequired)?;
-        if month != settings.current_month {
-            return Err(BudgetError::MonthNotCurrent);
-        }
-        let saved = saved_month(&mut tx, owner, month).await?;
-        let (roles, items) = match saved {
-            Some((id, _)) => (
-                saved_roles(&mut tx, owner, month).await?,
-                items(&mut tx, id).await?,
-            ),
-            None => (last_month_roles(&mut tx, owner, month).await?, vec![]),
+        let settings = settings(&mut tx, owner, now).await?;
+        let current = current(&mut tx, owner, settings.as_ref()).await?;
+        let version = require_current(current, month)?.version;
+        let roles = match version {
+            Some(_) => saved_roles(&mut tx, owner, month).await?,
+            None => last_month_roles(&mut tx, owner, month).await?,
         };
         let currency_codes: Vec<(i64, String)> = sqlx::query_as("SELECT id,code FROM currency")
             .fetch_all(&mut *tx)
@@ -320,11 +333,11 @@ impl BudgetStore for Postgres {
             .map_err(storage)?;
         Ok(MonthBudget {
             month,
-            timezone: settings.timezone,
-            version: saved.map(|(_, version)| version),
+            timezone: settings.ok_or(BudgetRefusal::SetupRequired)?.timezone,
+            version,
             accounts: accounts(&mut tx, owner, &roles).await?,
             cards: cards(&mut tx, owner).await?,
-            items,
+            items: items(&mut tx, owner, month).await?,
             currency_codes: currency_codes.into_iter().collect(),
         })
     }
@@ -344,9 +357,10 @@ impl BudgetStore for Postgres {
             return Ok(first);
         }
         let settings = settings(&mut tx, owner, now).await?;
-        let month = match (start, settings) {
-            (StartMonth::Setup { .. }, Some(_)) => return Err(BudgetError::AlreadySetUp),
-            (StartMonth::Setup { timezone }, None) => {
+        let current = current(&mut tx, owner, settings.as_ref()).await?;
+        let month = match start {
+            StartMonth::Setup { timezone } => {
+                allow_setup(current)?;
                 if !is_available_timezone(&timezone) {
                     return Err(BudgetError::InvalidInput);
                 }
@@ -360,25 +374,14 @@ impl BudgetStore for Postgres {
                 .map_err(storage)?;
                 current_month(&mut tx, &timezone, now).await?
             }
-            (StartMonth::Current(_), None) => return Err(BudgetError::SetupRequired),
-            (StartMonth::Current(month), Some(s)) if month != s.current_month => {
-                return Err(BudgetError::MonthNotCurrent);
+            StartMonth::Current(asked) => {
+                require_current(current, asked)?.allow_start()?;
+                asked
             }
-            (StartMonth::Current(month), Some(_)) => month,
         };
-        if saved_month(&mut tx, owner, month).await?.is_some() {
-            return Err(BudgetError::MonthExists);
-        }
-        let accounts: Vec<i64> = role_accounts(&mut tx, owner)
-            .await?
-            .into_iter()
-            .map(|(id, _)| id)
-            .collect();
+        let accounts = role_account_ids(&mut tx, owner).await?;
         let last_month = last_month_roles(&mut tx, owner, month).await?;
-        let roles = starting_roles(&accounts, &last_month, &chosen).map_err(|e| match e {
-            RoleProblem::UnknownAccount => BudgetError::AccountNotFound,
-            RoleProblem::Missing(ids) => BudgetError::RolesRequired(ids),
-        })?;
+        let roles = starting_roles(&accounts, &last_month, &chosen)?;
         let (id, version): (i64, i64) = sqlx::query_as(
             "INSERT INTO budget_month(user_id,month) VALUES($1,$2) RETURNING id,version",
         )
@@ -422,22 +425,23 @@ impl BudgetStore for Postgres {
     ) -> Result<SavedMonth, BudgetError> {
         let mut tx = self.pool.begin().await.map_err(storage)?;
         lock_budget(&mut tx, owner).await?;
-        let settings = settings(&mut tx, owner, now)
-            .await?
-            .ok_or(BudgetError::SetupRequired)?;
-        if saved.month != settings.current_month {
-            return Err(BudgetError::MonthNotCurrent);
-        }
-        let (id, version) = saved_month(&mut tx, owner, saved.month)
-            .await?
-            .ok_or(BudgetError::MonthNotStarted)?;
-        let accounts = role_accounts(&mut tx, owner).await?;
-        if !accounts.iter().any(|(id, _)| *id == account_id) {
-            return Err(BudgetError::AccountNotFound);
-        }
-        if version != saved.version {
-            return Err(BudgetError::VersionConflict);
-        }
+        let settings = settings(&mut tx, owner, now).await?;
+        let current = current(&mut tx, owner, settings.as_ref()).await?;
+        let accounts = role_account_ids(&mut tx, owner).await?;
+        require_current(current, saved.month)?.allow_role_change(
+            saved.version,
+            account_id,
+            &accounts,
+        )?;
+        let (id, version): (i64, i64) = sqlx::query_as(
+            "UPDATE budget_month SET version=version+1,updated_at=now()
+             WHERE user_id=$1 AND month=$2 RETURNING id,version",
+        )
+        .bind(owner)
+        .bind(saved.month.first_day())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(storage)?;
         sqlx::query(
             "INSERT INTO budget_account_role(budget_month_id,account_id,role) VALUES($1,$2,$3)
              ON CONFLICT(budget_month_id,account_id) DO UPDATE SET role=excluded.role",
@@ -446,13 +450,6 @@ impl BudgetStore for Postgres {
         .bind(account_id)
         .bind(role.as_str())
         .execute(&mut *tx)
-        .await
-        .map_err(storage)?;
-        let version: i64 = sqlx::query_scalar(
-            "UPDATE budget_month SET version=version+1,updated_at=now() WHERE id=$1 RETURNING version",
-        )
-        .bind(id)
-        .fetch_one(&mut *tx)
         .await
         .map_err(storage)?;
         tx.commit().await.map_err(storage)?;
