@@ -70,6 +70,25 @@ impl Fixture {
         account.unwrap().id
     }
 
+    /// A card created on January 10, 2025. Its first bill closes on January 20 and is due February 9.
+    async fn card(&self, user: i64) -> i64 {
+        let mut tx = self.pool.begin().await.unwrap();
+        let card: i64 = sqlx::query_scalar("INSERT INTO account(name,account_type_id,person_id) SELECT 'Card',t.id,p.id FROM account_type t CROSS JOIN person p WHERE t.category='credit' AND p.user_id=$1 AND p.is_self RETURNING account.id")
+            .bind(user).fetch_one(&mut *tx).await.unwrap();
+        sqlx::query(
+            "INSERT INTO account_currency(account_id,currency_id,is_primary) VALUES($1,2,true)",
+        )
+        .bind(card)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO credit_card_settings(account_id,credit_limit,closing_day,due_days_after_close,billing_timezone,created_at) VALUES($1,20000,20,20,$2,'2025-01-10T18:00:00Z')")
+            .bind(card).bind(ZONE).execute(&mut *tx).await.unwrap();
+        open_first_statement(&mut tx, user, card).await.unwrap();
+        tx.commit().await.unwrap();
+        card
+    }
+
     async fn start(
         &self,
         user: i64,
@@ -251,6 +270,31 @@ async fn a_role_change_needs_the_current_version_and_stays_in_its_month(pool: Pg
 }
 
 #[sqlx::test(migrations = false)]
+async fn cards_and_accounts_not_in_use_need_no_role_and_cannot_have_one(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let user = f.user("alice").await;
+    let bank = f.account(user, 1, 0).await;
+    let mut others = vec![f.card(user).await];
+    for change in ["status='inactive'", "status='closed'", "deleted_at=now()"] {
+        let account = f.account(user, 1, 0).await;
+        let update = format!("UPDATE account SET {change} WHERE id={account}");
+        sqlx::raw_sql(&update).execute(&f.pool).await.unwrap();
+        others.push(account);
+    }
+    let january = "2027-01-10T18:00:00Z";
+    for other in others {
+        let roles = [(bank, Available), (other, Available)];
+        assert_eq!(
+            f.start(user, "k", setup(), &roles, january).await,
+            Err(Refused(AccountNotFound))
+        );
+    }
+    let roles = [(bank, Available)];
+    f.start(user, "k", setup(), &roles, january).await.unwrap();
+    assert_eq!(f.roles(user, "2027-01-01").await, [(bank, "available")]);
+}
+
+#[sqlx::test(migrations = false)]
 async fn users_never_change_each_others_budgets(pool: PgPool) {
     let f = Fixture::new(pool).await;
     let (alice, bob) = (f.user("alice").await, f.user("bob").await);
@@ -279,25 +323,6 @@ async fn users_never_change_each_others_budgets(pool: PgPool) {
 
 /// What a month needs to have something to show.
 impl Fixture {
-    /// A card created on January 10, 2025. Its first bill closes on January 20 and is due February 9.
-    async fn card(&self, user: i64) -> i64 {
-        let mut tx = self.pool.begin().await.unwrap();
-        let card: i64 = sqlx::query_scalar("INSERT INTO account(name,account_type_id,person_id) SELECT 'Card',t.id,p.id FROM account_type t CROSS JOIN person p WHERE t.category='credit' AND p.user_id=$1 AND p.is_self RETURNING account.id")
-            .bind(user).fetch_one(&mut *tx).await.unwrap();
-        sqlx::query(
-            "INSERT INTO account_currency(account_id,currency_id,is_primary) VALUES($1,2,true)",
-        )
-        .bind(card)
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-        sqlx::query("INSERT INTO credit_card_settings(account_id,credit_limit,closing_day,due_days_after_close,billing_timezone,created_at) VALUES($1,20000,20,20,$2,'2025-01-10T18:00:00Z')")
-            .bind(card).bind(ZONE).execute(&mut *tx).await.unwrap();
-        open_first_statement(&mut tx, user, card).await.unwrap();
-        tx.commit().await.unwrap();
-        card
-    }
-
     async fn spend(&self, user: i64, account: i64, currency: i64, amount: i64, parts: Option<u16>) {
         let category = sqlx::query_scalar("SELECT id FROM category WHERE name='Food'");
         let fields = TransactionDraft {
