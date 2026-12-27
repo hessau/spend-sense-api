@@ -90,7 +90,7 @@ Run `./scripts/verify` at each step, and `./scripts/verify-full` at the end.
 
 - [x] Step 1 (December 26, 2026)
 - [x] Step 2 (December 26, 2026): the tables only; steps 3 and 4 add the code that uses them
-- [ ] Step 3
+- [ ] Step 3, in four PRs to stay under 800 lines each: starting a month (December 27, 2026), reading a month, the setup and start routes, the month route
 - [ ] Step 4
 - [ ] Step 5
 
@@ -107,6 +107,8 @@ Run `./scripts/verify` at each step, and `./scripts/verify-full` at the end.
 
 | Date | Decision | Why | Replaces |
 | --- | --- | --- | --- |
+| 2026-12-27 | The month routes work only for the current month | Balances are today's, so a projection for another month would be wrong. Other months come with slice 5 | - |
+| 2026-12-27 | Closed, inactive and deleted accounts are left out of the month | The dashboard counts the same accounts, so both show the same money | - |
 | 2026-12-26 | Build budgets in six slices, this one first | The full plan delivered little until near its end | Finishing the whole backend plan before coding |
 | 2026-12-26 | Require version checks on new budget routes only | The frontend does not send them yet, so its edits would fail | Requiring them on all edits (A16) |
 | 2026-12-26 | Every planned item needs a category of its own kind | The same rule as transactions, which items will be linked to in slice 2 | - |

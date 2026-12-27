@@ -41,10 +41,76 @@ pub enum AccountRole {
     Excluded,
 }
 
+impl AccountRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Available => "available",
+            Self::Reserve => "reserve",
+            Self::Excluded => "excluded",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        [Self::Available, Self::Reserve, Self::Excluded]
+            .into_iter()
+            .find(|role| role.as_str() == name)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RoleProblem {
+    /// A choice names something that is not one of the user's accounts with a role.
+    UnknownAccount,
+    /// These accounts are new since last month, and the user has not chosen their role.
+    Missing(Vec<i64>),
+}
+
+/// The roles a month starts with: last month's, replaced or completed by the user's choices.
+/// Every account needs one. Accounts that are no longer in `accounts` are left behind.
+pub fn starting_roles(
+    accounts: &[i64],
+    last_month: &BTreeMap<i64, AccountRole>,
+    chosen: &BTreeMap<i64, AccountRole>,
+) -> Result<BTreeMap<i64, AccountRole>, RoleProblem> {
+    if chosen.keys().any(|id| !accounts.contains(id)) {
+        return Err(RoleProblem::UnknownAccount);
+    }
+    let mut roles = BTreeMap::new();
+    let mut missing = Vec::new();
+    for id in accounts {
+        match chosen.get(id).or_else(|| last_month.get(id)) {
+            Some(role) => {
+                roles.insert(*id, *role);
+            }
+            None => missing.push(*id),
+        }
+    }
+    if missing.is_empty() {
+        Ok(roles)
+    } else {
+        Err(RoleProblem::Missing(missing))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ItemKind {
     Income,
     Expense,
+}
+
+impl ItemKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Income => "income",
+            Self::Expense => "expense",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        [Self::Income, Self::Expense]
+            .into_iter()
+            .find(|kind| kind.as_str() == name)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -329,5 +395,28 @@ mod tests {
         assert_eq!(figures.len(), 2);
         assert_eq!(figures[&MXN].projected_money_left(), money("600"));
         assert_eq!(figures[&USD].projected_money_left(), money("65"));
+    }
+
+    #[test]
+    fn a_month_starts_with_last_months_roles_and_the_users_choices() {
+        use AccountRole::*;
+        let last_month = BTreeMap::from([(1, Available), (2, Reserve), (9, Available)]);
+        let start = |chosen: &[(i64, AccountRole)]| {
+            starting_roles(&[1, 2, 3], &last_month, &chosen.iter().copied().collect())
+        };
+        assert_eq!(start(&[]), Err(RoleProblem::Missing(vec![3])));
+        assert_eq!(
+            start(&[(3, Excluded), (2, Available)]),
+            Ok(BTreeMap::from([
+                (1, Available),
+                (2, Available),
+                (3, Excluded)
+            ]))
+        );
+        // Account 9 had a role last month but is no longer one of the user's active accounts.
+        assert_eq!(
+            start(&[(3, Excluded), (9, Reserve)]),
+            Err(RoleProblem::UnknownAccount)
+        );
     }
 }
