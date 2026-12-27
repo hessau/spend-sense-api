@@ -1,0 +1,25 @@
+# GET /v1/budgets/{month}
+
+Last verified: 2026-12-27
+
+Everything the current month's budget page shows. `month` is `YYYY-MM`. Saves nothing.
+
+| Field in `data` | Contents |
+| --- | --- |
+| `month`, `timezone` | The month and the user's saved time zone |
+| `saved`, `version` | `false` and null for a forecast: the month has not started |
+| `figures` | One set for each currency: `available_now`, `reserve`, `income_expected`, `planned_expenses`, `card_payments_due`, `remaining_commitments`, `projected_money_left` |
+| `accounts` | `account_id`, `name`, `role`, `balances`. A null role means not chosen yet, so its money is not counted |
+| `cards` | `account_id`, `name`, currency, `payment_due`, `closing_pending`. When `closing_pending` is true, tell the user to close the bill: newer purchases are missing from `payment_due` |
+| `items` | `id`, `version`, `type`, `name`, `category_id`, currency, `amount`, `expected_date`, `included` |
+
+Amounts are decimal strings. Empty lists are `[]`.
+
+| Error | When |
+| --- | --- |
+| 409 `budget_setup_required` | Budgets are not set up |
+| 409 `budget_month_not_current` | It is another month in the user's time zone |
+
+Needs a bearer token and a complete profile. Uses the standard envelopes: 400 invalid month, 401, 403 `profile_required`, 500.
+
+See the [budget rules](../../domains/budgets/rules.md). Sources: [route and tests](../../../../crates/spendsense-http/src/budget.rs), [database tests](../../../../crates/spendsense-postgres/tests/budget_months.rs). Not tried against the deployed API or live sign-in.
