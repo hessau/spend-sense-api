@@ -1,11 +1,15 @@
-//! Setting up budgets, starting a month and changing roles, on a real database.
+//! Setting up budgets, starting a month and what the month then shows, on a real database.
+use bigdecimal::BigDecimal;
 use chrono::{DateTime, Utc};
 use spendsense_app::{
     account::{Accounts, CurrencySetup},
     budget::{AccountRole::*, *},
+    credit_card::*,
     identity::{CompleteFields, Identity, IdentityStore},
+    transaction::*,
+    transfer::{TransferDraft, TransferStore},
 };
-use spendsense_postgres::Postgres;
+use spendsense_postgres::{Postgres, open_first_statement};
 use sqlx::PgPool;
 use std::sync::Arc;
 
@@ -13,6 +17,9 @@ const ZONE: &str = "America/Mexico_City";
 
 fn time(text: &str) -> DateTime<Utc> {
     text.parse().unwrap()
+}
+fn money(amount: i64) -> BigDecimal {
+    amount.into()
 }
 fn month(first_day: &str) -> BudgetMonth {
     BudgetMonth::containing(first_day.parse().unwrap()).unwrap()
@@ -268,4 +275,211 @@ async fn users_never_change_each_others_budgets(pool: PgPool) {
             .await,
         Err(BudgetError::AccountNotFound)
     );
+}
+
+/// What a month needs to have something to show.
+impl Fixture {
+    /// A card created on January 10, 2025. Its first bill closes on January 20 and is due February 9.
+    async fn card(&self, user: i64) -> i64 {
+        let mut tx = self.pool.begin().await.unwrap();
+        let card: i64 = sqlx::query_scalar("INSERT INTO account(name,account_type_id,person_id) SELECT 'Card',t.id,p.id FROM account_type t CROSS JOIN person p WHERE t.category='credit' AND p.user_id=$1 AND p.is_self RETURNING account.id")
+            .bind(user).fetch_one(&mut *tx).await.unwrap();
+        sqlx::query(
+            "INSERT INTO account_currency(account_id,currency_id,is_primary) VALUES($1,2,true)",
+        )
+        .bind(card)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO credit_card_settings(account_id,credit_limit,closing_day,due_days_after_close,billing_timezone,created_at) VALUES($1,20000,20,20,$2,'2025-01-10T18:00:00Z')")
+            .bind(card).bind(ZONE).execute(&mut *tx).await.unwrap();
+        open_first_statement(&mut tx, user, card).await.unwrap();
+        tx.commit().await.unwrap();
+        card
+    }
+
+    async fn spend(&self, user: i64, account: i64, currency: i64, amount: i64, parts: Option<u16>) {
+        let category = sqlx::query_scalar("SELECT id FROM category WHERE name='Food'");
+        let fields = TransactionDraft {
+            account_id: account,
+            currency_id: currency,
+            kind: TransactionType::Expense,
+            category_id: Some(category.fetch_one(&self.pool).await.unwrap()),
+            adjustment_direction: None,
+            amount: amount.into(),
+            transaction_date: time("2025-01-15T18:00:00Z"),
+            description: "Purchase".into(),
+            notes: None,
+        };
+        let installment_plan = parts.map(|installment_count| PlanInput {
+            installment_count,
+            first_billing_date: None,
+            expected_settings_version: 1,
+        });
+        let create = TransactionCreate {
+            fields,
+            installment_plan,
+        };
+        let transactions = Transactions::new(self.db.clone());
+        transactions
+            .create_with_plan(user, "spend", create)
+            .await
+            .unwrap();
+    }
+
+    async fn item(&self, user: i64, kind: &str, amount: i64, included: bool) {
+        sqlx::query("INSERT INTO budget_item(budget_month_id,kind,category_id,currency_id,name,amount,expected_date,included)
+            SELECT m.id,$2,(SELECT min(id) FROM category WHERE type=$2),1,'Plan',$3,m.month,$4 FROM budget_month m WHERE m.user_id=$1")
+            .bind(user).bind(kind).bind(amount).bind(included).execute(&self.pool).await.unwrap();
+    }
+
+    async fn view(&self, user: i64, first_day: &str) -> MonthBudget {
+        let now = time(&format!("{first_day}T18:00:00Z"));
+        let view = self.db.month_budget(user, month(first_day), now).await;
+        view.unwrap()
+    }
+
+    async fn saved_rows(&self) -> i64 {
+        sqlx::query_scalar("SELECT (SELECT count(*) FROM budget_month)+(SELECT count(*) FROM budget_account_role)+(SELECT count(*) FROM budget_create_receipt)")
+            .fetch_one(&self.pool).await.unwrap()
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_figures_follow_balances_roles_and_items_in_each_currency(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let user = f.user("alice").await;
+    let bank = f.account(user, 1, 20_000).await;
+    let savings = f.account(user, 1, 1_000).await;
+    let dollars = f.account(user, 2, 70).await;
+    let roles = [(bank, Available), (savings, Reserve), (dollars, Available)];
+    f.start(user, "k", setup(), &roles, "2027-01-10T18:00:00Z")
+        .await
+        .unwrap();
+    f.item(user, "income", 10_000, true).await;
+    f.item(user, "expense", 8_000, true).await;
+    f.item(user, "expense", 500, false).await;
+    f.item(user, "expense", 300, true).await;
+    let removed = "UPDATE budget_item SET removed_at=now() WHERE amount=300";
+    sqlx::query(removed).execute(&f.pool).await.unwrap();
+    let figures = f.view(user, "2027-01-10").await.figures();
+    assert_eq!(figures[&1].available_now, money(20_000));
+    assert_eq!(figures[&1].reserve, money(1_000));
+    assert_eq!(figures[&1].projected_money_left(), money(22_000));
+    assert_eq!(figures[&2].projected_money_left(), money(70));
+    f.spend(user, bank, 1, 5_000, None).await;
+    let figures = f.view(user, "2027-01-10").await.figures();
+    assert_eq!(figures[&1].available_now, money(15_000));
+    assert_eq!(figures[&1].projected_money_left(), money(17_000));
+}
+
+#[sqlx::test(migrations = false)]
+async fn card_payments_are_due_once_until_they_are_paid(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let user = f.user("alice").await;
+    let bank = f.account(user, 2, 5_000).await;
+    let card = f.card(user).await;
+    // The card needs no role, and cannot have one.
+    let start = async |key, roles: &[(i64, AccountRole)]| {
+        f.start(user, key, setup(), roles, "2025-02-05T18:00:00Z")
+            .await
+    };
+    assert_eq!(
+        start("a", &[(bank, Available), (card, Available)]).await,
+        Err(BudgetError::AccountNotFound)
+    );
+    start("b", &[(bank, Available)]).await.unwrap();
+    f.spend(user, card, 2, 3_000, Some(3)).await;
+    let due = async || {
+        let budget = f.view(user, "2025-02-05").await;
+        let figures = budget.figures().remove(&2).unwrap();
+        (figures.card_payments_due, budget.cards[0].closing_pending)
+    };
+    // Open and past its closing date: the first of three installments, counted once.
+    assert_eq!(due().await, (money(1_000), true));
+    let bill: (i64, i64) =
+        sqlx::query_as("SELECT id,version FROM credit_card_statement WHERE account_id=$1")
+            .bind(card)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    f.db.close_statement(user, bill.0, bill.1).await.unwrap();
+    assert_eq!(due().await.0, money(1_000));
+    let pay = PayStatement {
+        statement_id: bill.0,
+        source_account_id: bank,
+        amount: 200.into(),
+        transfer_date: time("2025-02-04T12:00:00Z"),
+        description: None,
+        notes: None,
+    };
+    f.db.pay_statement(user, "pay", pay).await.unwrap();
+    assert_eq!(due().await.0, money(800));
+    // Sent to the card without choosing a bill.
+    let transfer = TransferDraft {
+        source_account_id: bank,
+        source_currency_id: 2,
+        source_amount: 700.into(),
+        destination_account_id: card,
+        destination_currency_id: 2,
+        destination_amount: 700.into(),
+        exchange_rate: 1.into(),
+        transfer_date: time("2025-02-04T12:00:00Z"),
+        description: None,
+        notes: None,
+    };
+    f.db.create_transfer(user, "send", transfer).await.unwrap();
+    assert_eq!(due().await.0, money(100));
+    let figures = f.view(user, "2025-02-05").await.figures();
+    assert_eq!(figures[&2].available_now, money(4_100));
+    assert_eq!(figures[&2].projected_money_left(), money(4_000));
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_month_that_has_not_started_is_a_forecast(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let user = f.user("alice").await;
+    let bank = f.account(user, 1, 100).await;
+    let january = "2027-01-10T18:00:00Z";
+    let read = |first_day, now| f.db.month_budget(user, month(first_day), time(now));
+    assert_eq!(
+        read("2027-01-01", january).await.unwrap_err(),
+        BudgetError::SetupRequired
+    );
+    f.start(user, "a", setup(), &[(bank, Available)], january)
+        .await
+        .unwrap();
+    assert_eq!(
+        read("2027-02-01", january).await.unwrap_err(),
+        BudgetError::MonthNotCurrent
+    );
+    let new = f.account(user, 1, 50).await;
+    let rows = f.saved_rows().await;
+    let forecast = f.view(user, "2027-02-10").await;
+    assert_eq!(forecast.version, None);
+    let roles: Vec<_> = forecast.accounts.iter().map(|a| (a.id, a.role)).collect();
+    assert_eq!(roles, [(bank, Some(Available)), (new, None)]);
+    // The new account has no role yet, so its money is not counted.
+    assert_eq!(forecast.figures()[&1].available_now, money(100));
+    assert_eq!(f.saved_rows().await, rows, "viewing saved something");
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_month_shows_only_its_own_users_data(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let (alice, bob) = (f.user("alice").await, f.user("bob").await);
+    let hers = f.account(alice, 1, 100).await;
+    let his = f.account(bob, 1, 7).await;
+    f.card(alice).await;
+    let january = "2027-01-10T18:00:00Z";
+    for (user, account) in [(alice, hers), (bob, his)] {
+        f.start(user, "k", setup(), &[(account, Available)], january)
+            .await
+            .unwrap();
+    }
+    f.item(alice, "expense", 10, true).await;
+    let view = f.view(bob, "2027-01-10").await;
+    assert_eq!(view.accounts.len(), 1);
+    assert!(view.cards.is_empty() && view.items.is_empty());
+    assert_eq!(view.figures()[&1].projected_money_left(), money(7));
 }

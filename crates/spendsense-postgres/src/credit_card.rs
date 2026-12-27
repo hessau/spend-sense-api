@@ -106,6 +106,26 @@ pub async fn open_first_statement(
     insert_statement(tx, account, currency, &period, &settings.billing_timezone).await
 }
 
+/// Payments that reached the card but are not assigned to a bill: their total and how many.
+pub(crate) async fn unassigned_payments(
+    tx: &mut Transaction<'_, Pg>,
+    account: i64,
+    currency: i64,
+) -> Result<(BigDecimal, i64), CardError> {
+    sqlx::query_as("SELECT COALESCE(sum(available),0),count(*) FILTER(WHERE available>0) FROM (SELECT t.destination_amount-COALESCE((SELECT sum(amount) FROM statement_payment_allocation WHERE transfer_id=t.id),0) AS available FROM transfer t WHERE t.destination_account_id=$1 AND t.destination_currency_id=$2 AND t.deleted_at IS NULL) incoming")
+        .bind(account).bind(currency).fetch_one(&mut **tx).await.map_err(storage)
+}
+
+/// The user's open bills and the closed ones that are not fully paid.
+pub(crate) async fn unpaid_statements(
+    tx: &mut Transaction<'_, Pg>,
+    owner: i64,
+) -> Result<Vec<Statement>, CardError> {
+    let rows: Vec<StatementRow> = sqlx::query_as(&format!("SELECT * FROM (SELECT {STATEMENT_FIELDS} {STATEMENT_SCOPE}) bills WHERE status='draft' OR statement_total>allocated_payments"))
+        .bind(owner).fetch_all(&mut **tx).await.map_err(storage)?;
+    rows.into_iter().map(StatementRow::model).collect()
+}
+
 #[async_trait]
 impl CardStore for Postgres {
     async fn summary(&self, owner: i64, input: SummaryInput) -> Result<CardSummary, CardError> {
@@ -138,8 +158,8 @@ impl CardStore for Postgres {
         };
         let unbilled_installment_total:BigDecimal=sqlx::query_scalar("SELECT COALESCE(sum(i.principal_amount),0) FROM installment i JOIN installment_plan ip ON ip.id=i.installment_plan_id JOIN financial_transaction ft ON ft.id=ip.purchase_transaction_id WHERE ft.account_id=$1 AND ft.currency_id=$2 AND NOT EXISTS(SELECT 1 FROM credit_card_statement_item bi WHERE bi.installment_id=i.id)")
             .bind(input.account_id).bind(context.currency_id).fetch_one(&mut *tx).await.map_err(storage)?;
-        let (unallocated_payment_total,unallocated_payment_count):(BigDecimal,i64)=sqlx::query_as("SELECT COALESCE(sum(available),0),count(*) FILTER(WHERE available>0) FROM (SELECT t.destination_amount-COALESCE((SELECT sum(amount) FROM statement_payment_allocation WHERE transfer_id=t.id),0) AS available FROM transfer t WHERE t.destination_account_id=$1 AND t.destination_currency_id=$2 AND t.deleted_at IS NULL) incoming")
-            .bind(input.account_id).bind(context.currency_id).fetch_one(&mut *tx).await.map_err(storage)?;
+        let (unallocated_payment_total, unallocated_payment_count) =
+            unassigned_payments(&mut tx, input.account_id, context.currency_id).await?;
         let obligations: bool = sqlx::query_scalar("SELECT card_has_obligations($1)")
             .bind(input.account_id)
             .fetch_one(&mut *tx)
