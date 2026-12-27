@@ -6,7 +6,7 @@ Rust API with PostgreSQL for a personal finance app. The frontend is a separate 
 
 | Path | What it is |
 | --- | --- |
-| `crates/spendsense-domain` | Business rules with no database, HTTP or async code. Protected: ask first. Holds the billing dates so far |
+| `crates/spendsense-domain` | Business rules with no database, HTTP or async code. Protected: ask first. Holds the billing dates and the budget figures so far |
 | `crates/spendsense-app` | Use cases, the interfaces they need, and the rules that have not moved to the domain yet |
 | `crates/spendsense-postgres` | Database adapter and migrations |
 | `crates/spendsense-http` | HTTP routes, sign-in and startup |
