@@ -461,6 +461,35 @@ async fn card_payments_are_due_once_until_they_are_paid(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
+async fn inactive_cards_still_count_and_closed_ones_do_not(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let user = f.user("alice").await;
+    let bank = f.account(user, 2, 5_000).await;
+    let roles = [(bank, Available)];
+    f.start(user, "k", setup(), &roles, "2025-02-05T18:00:00Z")
+        .await
+        .unwrap();
+    // A card can only be closed when nothing is owed on it.
+    let [owing, closed, deleted] = [f.card(user).await, f.card(user).await, f.card(user).await];
+    f.spend(user, owing, 2, 300, None).await;
+    let shown = async || {
+        let budget = f.view(user, "2025-02-05").await;
+        let cards: Vec<_> = budget.cards.iter().map(|c| c.account_id).collect();
+        (cards, budget.figures()[&2].card_payments_due.clone())
+    };
+    assert_eq!(shown().await, (vec![owing, closed, deleted], money(300)));
+    for (card, change) in [
+        (owing, "status='inactive'"),
+        (closed, "status='closed'"),
+        (deleted, "deleted_at=now()"),
+    ] {
+        let update = format!("UPDATE account SET {change} WHERE id={card}");
+        sqlx::raw_sql(&update).execute(&f.pool).await.unwrap();
+    }
+    assert_eq!(shown().await, (vec![owing], money(300)));
+}
+
+#[sqlx::test(migrations = false)]
 async fn a_month_that_has_not_started_is_a_forecast(pool: PgPool) {
     let f = Fixture::new(pool).await;
     let user = f.user("alice").await;
