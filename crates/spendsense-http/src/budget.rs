@@ -11,6 +11,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     routing::{get, patch, post},
 };
+use bigdecimal::BigDecimal;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use spendsense_app::{budget::*, reference_data::is_available_timezone};
@@ -24,6 +25,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/v1/budget-settings", get(settings).post(set_up))
         .route("/v1/budgets", post(start_month))
+        .route("/v1/budgets/{month}", get(month_budget))
         .route(
             "/v1/budgets/{month}/accounts/{accountId}",
             patch(set_account_role),
@@ -162,6 +164,160 @@ impl From<SavedMonth> for SavedMonthResponse {
         Self {
             month: month_text(saved.month),
             version: saved.version,
+        }
+    }
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct BudgetFigures {
+    currency_id: i64,
+    currency_code: String,
+    available_now: String,
+    /// Shown separately; never part of projected_money_left.
+    reserve: String,
+    income_expected: String,
+    planned_expenses: String,
+    card_payments_due: String,
+    /// planned_expenses + card_payments_due
+    remaining_commitments: String,
+    /// available_now + income_expected - remaining_commitments. Can be negative.
+    projected_money_left: String,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct BudgetAccountBalance {
+    currency_id: i64,
+    currency_code: String,
+    balance: String,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct BudgetAccountResponse {
+    account_id: i64,
+    name: String,
+    /// available, reserve or excluded. Null means not chosen yet, so its money is not counted.
+    #[schema(required)]
+    role: Option<&'static str>,
+    balances: Vec<BudgetAccountBalance>,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct BudgetCardResponse {
+    account_id: i64,
+    name: String,
+    currency_id: i64,
+    currency_code: String,
+    /// Due this month or overdue, minus payments not yet assigned to a bill.
+    payment_due: String,
+    /// True when a finished bill still has to be closed. Purchases made since are not in payment_due.
+    closing_pending: bool,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct BudgetItemResponse {
+    id: i64,
+    version: i64,
+    /// income or expense
+    #[serde(rename = "type")]
+    kind: &'static str,
+    name: String,
+    category_id: i64,
+    currency_id: i64,
+    currency_code: String,
+    amount: String,
+    expected_date: String,
+    included: bool,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+pub(crate) struct MonthBudgetResponse {
+    #[schema(example = "2027-01")]
+    month: String,
+    timezone: String,
+    /// False for a forecast: the month has not started and nothing is stored.
+    saved: bool,
+    #[schema(required)]
+    version: Option<i64>,
+    /// One for each currency. Currencies are never added together.
+    figures: Vec<BudgetFigures>,
+    accounts: Vec<BudgetAccountResponse>,
+    cards: Vec<BudgetCardResponse>,
+    items: Vec<BudgetItemResponse>,
+}
+
+fn money(amount: &BigDecimal) -> String {
+    amount.normalized().to_plain_string()
+}
+
+impl From<MonthBudget> for MonthBudgetResponse {
+    fn from(budget: MonthBudget) -> Self {
+        let code = |id: &i64| budget.currency_codes.get(id).cloned().unwrap_or_default();
+        Self {
+            month: month_text(budget.month),
+            saved: budget.version.is_some(),
+            version: budget.version,
+            figures: budget
+                .figures()
+                .iter()
+                .map(|(id, figures)| BudgetFigures {
+                    currency_id: *id,
+                    currency_code: code(id),
+                    available_now: money(&figures.available_now),
+                    reserve: money(&figures.reserve),
+                    income_expected: money(&figures.income_expected),
+                    planned_expenses: money(&figures.planned_expenses),
+                    card_payments_due: money(&figures.card_payments_due),
+                    remaining_commitments: money(&figures.remaining_commitments()),
+                    projected_money_left: money(&figures.projected_money_left()),
+                })
+                .collect(),
+            accounts: budget
+                .accounts
+                .iter()
+                .map(|account| BudgetAccountResponse {
+                    account_id: account.id,
+                    name: account.name.clone(),
+                    role: account.role.map(AccountRole::as_str),
+                    balances: account
+                        .balances
+                        .iter()
+                        .map(|(id, balance)| BudgetAccountBalance {
+                            currency_id: *id,
+                            currency_code: code(id),
+                            balance: money(balance),
+                        })
+                        .collect(),
+                })
+                .collect(),
+            cards: budget
+                .cards
+                .iter()
+                .map(|card| BudgetCardResponse {
+                    account_id: card.account_id,
+                    name: card.name.clone(),
+                    currency_id: card.bills.currency_id,
+                    currency_code: code(&card.bills.currency_id),
+                    payment_due: money(&card.bills.due_in(budget.month)),
+                    closing_pending: card.closing_pending,
+                })
+                .collect(),
+            items: budget
+                .items
+                .iter()
+                .map(|item| BudgetItemResponse {
+                    id: item.id,
+                    version: item.version,
+                    kind: item.planned.kind.as_str(),
+                    name: item.name.clone(),
+                    category_id: item.category_id,
+                    currency_id: item.planned.currency_id,
+                    currency_code: code(&item.planned.currency_id),
+                    amount: money(&item.planned.amount),
+                    expected_date: item.expected_date.to_string(),
+                    included: item.planned.included,
+                })
+                .collect(),
+            timezone: budget.timezone,
         }
     }
 }
@@ -312,6 +468,31 @@ pub(crate) async fn start_month(
     start(store, id, profile, headers, month, &input.account_roles).await
 }
 
+#[utoipa::path(get, path = "/v1/budgets/{month}", tag = "Budgets", security(("bearer_auth" = [])),
+    params(("month" = String, Path, description = "The current month, as YYYY-MM")),
+    responses(
+        (status = 200, description = "Figures, account roles, card payments and items. Reading never saves. saved is false when the month has not started.", body = DataEnvelope<MonthBudgetResponse>),
+        (status = 400, description = "Invalid month", body = ErrorEnvelope),
+        (status = 401, description = "Bearer required", body = ErrorEnvelope),
+        (status = 403, description = "profile_required", body = ErrorEnvelope),
+        (status = 409, description = "budget_setup_required or budget_month_not_current", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope)))]
+pub(crate) async fn month_budget(
+    Extension(store): Store,
+    Extension(id): Extension<RequestId>,
+    Extension(profile): Extension<AuthenticatedProfile>,
+    Path(month): Path<String>,
+) -> Reply<MonthBudgetResponse> {
+    let month = path_month(&month, &id)?;
+    let budget = store
+        .month_budget(profile.user.id, month, Utc::now())
+        .await
+        .map_err(|e| map_error(e, id))?;
+    Ok(Json(DataEnvelope {
+        data: budget.into(),
+    }))
+}
+
 #[utoipa::path(patch, path = "/v1/budgets/{month}/accounts/{accountId}", tag = "Budgets", security(("bearer_auth" = [])),
     params(("month" = String, Path, description = "The current month, as YYYY-MM"), ("accountId" = i64, Path)),
     request_body = ChangeAccountRole,
@@ -356,9 +537,10 @@ pub(crate) mod tests {
         DatabaseHealth, HealthError, Readiness,
         identity::{Identity, User},
     };
+    use std::collections::BTreeMap;
     use tower::ServiceExt;
 
-    /// January 2027 has started with version 3. Account 7 is the only one that can have a role.
+    /// January 2027 has started with version 3. March is a forecast without roles. Account 7 is the only one that can have a role.
     pub(crate) struct TestStore;
 
     fn january() -> BudgetMonth {
@@ -388,8 +570,50 @@ pub(crate) mod tests {
             month: BudgetMonth,
             _: DateTime<Utc>,
         ) -> Result<MonthBudget, BudgetError> {
-            assert_eq!((owner, month), (42, january()));
-            Err(BudgetRefusal::SetupRequired.into())
+            assert_eq!(owner, 42);
+            let forecast = month == parse_month("2027-03").unwrap();
+            if month != january() && !forecast {
+                return Err(BudgetRefusal::MonthNotCurrent.into());
+            }
+            let day = |text: &str| text.parse().unwrap();
+            Ok(MonthBudget {
+                month,
+                timezone: "America/Mexico_City".into(),
+                version: (!forecast).then_some(3),
+                accounts: vec![BudgetAccount {
+                    id: 7,
+                    name: "Bank".into(),
+                    role: (!forecast).then_some(AccountRole::Available),
+                    balances: BTreeMap::from([(1, "100.5000".parse().unwrap())]),
+                }],
+                cards: vec![BudgetCard {
+                    account_id: 8,
+                    name: "Card".into(),
+                    closing_pending: true,
+                    bills: CardBills {
+                        currency_id: 1,
+                        bills: vec![CardBill {
+                            due_date: day("2027-01-20"),
+                            amount: 150.into(),
+                        }],
+                        unassigned_payments: 30.into(),
+                    },
+                }],
+                items: vec![BudgetItem {
+                    id: 5,
+                    version: 1,
+                    name: "Rent".into(),
+                    category_id: 9,
+                    expected_date: day("2027-01-05"),
+                    planned: PlannedItem {
+                        currency_id: 1,
+                        kind: ItemKind::Expense,
+                        amount: 40.into(),
+                        included: true,
+                    },
+                }],
+                currency_codes: BTreeMap::from([(1, "MXN".into())]),
+            })
         }
         async fn start_month(
             &self,
@@ -475,6 +699,43 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_month_shows_exact_amounts_and_its_figures() {
+        let (status, body) = request("GET", "/v1/budgets/2027-01", Value::Null).await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            body["data"],
+            json!({
+                "month": "2027-01", "timezone": "America/Mexico_City", "saved": true, "version": 3,
+                "figures": [{
+                    "currency_id": 1, "currency_code": "MXN", "available_now": "100.5", "reserve": "0",
+                    "income_expected": "0", "planned_expenses": "40", "card_payments_due": "120",
+                    "remaining_commitments": "160", "projected_money_left": "-59.5"
+                }],
+                "accounts": [{"account_id": 7, "name": "Bank", "role": "available",
+                    "balances": [{"currency_id": 1, "currency_code": "MXN", "balance": "100.5"}]}],
+                "cards": [{"account_id": 8, "name": "Card", "currency_id": 1, "currency_code": "MXN",
+                    "payment_due": "120", "closing_pending": true}],
+                "items": [{"id": 5, "version": 1, "type": "expense", "name": "Rent", "category_id": 9,
+                    "currency_id": 1, "currency_code": "MXN", "amount": "40",
+                    "expected_date": "2027-01-05", "included": true}]
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_forecast_is_not_saved_and_leaves_out_accounts_without_a_role() {
+        let (status, body) = request("GET", "/v1/budgets/2027-03", Value::Null).await;
+        assert_eq!(status, 200);
+        let data = &body["data"];
+        assert_eq!(data["saved"], json!(false));
+        // Present and null, not missing.
+        assert_eq!(data.get("version"), Some(&Value::Null));
+        assert_eq!(data["accounts"][0].get("role"), Some(&Value::Null));
+        assert_eq!(data["accounts"][0]["balances"][0]["balance"], "100.5");
+        assert_eq!(data["figures"][0]["available_now"], "0");
+    }
+
+    #[tokio::test]
     async fn settings_say_that_setup_is_required() {
         let (status, body) = request("GET", "/v1/budget-settings", Value::Null).await;
         assert_eq!(status, 200);
@@ -509,6 +770,34 @@ pub(crate) mod tests {
         let setup = |zone: &str| json!({"timezone": zone, "account_roles": []});
         let change = |role: &str, version: i64| json!({"role": role, "expected_version": version});
         for (method, uri, body, status, code) in [
+            (
+                "GET",
+                "/v1/budgets/2027-02",
+                Value::Null,
+                409,
+                "budget_month_not_current",
+            ),
+            (
+                "GET",
+                "/v1/budgets/2027-13",
+                Value::Null,
+                400,
+                "validation_error",
+            ),
+            (
+                "GET",
+                "/v1/budgets/2027-1",
+                Value::Null,
+                400,
+                "validation_error",
+            ),
+            (
+                "GET",
+                "/v1/budgets/+027-01",
+                Value::Null,
+                400,
+                "validation_error",
+            ),
             (
                 "POST",
                 "/v1/budget-settings",

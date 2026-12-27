@@ -308,6 +308,7 @@ All budget routes require a completed authenticated profile and work on the curr
 | GET | `/v1/budget-settings` | 200 time zone and current month, or `setup_required` |
 | POST | `/v1/budget-settings` | 201 saves the time zone and account roles, and starts the current month |
 | POST | `/v1/budgets` | 201 starts the current month with last month's roles |
+| GET | `/v1/budgets/{month}` | 200 figures by currency, account roles, card payments due and items; a forecast with `saved: false` before the month starts |
 | PATCH | `/v1/budgets/{month}/accounts/{accountId}` | 200 changes an account's role; needs `expected_version` |
 
 Both POST routes require one `Idempotency-Key`, with the same syntax as transactions. Months are written `YYYY-MM` and roles are `available`, `reserve` or `excluded`. Errors and exact fields are in `/docs` and the [endpoint pages](.agents/knowledge/INDEX.md).
