@@ -67,6 +67,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         Some(database.clone()),
         Some(database.clone()),
         Some(database.clone()),
+        Some(database.clone()),
     );
     if config.environment == Environment::Local {
         let auth_config = serde_json::json!({

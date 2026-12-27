@@ -6,6 +6,11 @@ As discovery questions are answered, list each new page below under its area wit
 
 ## API
 
+- [GET /v1/budget-settings](api/endpoints/get__v1__budget-settings.md) — Budget time zone, or that setup is required.
+- [POST /v1/budget-settings](api/endpoints/post__v1__budget-settings.md) — Setup, which also starts the current month.
+- [POST /v1/budgets](api/endpoints/post__v1__budgets.md) — Start the current month with last month's roles.
+- [PATCH /v1/budgets/{month}/accounts/{accountId}](api/endpoints/patch__v1__budgets__param-month__accounts__param-accountid.md) — Change an account's role for the month.
+
 - [GET /v1/timezones](api/endpoints/get__v1__timezones.md) — Shared Mexico/US billing catalog, exact new-card validation and historical replay compatibility.
 
 - [POST payment preview](api/endpoints/post__v1__statements__param-statementid__payment-preview.md) — Read-only exact balance/allocation review without reservations or financial writes.
