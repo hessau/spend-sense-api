@@ -64,17 +64,19 @@ pub enum BudgetRefusal {
     AlreadySetUp,
     MonthNotCurrent,
     MonthExists,
+    MonthNotStarted,
     /// Missing, another user's, or an account that cannot have a role.
     AccountNotFound,
     /// These accounts have no role yet, so the month cannot start.
     RolesRequired(Vec<i64>),
+    VersionConflict,
 }
 
 /// The month it is now for a user who has set up budgets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CurrentMonth {
     pub month: BudgetMonth,
-    /// `None` until the month starts.
+    /// `None` until the month starts. Every change to the month adds one.
     pub version: Option<i64>,
 }
 
@@ -100,6 +102,23 @@ impl CurrentMonth {
     pub fn allow_start(self) -> Result<(), BudgetRefusal> {
         self.version
             .map_or(Ok(()), |_| Err(BudgetRefusal::MonthExists))
+    }
+
+    /// `accounts` are the ones that can have a role.
+    pub fn allow_role_change(
+        self,
+        expected_version: i64,
+        account: i64,
+        accounts: &[i64],
+    ) -> Result<(), BudgetRefusal> {
+        let version = self.version.ok_or(BudgetRefusal::MonthNotStarted)?;
+        if !accounts.contains(&account) {
+            return Err(BudgetRefusal::AccountNotFound);
+        }
+        if version != expected_version {
+            return Err(BudgetRefusal::VersionConflict);
+        }
+        Ok(())
     }
 }
 
@@ -139,6 +158,21 @@ pub fn starting_roles(
 pub enum ItemKind {
     Income,
     Expense,
+}
+
+impl ItemKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Income => "income",
+            Self::Expense => "expense",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        [Self::Income, Self::Expense]
+            .into_iter()
+            .find(|kind| kind.as_str() == name)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -466,11 +500,17 @@ mod tests {
     }
 
     #[test]
-    fn a_month_starts_once_and_cards_have_no_role() {
+    fn a_month_starts_once_and_changes_need_its_version() {
         let month = BudgetMonth(date("2027-01-01"));
         let at = |version| CurrentMonth { month, version };
         assert_eq!(at(None).allow_start(), Ok(()));
         assert_eq!(at(Some(1)).allow_start(), Err(BudgetRefusal::MonthExists));
+        let change =
+            |version, expected, account| at(version).allow_role_change(expected, account, &[7]);
+        assert_eq!(change(Some(2), 2, 7), Ok(()));
+        assert_eq!(change(None, 1, 7), Err(BudgetRefusal::MonthNotStarted));
+        assert_eq!(change(Some(2), 2, 8), Err(BudgetRefusal::AccountNotFound));
+        assert_eq!(change(Some(2), 1, 7), Err(BudgetRefusal::VersionConflict));
         assert!(can_have_role(true, false));
         assert!(!can_have_role(false, false) && !can_have_role(true, true));
     }

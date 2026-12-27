@@ -1,5 +1,6 @@
-use crate::Postgres;
+use crate::{Postgres, credit_card, dashboard::active_balances};
 use async_trait::async_trait;
+use bigdecimal::BigDecimal;
 use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::{Value, json};
 use spendsense_app::{budget::*, reference_data::is_available_timezone};
@@ -131,6 +132,125 @@ async fn role_account_ids(tx: &mut Tx<'_, Pg>, owner: i64) -> Result<Vec<i64>, B
     Ok(accounts.into_iter().map(|(id, _)| id).collect())
 }
 
+async fn accounts(
+    tx: &mut Tx<'_, Pg>,
+    owner: i64,
+    roles: &AccountRoles,
+) -> Result<Vec<BudgetAccount>, BudgetError> {
+    let mut balances: BTreeMap<i64, BTreeMap<i64, BigDecimal>> = BTreeMap::new();
+    for row in active_balances(tx, owner, None, None)
+        .await
+        .map_err(storage)?
+    {
+        balances
+            .entry(row.account_id)
+            .or_default()
+            .insert(row.currency_id, row.balance);
+    }
+    let accounts = role_accounts(tx, owner).await?;
+    Ok(accounts
+        .into_iter()
+        .map(|(id, name)| BudgetAccount {
+            id,
+            name,
+            role: roles.get(&id).copied(),
+            balances: balances.remove(&id).unwrap_or_default(),
+        })
+        .collect())
+}
+
+/// Every card that is not closed, also an inactive one: its bills must still be paid.
+async fn cards(tx: &mut Tx<'_, Pg>, owner: i64) -> Result<Vec<BudgetCard>, BudgetError> {
+    let rows: Vec<(i64, String, i64)> = sqlx::query_as(
+        "SELECT a.id,a.name,ac.currency_id FROM credit_card_settings cc
+         JOIN account a ON a.id=cc.account_id JOIN person p ON p.id=a.person_id
+         JOIN account_currency ac ON ac.account_id=a.id AND ac.deleted_at IS NULL
+         WHERE p.user_id=$1 AND p.deleted_at IS NULL AND a.deleted_at IS NULL
+         AND a.status<>'closed' ORDER BY a.id",
+    )
+    .bind(owner)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(storage)?;
+    let statements = credit_card::unpaid_statements(tx, owner)
+        .await
+        .map_err(storage)?;
+    let mut cards = Vec::with_capacity(rows.len());
+    for (account_id, name, currency_id) in rows {
+        let (unassigned_payments, _) =
+            credit_card::unassigned_payments(tx, account_id, currency_id)
+                .await
+                .map_err(storage)?;
+        let own = || statements.iter().filter(|s| s.account_id == account_id);
+        cards.push(BudgetCard {
+            account_id,
+            name,
+            closing_pending: own().any(|s| s.can_close),
+            bills: CardBills {
+                currency_id,
+                unassigned_payments,
+                bills: own()
+                    .map(|s| CardBill {
+                        due_date: s.period.due_date,
+                        amount: s
+                            .remaining_payment
+                            .as_ref()
+                            .unwrap_or(&s.statement_total)
+                            .clone(),
+                    })
+                    .collect(),
+            },
+        });
+    }
+    Ok(cards)
+}
+
+type ItemRow = (
+    i64,
+    i64,
+    String,
+    i64,
+    NaiveDate,
+    i64,
+    String,
+    BigDecimal,
+    bool,
+);
+
+async fn items(
+    tx: &mut Tx<'_, Pg>,
+    owner: i64,
+    month: BudgetMonth,
+) -> Result<Vec<BudgetItem>, BudgetError> {
+    let rows: Vec<ItemRow> = sqlx::query_as(
+        "SELECT i.id,i.version,i.name,i.category_id,i.expected_date,i.currency_id,i.kind,i.amount,i.included
+         FROM budget_item i JOIN budget_month m ON m.id=i.budget_month_id
+         WHERE m.user_id=$1 AND m.month=$2 AND i.removed_at IS NULL ORDER BY i.expected_date,i.id",
+    )
+    .bind(owner)
+    .bind(month.first_day())
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(storage)?;
+    rows.into_iter()
+        .map(|r| {
+            Ok(BudgetItem {
+                id: r.0,
+                version: r.1,
+                name: r.2,
+                category_id: r.3,
+                expected_date: r.4,
+                planned: PlannedItem {
+                    currency_id: r.5,
+                    kind: ItemKind::parse(&r.6).ok_or(BudgetError::Storage)?,
+                    amount: r.7,
+                    included: r.8,
+                },
+            })
+        })
+        .collect()
+}
+
 /// What a create request asked for. The same key with different content is refused.
 fn request_content(start: &StartMonth, chosen: &AccountRoles) -> (&'static str, Value) {
     let roles: BTreeMap<_, _> = chosen.iter().map(|(id, r)| (id, r.as_str())).collect();
@@ -187,6 +307,39 @@ impl BudgetStore for Postgres {
     ) -> Result<Option<BudgetSettings>, BudgetError> {
         let mut tx = self.pool.begin().await.map_err(storage)?;
         settings(&mut tx, owner, now).await
+    }
+
+    async fn month_budget(
+        &self,
+        owner: i64,
+        month: BudgetMonth,
+        now: DateTime<Utc>,
+    ) -> Result<MonthBudget, BudgetError> {
+        let mut tx = self.pool.begin().await.map_err(storage)?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *tx)
+            .await
+            .map_err(storage)?;
+        let settings = settings(&mut tx, owner, now).await?;
+        let current = current(&mut tx, owner, settings.as_ref()).await?;
+        let version = require_current(current, month)?.version;
+        let roles = match version {
+            Some(_) => saved_roles(&mut tx, owner, month).await?,
+            None => last_month_roles(&mut tx, owner, month).await?,
+        };
+        let currency_codes: Vec<(i64, String)> = sqlx::query_as("SELECT id,code FROM currency")
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(storage)?;
+        Ok(MonthBudget {
+            month,
+            timezone: settings.ok_or(BudgetRefusal::SetupRequired)?.timezone,
+            version,
+            accounts: accounts(&mut tx, owner, &roles).await?,
+            cards: cards(&mut tx, owner).await?,
+            items: items(&mut tx, owner, month).await?,
+            currency_codes: currency_codes.into_iter().collect(),
+        })
     }
 
     async fn start_month(
@@ -260,5 +413,49 @@ impl BudgetStore for Postgres {
             .map_err(storage)?;
         tx.commit().await.map_err(storage)?;
         Ok(SavedMonth { month, version })
+    }
+
+    async fn set_account_role(
+        &self,
+        owner: i64,
+        saved: SavedMonth,
+        account_id: i64,
+        role: AccountRole,
+        now: DateTime<Utc>,
+    ) -> Result<SavedMonth, BudgetError> {
+        let mut tx = self.pool.begin().await.map_err(storage)?;
+        lock_budget(&mut tx, owner).await?;
+        let settings = settings(&mut tx, owner, now).await?;
+        let current = current(&mut tx, owner, settings.as_ref()).await?;
+        let accounts = role_account_ids(&mut tx, owner).await?;
+        require_current(current, saved.month)?.allow_role_change(
+            saved.version,
+            account_id,
+            &accounts,
+        )?;
+        let (id, version): (i64, i64) = sqlx::query_as(
+            "UPDATE budget_month SET version=version+1,updated_at=now()
+             WHERE user_id=$1 AND month=$2 RETURNING id,version",
+        )
+        .bind(owner)
+        .bind(saved.month.first_day())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(storage)?;
+        sqlx::query(
+            "INSERT INTO budget_account_role(budget_month_id,account_id,role) VALUES($1,$2,$3)
+             ON CONFLICT(budget_month_id,account_id) DO UPDATE SET role=excluded.role",
+        )
+        .bind(id)
+        .bind(account_id)
+        .bind(role.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(storage)?;
+        tx.commit().await.map_err(storage)?;
+        Ok(SavedMonth {
+            month: saved.month,
+            version,
+        })
     }
 }

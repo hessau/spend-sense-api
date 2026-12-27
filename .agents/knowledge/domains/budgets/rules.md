@@ -5,19 +5,30 @@ Last verified: 2026-12-27
 ## The current month
 
 - The user's saved time zone decides which month it is. 23:30 on January 31 in Mexico City is still January, although it is February in UTC.
-- Only the current month can be started.
+- Only the current month can be started, changed or read.
 - **Setup** saves the time zone and starts the current month, together or not at all. It happens once; the time zone cannot be changed afterwards yet.
 - **Starting a later month** copies the roles of the month right before it. Choices sent with the request replace or complete them. If the previous month was never started, there is nothing to copy.
 
 ## Account roles
 
-- A role is available, reserve or excluded, and belongs to one month.
+- A role is available, reserve or excluded, and belongs to one month. Changing it leaves other months alone.
 - Active accounts have a role, except credit cards. Starting a month needs one for each of them.
+- An account added later has no role until the user chooses one. Its money is not counted until then.
 - An account that belongs to someone else, is a card or is not active gives the same "not found" answer.
+
+## What a month shows
+
+- Figures are separate for each currency: available now, reserve, income expected, planned expenses, card payments due, remaining commitments and projected money left. Their formulas are in the rules file.
+- Balances are the current ones, counted as on the dashboard: active accounts and active currencies only.
+- **Card payments due** counts closed bills that are not fully paid and the open bill, when due this month or earlier. Payments not assigned to a bill are taken off, never below zero. Inactive cards count, because their bills must still be paid; closed cards do not.
+- A bill can be past its closing date and still open. The next bill does not exist until the user closes it, so newer purchases are missing from what is due. `closing_pending` marks this.
+- Before the month starts, the same view is a forecast: last month's roles, no items, no version. Reading never saves anything.
+- Everything is read at one point in time, so the figures always match the lists below them.
 
 ## Several requests at once
 
 - One user's budget changes wait for each other, by locking their `app_user` row.
+- Changing a role needs the month's current version, and adds one to it. Of two changes from the same version, the second is refused.
 - Sending the same setup or start again with its key returns the first answer, also after later changes. The same key with other content is refused. A refused request leaves its key free.
 
-Sources: [rules](../../../../crates/spendsense-domain/src/budget.rs), [types and interface](../../../../crates/spendsense-app/src/budget.rs), [adapter](../../../../crates/spendsense-postgres/src/budget.rs), [database tests](../../../../crates/spendsense-postgres/tests/budget_months.rs), [tables](../../data/tables/budget.md).
+Sources: [rules](../../../../crates/spendsense-domain/src/budget.rs), [types and interface](../../../../crates/spendsense-app/src/budget.rs), [adapter](../../../../crates/spendsense-postgres/src/budget.rs), [card bills](../../../../crates/spendsense-postgres/src/credit_card.rs), [balances](../../../../crates/spendsense-postgres/src/dashboard.rs), [database tests](../../../../crates/spendsense-postgres/tests/budget_months.rs), [tables](../../data/tables/budget.md).

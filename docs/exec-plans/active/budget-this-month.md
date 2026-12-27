@@ -90,7 +90,7 @@ Run `./scripts/verify` at each step, and `./scripts/verify-full` at the end.
 
 - [x] Step 1 (December 26, 2026)
 - [x] Step 2 (December 26, 2026): the tables only; steps 3 and 4 add the code that uses them
-- [ ] Step 3, in four PRs to stay under 800 lines each: starting a month (December 27, 2026), reading a month, the setup and start routes, the month route
+- [ ] Step 3, in four PRs to stay under 800 lines each: starting a month, and changing roles and reading a month (December 27, 2026), the setup and start routes, the month route
 - [ ] Step 4
 - [ ] Step 5
 
@@ -101,6 +101,7 @@ Run `./scripts/verify` at each step, and `./scripts/verify-full` at the end.
 - A bill stays open until the user closes it, even after its due date, so an open bill can be overdue. It still counts.
 - While a bill waits to be closed, the next bill does not exist yet. Its purchases are missing from what is due. Step 3 should tell the user, using the summary's `closing_pending`.
 - The domain has no time zone data. Step 3 turns the current instant into a local date before calling the rules, so the time zone case is tested there.
+- The card summary and the dashboard already computed unassigned payments and balances. Their queries became shared functions, so there is one copy of each.
 - The database does not check who owns an account or category, whether an account is a card, or decimals. Doing so would need triggers. Steps 3 and 4 must check these; the [list](../../../.agents/knowledge/data/tables/budget.md) is in the knowledge pages.
 
 ## Decision Log

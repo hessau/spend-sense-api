@@ -74,7 +74,7 @@ As discovery questions are answered, list each new page below under its area wit
 
 - [Account rules](domains/accounts/rules.md) — Ownership, metadata, filtering and terminal closure.
 
-- [Budget rules](domains/budgets/rules.md) — Setup, the current month, account roles and repeated requests.
+- [Budget rules](domains/budgets/rules.md) — Setup, the current month, account roles, figures and repeated requests.
 
 - [Category rules](domains/categories/rules.md) — Ownership, names, lifecycle and compatibility.
 
