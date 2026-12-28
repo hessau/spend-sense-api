@@ -2,19 +2,20 @@ use crate::{
     AppState,
     auth::AuthenticatedProfile,
     error::{ApiError, DataEnvelope, ErrorEnvelope, FieldError, RequestId},
-    transaction::key,
+    transaction::{Input, key, path_id},
     validation::{ValidateInput, ValidatedJson, first_day_of_month},
 };
 use axum::{
     Extension, Json, Router,
-    extract::Path,
+    extract::{Path, Query, rejection::QueryRejection},
     http::{HeaderMap, StatusCode},
     routing::{get, patch, post},
 };
 use bigdecimal::BigDecimal;
+use chrono::NaiveDate;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use spendsense_app::{budget::*, reference_data::is_available_timezone};
+use spendsense_app::{account::parse_money, budget::*, reference_data::is_available_timezone};
 use std::sync::Arc;
 
 type Store = Extension<Arc<dyn BudgetStore>>;
@@ -29,6 +30,11 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(
             "/v1/budgets/{month}/accounts/{accountId}",
             patch(set_account_role),
+        )
+        .route("/v1/budgets/{month}/items", post(add_item))
+        .route(
+            "/v1/budget-items/{itemId}",
+            patch(change_item).delete(remove_item),
         )
 }
 
@@ -67,6 +73,71 @@ pub(crate) struct ChangeAccountRole {
     role: String,
     /// The month's version this change is based on.
     #[schema(minimum = 1)]
+    expected_version: i64,
+}
+
+#[derive(Clone, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AddBudgetItem {
+    #[serde(rename = "type")]
+    #[schema(pattern = "^(income|expense)$")]
+    kind: String,
+    #[schema(min_length = 1, max_length = 100)]
+    name: String,
+    /// An active category of the same type.
+    category_id: i64,
+    currency_id: i64,
+    /// Above zero, with no more decimals than the currency has.
+    #[schema(example = "123.45")]
+    amount: String,
+    /// A day in the month, as YYYY-MM-DD.
+    #[schema(example = "2027-01-15")]
+    expected_date: String,
+    /// An item that is not included stays listed but counts in no figure.
+    #[serde(default = "included")]
+    #[schema(default = true)]
+    included: bool,
+}
+
+fn included() -> bool {
+    true
+}
+
+/// Send only what changes.
+#[derive(Clone, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ChangeBudgetItem {
+    /// The item's version this change is based on.
+    #[schema(minimum = 1)]
+    expected_version: i64,
+    #[serde(default, rename = "type")]
+    #[schema(value_type = String, required = false, pattern = "^(income|expense)$")]
+    kind: Input<String>,
+    #[serde(default)]
+    #[schema(value_type = String, required = false, min_length = 1, max_length = 100)]
+    name: Input<String>,
+    #[serde(default)]
+    #[schema(value_type = i64, required = false)]
+    category_id: Input<i64>,
+    #[serde(default)]
+    #[schema(value_type = i64, required = false)]
+    currency_id: Input<i64>,
+    #[serde(default)]
+    #[schema(value_type = String, required = false, example = "123.45")]
+    amount: Input<String>,
+    #[serde(default)]
+    #[schema(value_type = String, required = false, example = "2027-01-15")]
+    expected_date: Input<String>,
+    #[serde(default)]
+    #[schema(value_type = bool, required = false)]
+    included: Input<bool>,
+}
+
+#[derive(Deserialize, utoipa::IntoParams)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RemoveItemQuery {
+    /// The item's version the removal is based on.
+    #[param(minimum = 1)]
     expected_version: i64,
 }
 
@@ -135,9 +206,82 @@ impl ValidateInput for ChangeAccountRole {
         let role = AccountRole::parse(&self.role)
             .is_none()
             .then(|| field("role", "Must be available, reserve or excluded"));
-        let version =
-            (self.expected_version <= 0).then(|| field("expected_version", "Must be positive"));
-        role.into_iter().chain(version).collect()
+        role.into_iter()
+            .chain(positive_version(self.expected_version))
+            .collect()
+    }
+}
+
+fn item_kind(raw: &str) -> Result<ItemKind, FieldError> {
+    ItemKind::parse(raw).ok_or_else(|| field("type", "Must be income or expense"))
+}
+
+fn item_amount(raw: &str) -> Result<BigDecimal, FieldError> {
+    parse_money(raw).map_err(|_| field("amount", "Must be a plain decimal number"))
+}
+
+fn item_date(raw: &str) -> Result<NaiveDate, FieldError> {
+    raw.parse()
+        .ok()
+        .filter(|date: &NaiveDate| date.to_string() == raw)
+        .ok_or_else(|| field("expected_date", "Must be a date as YYYY-MM-DD"))
+}
+
+impl AddBudgetItem {
+    fn fields(self) -> Result<ItemFields, FieldError> {
+        Ok(ItemFields {
+            name: self.name,
+            category_id: self.category_id,
+            expected_date: item_date(&self.expected_date)?,
+            planned: PlannedItem {
+                currency_id: self.currency_id,
+                kind: item_kind(&self.kind)?,
+                amount: item_amount(&self.amount)?,
+                included: self.included,
+            },
+        })
+    }
+}
+
+impl ChangeBudgetItem {
+    fn patch(self) -> Result<ItemPatch, FieldError> {
+        let text = |value: Input<String>| value.optional();
+        let patch = ItemPatch {
+            kind: text(self.kind).as_deref().map(item_kind).transpose()?,
+            name: text(self.name),
+            category_id: self.category_id.optional(),
+            currency_id: self.currency_id.optional(),
+            amount: text(self.amount).as_deref().map(item_amount).transpose()?,
+            expected_date: text(self.expected_date)
+                .as_deref()
+                .map(item_date)
+                .transpose()?,
+            included: self.included.optional(),
+        };
+        if patch == ItemPatch::default() {
+            return Err(field("input", "Send at least one change"));
+        }
+        Ok(patch)
+    }
+}
+
+impl ValidateInput for AddBudgetItem {
+    fn validate(&self) -> Vec<FieldError> {
+        self.clone().fields().err().into_iter().collect()
+    }
+}
+
+fn positive_version(version: i64) -> Option<FieldError> {
+    (version <= 0).then(|| field("expected_version", "Must be positive"))
+}
+
+impl ValidateInput for ChangeBudgetItem {
+    fn validate(&self) -> Vec<FieldError> {
+        let patch = self.clone().patch().err();
+        patch
+            .into_iter()
+            .chain(positive_version(self.expected_version))
+            .collect()
     }
 }
 
@@ -165,6 +309,19 @@ impl From<SavedMonth> for SavedMonthResponse {
             month: month_text(saved.month),
             version: saved.version,
         }
+    }
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+pub(crate) struct SavedItemResponse {
+    id: i64,
+    /// Send it back as expected_version when changing or removing the item.
+    version: i64,
+}
+
+impl From<SavedItem> for SavedItemResponse {
+    fn from(SavedItem { id, version }: SavedItem) -> Self {
+        Self { id, version }
     }
 }
 
@@ -331,7 +488,13 @@ fn map_error(error: BudgetError, id: RequestId) -> ApiError {
             return ApiError::internal(id);
         }
         BudgetError::InvalidInput => {
-            return ApiError::validation(id, vec![field("input", "Invalid value")]);
+            return ApiError::validation(
+                id,
+                vec![field(
+                    "input",
+                    "Invalid name, currency, time zone, or amount for that currency",
+                )],
+            );
         }
         BudgetError::IdempotencyConflict => {
             return conflict(
@@ -528,7 +691,7 @@ pub(crate) async fn set_account_role(
         month: path_month(&month, &id)?,
         version: input.expected_version,
     };
-    let account = crate::transaction::path_id(&account, id.clone())?;
+    let account = path_id(&account, id.clone())?;
     let role = AccountRole::parse(&input.role)
         .ok_or_else(|| map_error(BudgetError::InvalidInput, id.clone()))?;
     let saved = store
@@ -536,6 +699,105 @@ pub(crate) async fn set_account_role(
         .await
         .map_err(|e| map_error(e, id))?;
     Ok(Json(DataEnvelope { data: saved.into() }))
+}
+
+#[utoipa::path(post, path = "/v1/budgets/{month}/items", tag = "Budgets", security(("bearer_auth" = [])),
+    params(("month" = String, Path, description = "The current month, as YYYY-MM"),
+        ("Idempotency-Key" = String, Header, description = "Required, 1-128 characters. Reuse it only to retry the same request.")),
+    request_body = AddBudgetItem,
+    responses(
+        (status = 201, description = "The item is planned. No balance changes. A retry returns the first answer.", body = DataEnvelope<SavedItemResponse>),
+        (status = 400, description = "Invalid input, a date outside the month, or category_unavailable", body = ErrorEnvelope),
+        (status = 401, description = "Bearer required", body = ErrorEnvelope),
+        (status = 403, description = "profile_required", body = ErrorEnvelope),
+        (status = 409, description = "budget_setup_required, budget_month_not_current, budget_month_not_started or idempotency_conflict", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope)))]
+pub(crate) async fn add_item(
+    Extension(store): Store,
+    Extension(id): Extension<RequestId>,
+    Extension(profile): Extension<AuthenticatedProfile>,
+    Path(month): Path<String>,
+    headers: HeaderMap,
+    ValidatedJson(input): ValidatedJson<AddBudgetItem>,
+) -> Created<SavedItemResponse> {
+    let month = path_month(&month, &id)?;
+    let key = key(&headers, id.clone())?;
+    let fields = input
+        .fields()
+        .map_err(|e| ApiError::validation(id.clone(), vec![e]))?;
+    let item = store
+        .add_item(profile.user.id, key, month, fields, Utc::now())
+        .await
+        .map_err(|e| map_error(e, id))?;
+    Ok((
+        StatusCode::CREATED,
+        Json(DataEnvelope { data: item.into() }),
+    ))
+}
+
+#[utoipa::path(patch, path = "/v1/budget-items/{itemId}", tag = "Budgets", security(("bearer_auth" = [])),
+    params(("itemId" = i64, Path)),
+    request_body = ChangeBudgetItem,
+    responses(
+        (status = 200, description = "The item changed and has a new version. No balance changes.", body = DataEnvelope<SavedItemResponse>),
+        (status = 400, description = "Invalid input, a date outside the month, or category_unavailable", body = ErrorEnvelope),
+        (status = 401, description = "Bearer required", body = ErrorEnvelope),
+        (status = 403, description = "profile_required", body = ErrorEnvelope),
+        (status = 404, description = "The item was not found or is removed", body = ErrorEnvelope),
+        (status = 409, description = "budget_month_not_current or budget_version_conflict", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope)))]
+pub(crate) async fn change_item(
+    Extension(store): Store,
+    Extension(id): Extension<RequestId>,
+    Extension(profile): Extension<AuthenticatedProfile>,
+    Path(item): Path<String>,
+    ValidatedJson(input): ValidatedJson<ChangeBudgetItem>,
+) -> Reply<SavedItemResponse> {
+    let item = SavedItem {
+        id: path_id(&item, id.clone())?,
+        version: input.expected_version,
+    };
+    let patch = input
+        .patch()
+        .map_err(|e| ApiError::validation(id.clone(), vec![e]))?;
+    let item = store
+        .change_item(profile.user.id, item, patch, Utc::now())
+        .await
+        .map_err(|e| map_error(e, id))?;
+    Ok(Json(DataEnvelope { data: item.into() }))
+}
+
+#[utoipa::path(delete, path = "/v1/budget-items/{itemId}", tag = "Budgets", security(("bearer_auth" = [])),
+    params(("itemId" = i64, Path), RemoveItemQuery),
+    responses(
+        (status = 204, description = "The item is no longer planned. Removing it again also succeeds."),
+        (status = 400, description = "Invalid input", body = ErrorEnvelope),
+        (status = 401, description = "Bearer required", body = ErrorEnvelope),
+        (status = 403, description = "profile_required", body = ErrorEnvelope),
+        (status = 404, description = "The item was not found", body = ErrorEnvelope),
+        (status = 409, description = "budget_month_not_current or budget_version_conflict", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope)))]
+pub(crate) async fn remove_item(
+    Extension(store): Store,
+    Extension(id): Extension<RequestId>,
+    Extension(profile): Extension<AuthenticatedProfile>,
+    Path(item): Path<String>,
+    query: Result<Query<RemoveItemQuery>, QueryRejection>,
+) -> Result<StatusCode, ApiError> {
+    let version = query.ok().map(|Query(query)| query.expected_version);
+    let version = version.filter(|version| *version > 0).ok_or_else(|| {
+        let error = field("expected_version", "Send the item's version, once");
+        ApiError::validation(id.clone(), vec![error])
+    })?;
+    let item = SavedItem {
+        id: path_id(&item, id.clone())?,
+        version,
+    };
+    store
+        .remove_item(profile.user.id, item, Utc::now())
+        .await
+        .map_err(|e| map_error(e, id))?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[cfg(test)]
@@ -668,33 +930,66 @@ pub(crate) mod tests {
                 _ => Err(BudgetRefusal::AccountNotFound.into()),
             }
         }
-        // The item routes come next; no route reaches these yet.
         async fn add_item(
             &self,
-            _: i64,
-            _: &str,
-            _: BudgetMonth,
-            _: ItemFields,
+            owner: i64,
+            key: &str,
+            month: BudgetMonth,
+            fields: ItemFields,
             _: DateTime<Utc>,
         ) -> Result<SavedItem, BudgetError> {
-            Err(BudgetError::Storage)
+            assert_eq!((owner, key, month), (42, "k1", january()));
+            // Included unless the request says otherwise.
+            assert_eq!(fields.planned.included, fields.name != "Left out");
+            assert_eq!(fields.planned.amount, "40.5".parse::<BigDecimal>().unwrap());
+            if fields.category_id != 9 {
+                return Err(BudgetRefusal::CategoryUnavailable.into());
+            }
+            if !month.contains(fields.expected_date) {
+                return Err(BudgetRefusal::DateOutsideMonth.into());
+            }
+            Ok(SavedItem { id: 5, version: 1 })
         }
         async fn change_item(
             &self,
-            _: i64,
-            _: SavedItem,
-            _: ItemPatch,
+            owner: i64,
+            item: SavedItem,
+            patch: ItemPatch,
             _: DateTime<Utc>,
         ) -> Result<SavedItem, BudgetError> {
-            Err(BudgetError::Storage)
+            assert_eq!(owner, 42);
+            let only_excluded = ItemPatch {
+                included: Some(false),
+                ..Default::default()
+            };
+            let everything = ItemPatch {
+                kind: Some(ItemKind::Income),
+                name: Some("Salary".into()),
+                category_id: Some(3),
+                currency_id: Some(2),
+                amount: Some(700.into()),
+                expected_date: Some("2027-01-31".parse().unwrap()),
+                included: Some(true),
+            };
+            assert!(patch == only_excluded || patch == everything, "{patch:?}");
+            match (item.id, item.version) {
+                (5, 1) => Ok(SavedItem { id: 5, version: 2 }),
+                (5, _) => Err(BudgetRefusal::VersionConflict.into()),
+                _ => Err(BudgetRefusal::ItemNotFound.into()),
+            }
         }
         async fn remove_item(
             &self,
-            _: i64,
-            _: SavedItem,
+            owner: i64,
+            item: SavedItem,
             _: DateTime<Utc>,
         ) -> Result<(), BudgetError> {
-            Err(BudgetError::Storage)
+            assert_eq!(owner, 42);
+            match (item.id, item.version) {
+                (5, 1) => Ok(()),
+                (5, _) => Err(BudgetRefusal::VersionConflict.into()),
+                _ => Err(BudgetRefusal::ItemNotFound.into()),
+            }
         }
     }
 
@@ -738,7 +1033,12 @@ pub(crate) mod tests {
             .unwrap();
         let status = response.status().as_u16();
         let body = response.into_body().collect().await.unwrap().to_bytes();
-        (status, serde_json::from_slice(&body).unwrap())
+        // Only an answer without content has an empty body.
+        let body = match body.is_empty() {
+            true => Value::Null,
+            false => serde_json::from_slice(&body).unwrap(),
+        };
+        (status, body)
     }
 
     #[tokio::test]
@@ -912,5 +1212,211 @@ pub(crate) mod tests {
             answer["error"]["fields"],
             json!([{"field": "account_roles", "message": "Account 7 needs a role"}])
         );
+    }
+
+    fn rent() -> Value {
+        json!({"type": "expense", "name": "Rent", "category_id": 9, "currency_id": 1,
+            "amount": "40.50", "expected_date": "2027-01-05"})
+    }
+
+    /// `body` with one field replaced or added.
+    fn with(mut body: Value, name: &str, value: Value) -> Value {
+        body[name] = value;
+        body
+    }
+
+    #[tokio::test]
+    async fn items_are_added_changed_and_removed() {
+        let items = "/v1/budgets/2027-01/items";
+        let left_out = with(
+            with(rent(), "included", json!(false)),
+            "name",
+            json!("Left out"),
+        );
+        for body in [rent(), left_out] {
+            let (status, body) = request("POST", items, body).await;
+            assert_eq!(
+                (status, &body["data"]),
+                (201, &json!({"id": 5, "version": 1}))
+            );
+        }
+        let exclude = json!({"included": false, "expected_version": 1});
+        let everything = json!({"type": "income", "name": "Salary", "category_id": 3, "currency_id": 2,
+            "amount": "700", "expected_date": "2027-01-31", "included": true, "expected_version": 1});
+        for body in [exclude, everything] {
+            let (status, body) = request("PATCH", "/v1/budget-items/5", body).await;
+            assert_eq!(
+                (status, &body["data"]),
+                (200, &json!({"id": 5, "version": 2}))
+            );
+        }
+        let uri = "/v1/budget-items/5?expected_version=1";
+        assert_eq!(
+            request("DELETE", uri, Value::Null).await,
+            (204, Value::Null)
+        );
+    }
+
+    #[tokio::test]
+    async fn refused_item_requests_say_why() {
+        let items = "/v1/budgets/2027-01/items";
+        let item = "/v1/budget-items/5";
+        let change = |name: &str, value: Value| with(json!({"expected_version": 1}), name, value);
+        let exclude = |version: i64| json!({"included": false, "expected_version": version});
+        let mut unnamed = rent();
+        unnamed.as_object_mut().unwrap().remove("name");
+        for (method, uri, body, status, code, at) in [
+            ("POST", items, unnamed, 400, "invalid_json", None),
+            (
+                "POST",
+                items,
+                with(rent(), "note", json!("x")),
+                400,
+                "invalid_json",
+                None,
+            ),
+            (
+                "POST",
+                items,
+                with(rent(), "type", json!("transfer")),
+                400,
+                "validation_error",
+                Some("type"),
+            ),
+            (
+                "POST",
+                items,
+                with(rent(), "amount", json!("1e3")),
+                400,
+                "validation_error",
+                Some("amount"),
+            ),
+            (
+                "POST",
+                items,
+                with(rent(), "expected_date", json!("2027-1-5")),
+                400,
+                "validation_error",
+                Some("expected_date"),
+            ),
+            (
+                "POST",
+                items,
+                with(rent(), "expected_date", json!("2027-02-01")),
+                400,
+                "validation_error",
+                Some("expected_date"),
+            ),
+            (
+                "POST",
+                items,
+                with(rent(), "category_id", json!(8)),
+                400,
+                "category_unavailable",
+                None,
+            ),
+            (
+                "POST",
+                "/v1/budgets/2027-1/items",
+                rent(),
+                400,
+                "validation_error",
+                Some("month"),
+            ),
+            (
+                "PATCH",
+                item,
+                json!({"included": false}),
+                400,
+                "invalid_json",
+                None,
+            ),
+            (
+                "PATCH",
+                item,
+                json!({"expected_version": 1}),
+                400,
+                "validation_error",
+                Some("input"),
+            ),
+            (
+                "PATCH",
+                item,
+                change("name", Value::Null),
+                400,
+                "invalid_json",
+                None,
+            ),
+            (
+                "PATCH",
+                item,
+                change("amount", json!("x")),
+                400,
+                "validation_error",
+                Some("amount"),
+            ),
+            (
+                "PATCH",
+                item,
+                exclude(0),
+                400,
+                "validation_error",
+                Some("expected_version"),
+            ),
+            (
+                "PATCH",
+                item,
+                exclude(2),
+                409,
+                "budget_version_conflict",
+                None,
+            ),
+            (
+                "PATCH",
+                "/v1/budget-items/6",
+                exclude(1),
+                404,
+                "not_found",
+                None,
+            ),
+            (
+                "DELETE",
+                item,
+                Value::Null,
+                400,
+                "validation_error",
+                Some("expected_version"),
+            ),
+            (
+                "DELETE",
+                "/v1/budget-items/5?expected_version=0",
+                Value::Null,
+                400,
+                "validation_error",
+                Some("expected_version"),
+            ),
+            (
+                "DELETE",
+                "/v1/budget-items/5?expected_version=2",
+                Value::Null,
+                409,
+                "budget_version_conflict",
+                None,
+            ),
+            (
+                "DELETE",
+                "/v1/budget-items/6?expected_version=1",
+                Value::Null,
+                404,
+                "not_found",
+                None,
+            ),
+        ] {
+            let sent = format!("{method} {uri} {body}");
+            let (actual, answer) = request(method, uri, body).await;
+            let error = &answer["error"];
+            assert_eq!((actual, &error["code"]), (status, &json!(code)), "{sent}");
+            assert_eq!(error["fields"][0]["field"].as_str(), at, "{sent}");
+        }
     }
 }

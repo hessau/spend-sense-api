@@ -2,7 +2,7 @@
 
 Last verified: 2026-12-27
 
-Public Scalar/OpenAPI covers 49 operations across 38 paths: health, profiles, accounts,
+Public Scalar/OpenAPI covers 52 operations across 40 paths: health, profiles, accounts,
 account currencies, transactions, transfers, dashboard, budget and credit-card operations. Category and shared reference-data
 operations retain their existing README contracts but are excluded from generated OpenAPI.
 

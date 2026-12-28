@@ -641,6 +641,9 @@ mod tests {
             ("POST", "/v1/budgets"),
             ("GET", "/v1/budgets/2027-01"),
             ("PATCH", "/v1/budgets/2027-01/accounts/1"),
+            ("POST", "/v1/budgets/2027-01/items"),
+            ("PATCH", "/v1/budget-items/1"),
+            ("DELETE", "/v1/budget-items/1"),
             ("GET", "/v1/dashboard/summary"),
             ("GET", "/v1/transactions"),
             ("POST", "/v1/transactions"),
@@ -988,7 +991,7 @@ mod tests {
         let spec = json(response).await;
         assert_eq!(spec["openapi"], "3.1.0");
         assert_local_references(&spec, &spec);
-        assert_eq!(spec["paths"].as_object().unwrap().len(), 38);
+        assert_eq!(spec["paths"].as_object().unwrap().len(), 40);
         for (path, method, expected) in [
             ("/v1/timezones", "get", vec!["200", "401", "403"]),
             (
@@ -1015,6 +1018,21 @@ mod tests {
                 "/v1/budgets/{month}/accounts/{accountId}",
                 "patch",
                 vec!["200", "400", "401", "403", "404", "409", "500"],
+            ),
+            (
+                "/v1/budgets/{month}/items",
+                "post",
+                vec!["201", "400", "401", "403", "409", "500"],
+            ),
+            (
+                "/v1/budget-items/{itemId}",
+                "patch",
+                vec!["200", "400", "401", "403", "404", "409", "500"],
+            ),
+            (
+                "/v1/budget-items/{itemId}",
+                "delete",
+                vec!["204", "400", "401", "403", "404", "409", "500"],
             ),
             (
                 "/v1/billing-schedule-preview",
@@ -1174,7 +1192,7 @@ mod tests {
                 .count()
             })
             .sum();
-        assert_eq!(operation_count, 49);
+        assert_eq!(operation_count, 52);
         let account_key = &spec["paths"]["/v1/accounts"]["post"]["parameters"][0];
         assert_eq!(account_key["name"], "Idempotency-Key");
         assert_eq!(account_key["in"], "header");
