@@ -675,6 +675,10 @@ pub(crate) fn map_error(error: BudgetError, id: RequestId) -> ApiError {
         BudgetRefusal::ItemNotFound => {
             ApiError::new(StatusCode::NOT_FOUND, "not_found", "Item not found", id)
         }
+        BudgetRefusal::NothingToCarryOver => conflict(
+            "budget_nothing_to_carry_over",
+            "Only an unfinished item of an earlier month can be carried over",
+        ),
         BudgetRefusal::DateOutsideMonth => ApiError::validation(
             id,
             vec![field("expected_date", "Must be in the item's month")],

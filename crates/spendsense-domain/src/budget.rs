@@ -71,6 +71,8 @@ pub enum BudgetRefusal {
     RolesRequired(Vec<i64>),
     /// Missing, removed or another user's.
     ItemNotFound,
+    /// Not in an earlier month, or not unfinished.
+    NothingToCarryOver,
     /// The item would not be expected in the month it belongs to.
     DateOutsideMonth,
     /// Hidden, of the other kind, or no longer active.
@@ -145,6 +147,21 @@ impl CurrentMonth {
         self.version.ok_or(BudgetRefusal::MonthNotStarted)?;
         if !self.month.contains(expected_date) {
             return Err(BudgetRefusal::DateOutsideMonth);
+        }
+        Ok(())
+    }
+}
+
+impl CurrentMonth {
+    /// Moves an unfinished item of an earlier month to this one.
+    pub fn allow_carry_over(
+        self,
+        from: BudgetMonth,
+        item: &ItemProgress,
+    ) -> Result<(), BudgetRefusal> {
+        self.version.ok_or(BudgetRefusal::MonthNotStarted)?;
+        if from >= self.month || !item.is_unfinished() {
+            return Err(BudgetRefusal::NothingToCarryOver);
         }
         Ok(())
     }
@@ -315,6 +332,11 @@ impl ItemProgress {
     /// What is still to be paid or received, never below zero.
     pub fn left(&self) -> BigDecimal {
         (&self.planned.amount - &self.linked).max(BigDecimal::zero())
+    }
+
+    /// An excluded item is not waited for.
+    pub fn is_unfinished(&self) -> bool {
+        self.planned.included && !self.left().is_zero()
     }
 }
 
@@ -573,6 +595,29 @@ mod tests {
         assert_eq!(change(day(31), false, end), None);
         assert_eq!(change(None, true, end), day(28));
         assert_eq!(change(None, false, tenth), None);
+    }
+
+    #[test]
+    fn only_unfinished_items_of_an_earlier_month_carry_over() {
+        use BudgetRefusal::*;
+        let february = BudgetMonth::containing(date("2027-02-10")).unwrap();
+        let current = |version| CurrentMonth {
+            month: february,
+            version,
+        };
+        let partly = linked(ItemKind::Expense, "8000", "5000");
+        let mut excluded = partly.clone();
+        excluded.planned.included = false;
+        let paid = linked(ItemKind::Income, "8000", "8500");
+        for (version, from, item, expected) in [
+            (Some(1), january(), &partly, Ok(())),
+            (Some(1), january(), &excluded, Err(NothingToCarryOver)),
+            (Some(1), january(), &paid, Err(NothingToCarryOver)),
+            (Some(1), february, &partly, Err(NothingToCarryOver)),
+            (None, january(), &partly, Err(MonthNotStarted)),
+        ] {
+            assert_eq!(current(version).allow_carry_over(from, item), expected);
+        }
     }
 
     #[test]
