@@ -80,6 +80,8 @@ pub enum BudgetRefusal {
     TransactionNotFound,
     /// Missing or another user's.
     LinkNotFound,
+    /// A link is always above zero.
+    LinkNotPositive,
     /// Not income for planned income or an expense for a planned expense, or another currency.
     LinkMismatch,
     /// This transaction and this item already have a link.
@@ -307,6 +309,9 @@ impl LinkSource {
         new: &Link,
         item: &PlannedItem,
     ) -> Result<(), BudgetRefusal> {
+        if new.amount <= BigDecimal::zero() {
+            return Err(BudgetRefusal::LinkNotPositive);
+        }
         if (self.kind, self.currency_id) != (Some(item.kind), item.currency_id) {
             return Err(BudgetRefusal::LinkMismatch);
         }
@@ -794,6 +799,9 @@ mod tests {
             Err(BudgetRefusal::LinkTooLarge)
         );
         assert_eq!(add(&["600"], 1, "400"), Err(BudgetRefusal::AlreadyLinked));
+        for amount in ["0", "-500"] {
+            assert_eq!(add(&[], 9, amount), Err(BudgetRefusal::LinkNotPositive));
+        }
     }
 
     #[test]

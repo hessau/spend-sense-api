@@ -332,10 +332,12 @@ struct BudgetFigures {
     available_now: String,
     /// Shown separately; never part of projected_money_left.
     reserve: String,
+    /// What is left to receive of the planned income.
     income_expected: String,
+    /// The full plan, also what is already paid.
     planned_expenses: String,
     card_payments_due: String,
-    /// planned_expenses + card_payments_due
+    /// What is left to pay of the planned expenses, + card_payments_due
     remaining_commitments: String,
     /// available_now + income_expected - remaining_commitments. Can be negative.
     projected_money_left: String,
@@ -559,6 +561,9 @@ fn map_error(error: BudgetError, id: RequestId) -> ApiError {
         ),
         BudgetRefusal::LinkNotFound => {
             ApiError::new(StatusCode::NOT_FOUND, "not_found", "Link not found", id)
+        }
+        BudgetRefusal::LinkNotPositive => {
+            ApiError::validation(id, vec![field("amount", "Must be above zero")])
         }
         BudgetRefusal::LinkMismatch => conflict(
             "budget_link_mismatch",
