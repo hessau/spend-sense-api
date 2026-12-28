@@ -237,6 +237,44 @@ impl PlannedItem {
     }
 }
 
+/// The day of the month a repeating item is planned for. It is kept apart from the item's date, so
+/// an item for day 31 returns to it after a shorter month.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RepeatDay(u32);
+
+impl RepeatDay {
+    pub fn of(date: NaiveDate) -> Self {
+        Self(date.day())
+    }
+
+    /// `None` when no month has that day.
+    pub fn from_day(day: u32) -> Option<Self> {
+        (1..=31).contains(&day).then_some(Self(day))
+    }
+
+    pub fn day(self) -> u32 {
+        self.0
+    }
+
+    /// That day, or the last one of a shorter month.
+    pub fn date_in(self, month: BudgetMonth) -> NaiveDate {
+        let first = month.first_day();
+        let mut days = (1..=self.0).rev();
+        days.find_map(|day| first.with_day(day)).unwrap_or(first)
+    }
+
+    /// What an item repeats on after an edit. Only another date changes the day.
+    pub fn after_change(
+        saved: Option<Self>,
+        repeats: bool,
+        before: NaiveDate,
+        after: NaiveDate,
+    ) -> Option<Self> {
+        let kept = saved.filter(|_| before == after);
+        repeats.then(|| kept.unwrap_or(Self::of(after)))
+    }
+}
+
 /// For income, "paid" means received.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ItemStatus {
@@ -504,6 +542,37 @@ mod tests {
         assert!(!january().contains(date("2026-01-15")));
         let december = BudgetMonth::containing(date("2026-12-31"));
         assert_eq!(january().previous(), december);
+    }
+
+    #[test]
+    fn a_repeating_day_returns_after_a_shorter_month() {
+        let month = |day| BudgetMonth::containing(date(day)).unwrap();
+        for (planned, next, expected) in [
+            ("2027-01-05", "2027-02-01", "2027-02-05"),
+            ("2027-01-28", "2027-02-01", "2027-02-28"),
+            ("2027-01-31", "2027-02-01", "2027-02-28"),
+            ("2027-01-30", "2028-02-01", "2028-02-29"),
+            ("2027-01-31", "2027-03-01", "2027-03-31"),
+            ("2027-01-31", "2027-04-01", "2027-04-30"),
+        ] {
+            let repeated = RepeatDay::of(date(planned)).date_in(month(next));
+            assert_eq!(repeated, date(expected), "{planned}");
+        }
+        assert_eq!(RepeatDay::from_day(31).map(RepeatDay::day), Some(31));
+        assert_eq!(RepeatDay::from_day(0), None);
+        assert_eq!(RepeatDay::from_day(32), None);
+    }
+
+    #[test]
+    fn only_another_date_changes_the_repeating_day() {
+        let (end, tenth) = (date("2027-02-28"), date("2027-02-10"));
+        let day = RepeatDay::from_day;
+        let change = |saved, repeats, after| RepeatDay::after_change(saved, repeats, end, after);
+        assert_eq!(change(day(31), true, end), day(31));
+        assert_eq!(change(day(31), true, tenth), day(10));
+        assert_eq!(change(day(31), false, end), None);
+        assert_eq!(change(None, true, end), day(28));
+        assert_eq!(change(None, false, tenth), None);
     }
 
     #[test]
