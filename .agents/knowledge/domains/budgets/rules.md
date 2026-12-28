@@ -32,7 +32,7 @@ Last verified: 2026-12-28
 - A link says how much of one transaction belongs to one item. It never moves money.
 - Income can be linked to planned income and an expense to a planned expense, in the same currency and of the same user. Transfers and adjustments cannot, which includes opening balances. The date and the category do not matter.
 - A link is above zero. A transaction's links never add up to more than its amount, and it has at most one with each item. An item can receive more than planned.
-- Links are added only to items of the current month, and removed in any month. Removing one again succeeds.
+- Links are added and removed in any month, so a late payment reaches the item it was for. Removing one again succeeds.
 - A linked item keeps its type and currency; everything else can change. Removing an item keeps its links, which still use up the transaction.
 - A transaction can be recorded together with a link for its whole amount. Both are saved or neither is.
 - A single link for the whole transaction follows its new amount. Otherwise the amount cannot go below what is linked. A linked transaction keeps its type and currency. Deleting it removes its links.

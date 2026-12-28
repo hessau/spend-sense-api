@@ -2,14 +2,13 @@
 
 Last verified: 2026-12-28
 
-Links part or all of an existing transaction to an item of the current month. No balance changes. Needs one `Idempotency-Key`.
+Links part or all of an existing transaction to an item of any month. No balance changes. Needs one `Idempotency-Key`.
 
 Body: `transaction_id`, and `amount`, a decimal string above zero. Unknown fields are refused. Returns 201 with `data.id`, the link's ID. A retry returns the same, even if the link was removed since.
 
 | Error | When |
 | --- | --- |
 | 404 `not_found` | The item or the transaction is missing, someone else's, removed or deleted |
-| 409 `budget_month_not_current` | The item belongs to another month |
 | 409 `budget_link_mismatch` | The type or currency differs, or it is a transfer or an adjustment |
 | 409 `budget_already_linked` | The two already have a link |
 | 409 `budget_link_too_large` | The transaction does not have that much left |

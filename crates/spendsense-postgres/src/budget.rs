@@ -10,9 +10,7 @@ use serde_json::{Value, json};
 use spendsense_app::{
     budget::*,
     reference_data::is_available_timezone,
-    transaction::{
-        ForBudgetItem, Transaction, TransactionDraft, TransactionError, validate_amount,
-    },
+    transaction::{Transaction, TransactionDraft, TransactionError, validate_amount},
 };
 use sqlx::{Postgres as Pg, Transaction as Tx};
 use std::collections::BTreeMap;
@@ -42,13 +40,13 @@ pub(crate) async fn link_new_transaction(
     tx: &mut Tx<'_, Pg>,
     owner: i64,
     transaction: &Transaction,
-    item: ForBudgetItem,
+    item_id: i64,
 ) -> Result<(), TransactionError> {
     let link = Link {
-        item_id: item.item_id,
+        item_id,
         amount: transaction.fields.amount.clone(),
     };
-    insert_link(tx, owner, transaction.id, &link, item.now)
+    insert_link(tx, owner, transaction.id, &link)
         .await
         .map(|_| ())
         .map_err(for_transaction)
@@ -472,6 +470,19 @@ async fn saved_item(tx: &mut Tx<'_, Pg>, owner: i64, id: i64) -> Result<ItemInMo
     })
 }
 
+/// An item that is not removed, and its month.
+async fn planned_item(
+    tx: &mut Tx<'_, Pg>,
+    owner: i64,
+    id: i64,
+) -> Result<(BudgetMonth, BudgetItem), BudgetError> {
+    let saved = saved_item(tx, owner, id).await?;
+    if saved.removed {
+        return Err(BudgetRefusal::ItemNotFound.into());
+    }
+    Ok((saved.month, saved.item))
+}
+
 /// An item that can still change: in the current month and not removed.
 async fn current_item(
     tx: &mut Tx<'_, Pg>,
@@ -481,11 +492,8 @@ async fn current_item(
 ) -> Result<(CurrentMonth, BudgetItem), BudgetError> {
     let settings = settings(tx, owner, now).await?;
     let current = current(tx, owner, settings.as_ref()).await?;
-    let saved = saved_item(tx, owner, id).await?;
-    if saved.removed {
-        return Err(BudgetRefusal::ItemNotFound.into());
-    }
-    Ok((require_current(current, saved.month)?, saved.item))
+    let (month, item) = planned_item(tx, owner, id).await?;
+    Ok((require_current(current, month)?, item))
 }
 
 /// A transaction's own part in the link rules, and the links it has.
@@ -526,9 +534,8 @@ async fn insert_link(
     owner: i64,
     transaction_id: i64,
     link: &Link,
-    now: DateTime<Utc>,
 ) -> Result<i64, BudgetError> {
-    let (_, item) = current_item(tx, owner, link.item_id, now).await?;
+    let (_, item) = planned_item(tx, owner, link.item_id).await?;
     let (source, links) = link_source(tx, owner, transaction_id).await?;
     source.allow_link(&links, link, &item.fields.planned)?;
     let places: i16 = sqlx::query_scalar("SELECT decimal_places FROM currency WHERE id=$1")
@@ -919,7 +926,6 @@ impl BudgetStore for Postgres {
         key: &str,
         transaction_id: i64,
         link: Link,
-        now: DateTime<Utc>,
     ) -> Result<i64, BudgetError> {
         let mut tx = self.pool.begin().await.map_err(storage)?;
         lock_budget(&mut tx, owner).await?;
@@ -930,7 +936,7 @@ impl BudgetStore for Postgres {
         if let Some(first) = replay(&mut tx, owner, "link", key, &request).await? {
             return first["id"].as_i64().ok_or(BudgetError::Storage);
         }
-        let id = insert_link(&mut tx, owner, transaction_id, &link, now).await?;
+        let id = insert_link(&mut tx, owner, transaction_id, &link).await?;
         save_receipt(&mut tx, owner, "link", key, request, json!({"id": id})).await?;
         tx.commit().await.map_err(storage)?;
         Ok(id)
@@ -960,11 +966,10 @@ impl BudgetStore for Postgres {
         owner: i64,
         item_id: i64,
         page: Page,
-        now: DateTime<Utc>,
     ) -> Result<LinkablePage, BudgetError> {
         type Row = (i64, String, String, DateTime<Utc>, BigDecimal, BigDecimal);
         let mut tx = self.pool.begin().await.map_err(storage)?;
-        let (_, item) = current_item(&mut tx, owner, item_id, now).await?;
+        let (_, item) = planned_item(&mut tx, owner, item_id).await?;
         // The same conditions as `LinkSource::allow_link`, so that the database can make the pages.
         let rows: Vec<Row> = sqlx::query_as(&format!(
             "SELECT * FROM (SELECT ft.id,a.name,ft.description,ft.transaction_date,ft.amount,

@@ -71,7 +71,7 @@ async fn purchase(pool: &PgPool, account: i64, category: i64, amount: &str) -> T
         .await
         .unwrap();
     TransactionCreate {
-        budget_item: None,
+        budget_item_id: None,
         fields: TransactionDraft {
             account_id: account,
             currency_id: 2,
@@ -384,7 +384,7 @@ async fn database_rejects_incomplete_or_nonconserving_schedules(pool: PgPool) {
             user,
             "thirds",
             TransactionCreate {
-                budget_item: None,
+                budget_item_id: None,
                 fields: command.fields.clone(),
                 installment_plan: Some(PlanInput {
                     installment_count: 3,

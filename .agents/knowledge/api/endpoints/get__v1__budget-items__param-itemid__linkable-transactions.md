@@ -9,7 +9,6 @@ The transactions of the item's type and currency that are not linked to it and s
 | Error | When |
 | --- | --- |
 | 404 `not_found` | The item is missing, someone else's or removed |
-| 409 `budget_month_not_current` | The item belongs to another month |
 
 Needs a bearer token and a complete profile. Uses the standard envelopes: 400 invalid input, 401, 403 `profile_required`, 500.
 

@@ -306,7 +306,7 @@ pub trait BudgetStore: Send + Sync {
         item: SavedItem,
         now: DateTime<Utc>,
     ) -> Result<(), BudgetError>;
-    /// Links part or all of a transaction to an item of the current month. Repeating a request with
+    /// Links part or all of a transaction to an item of any month. Repeating a request with
     /// its key returns the first answer: the link's ID.
     async fn add_link(
         &self,
@@ -314,7 +314,6 @@ pub trait BudgetStore: Send + Sync {
         key: &str,
         transaction_id: i64,
         link: Link,
-        now: DateTime<Utc>,
     ) -> Result<i64, BudgetError>;
     /// Works in any month. Removing a link again succeeds, so a lost answer can be retried.
     async fn remove_link(&self, owner: i64, link_id: i64) -> Result<(), BudgetError>;
@@ -324,7 +323,6 @@ pub trait BudgetStore: Send + Sync {
         owner: i64,
         item_id: i64,
         page: Page,
-        now: DateTime<Utc>,
     ) -> Result<LinkablePage, BudgetError>;
     async fn transaction_links(
         &self,

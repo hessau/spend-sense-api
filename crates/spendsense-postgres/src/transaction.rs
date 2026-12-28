@@ -252,7 +252,7 @@ impl TransactionStore for Postgres {
             TransactionCreate {
                 fields: v,
                 installment_plan: None,
-                budget_item: None,
+                budget_item_id: None,
             },
         )
         .await
@@ -270,9 +270,8 @@ impl TransactionStore for Postgres {
             return Err(TransactionError::InvalidInput);
         }
         let mut tx = self.pool.begin().await.map_err(storage)?;
-        let item = command.budget_item;
-        let item_id = item.map(|item| item.item_id);
-        if let Some(replay) = reserve(&mut tx, owner, key, &v, plan.as_ref(), item_id).await? {
+        let item = command.budget_item_id;
+        if let Some(replay) = reserve(&mut tx, owner, key, &v, plan.as_ref(), item).await? {
             tx.commit().await.map_err(storage)?;
             return Ok(replay);
         }

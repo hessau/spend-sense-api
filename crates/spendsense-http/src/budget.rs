@@ -1008,7 +1008,7 @@ pub(crate) async fn remove_item(
         (status = 401, description = "Bearer required", body = ErrorEnvelope),
         (status = 403, description = "profile_required", body = ErrorEnvelope),
         (status = 404, description = "The item or the transaction was not found", body = ErrorEnvelope),
-        (status = 409, description = "budget_month_not_current, budget_link_mismatch, budget_already_linked, budget_link_too_large or idempotency_conflict", body = ErrorEnvelope),
+        (status = 409, description = "budget_link_mismatch, budget_already_linked, budget_link_too_large or idempotency_conflict", body = ErrorEnvelope),
         (status = 500, description = "Internal error", body = ErrorEnvelope)))]
 pub(crate) async fn add_link(
     Extension(store): Store,
@@ -1025,7 +1025,7 @@ pub(crate) async fn add_link(
     };
     let key = key(&headers, id.clone())?;
     let link = store
-        .add_link(profile.user.id, key, input.transaction_id, link, Utc::now())
+        .add_link(profile.user.id, key, input.transaction_id, link)
         .await
         .map_err(|e| map_error(e, id))?;
     Ok((
@@ -1067,7 +1067,6 @@ pub(crate) async fn remove_link(
         (status = 401, description = "Bearer required", body = ErrorEnvelope),
         (status = 403, description = "profile_required", body = ErrorEnvelope),
         (status = 404, description = "The item was not found or is removed", body = ErrorEnvelope),
-        (status = 409, description = "budget_month_not_current", body = ErrorEnvelope),
         (status = 500, description = "Internal error", body = ErrorEnvelope)))]
 pub(crate) async fn linkable_transactions(
     Extension(store): Store,
@@ -1088,7 +1087,7 @@ pub(crate) async fn linkable_transactions(
         })?;
     let item = path_id(&item, id.clone())?;
     let found = store
-        .linkable_transactions(profile.user.id, item, page, Utc::now())
+        .linkable_transactions(profile.user.id, item, page)
         .await
         .map_err(|e| map_error(e, id))?;
     let transactions = found.transactions.into_iter();
@@ -1378,7 +1377,6 @@ pub(crate) mod tests {
             key: &str,
             transaction_id: i64,
             link: Link,
-            _: DateTime<Utc>,
         ) -> Result<i64, BudgetError> {
             assert_eq!((owner, key), (42, "k1"));
             match (link.item_id, transaction_id) {
@@ -1402,7 +1400,6 @@ pub(crate) mod tests {
             owner: i64,
             item_id: i64,
             page: Page,
-            _: DateTime<Utc>,
         ) -> Result<LinkablePage, BudgetError> {
             assert_eq!((owner, item_id), (42, 5));
             Ok(LinkablePage {

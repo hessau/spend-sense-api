@@ -166,9 +166,7 @@ impl Fixture {
             item_id: item.id,
             amount: money(amount),
         };
-        self.db
-            .add_link(user.id, key, transaction, link, time(JANUARY))
-            .await
+        self.db.add_link(user.id, key, transaction, link).await
     }
 
     async fn month(&self, user: Planner) -> MonthBudget {
@@ -193,10 +191,7 @@ impl Fixture {
             limit: 50,
             offset: 0,
         };
-        let page = self
-            .db
-            .linkable_transactions(user.id, item.id, page, time(JANUARY))
-            .await;
+        let page = self.db.linkable_transactions(user.id, item.id, page).await;
         let transactions = page.unwrap().transactions.into_iter();
         transactions.map(|t| (t.id, t.unlinked)).collect()
     }
@@ -346,7 +341,7 @@ async fn only_matching_transactions_are_offered_and_linked(pool: PgPool) {
     assert_eq!(f.linkable(user, income).await, [(received, money("30"))]);
     let page = |limit, offset| {
         let page = Page { limit, offset };
-        f.db.linkable_transactions(user.id, pesos.id, page, time(JANUARY))
+        f.db.linkable_transactions(user.id, pesos.id, page)
     };
     let first = page(1, 0).await.unwrap();
     assert_eq!((first.transactions[0].id, first.has_more), (newer, true));
@@ -398,9 +393,7 @@ async fn users_never_reach_each_others_links(pool: PgPool) {
         limit: 1,
         offset: 0,
     };
-    let offered =
-        f.db.linkable_transactions(bob.id, hers.id, page, time(JANUARY))
-            .await;
+    let offered = f.db.linkable_transactions(bob.id, hers.id, page).await;
     assert_eq!(offered.unwrap_err(), Refused(ItemNotFound));
     assert_eq!(f.month(alice).await.items[0].links.len(), 1);
 }
@@ -463,30 +456,30 @@ async fn a_linked_item_can_change_its_plan_or_be_removed(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn links_are_added_in_the_current_month_and_removed_in_any(pool: PgPool) {
+async fn a_late_payment_is_linked_to_an_item_of_an_earlier_month(pool: PgPool) {
     let f = Fixture::new(pool).await;
     let user = f.planner("alice").await;
     let item = f.plan(user, ItemKind::Expense, PESOS, "100").await;
-    let paid = f.pay(user, "100").await;
-    let link = f.link(user, "a", paid, item, "60").await.unwrap();
-    let late = Link {
-        item_id: item.id,
-        amount: money("1"),
-    };
-    let another = f.pay(user, "1").await;
-    let refused = f.db.add_link(user.id, "b", another, late, time(FEBRUARY));
-    assert_eq!(refused.await, Err(Refused(MonthNotCurrent)));
-    let page = Page {
-        limit: 1,
-        offset: 0,
-    };
-    let offered =
-        f.db.linkable_transactions(user.id, item.id, page, time(FEBRUARY))
-            .await;
-    assert_eq!(offered.unwrap_err(), Refused(MonthNotCurrent));
+    let february = "2025-02-01".parse().unwrap();
+    let start = StartMonth::Current(BudgetMonth::containing(february).unwrap());
+    let roles = AccountRoles::new();
+    let started =
+        f.db.start_month(user.id, "february", start, roles, time(FEBRUARY));
+    started.await.unwrap();
+    let late = f.pay(user, "60").await;
+    assert_eq!(f.linkable(user, item).await, [(late, money("60"))]);
+    let link = f.link(user, "a", late, item, "60").await.unwrap();
+    let draft = f.draft(user, TransactionType::Expense, "40");
+    f.pay_item(user, "k", draft, Some(item.id)).await.unwrap();
+    // The view is January's, where the item is.
+    assert_eq!(f.shown(user).await.0, ItemStatus::Paid);
+    // Its plan can no longer change.
+    let change =
+        f.db.change_item(user.id, item, ItemPatch::default(), time(FEBRUARY));
+    assert_eq!(change.await, Err(Refused(MonthNotCurrent)));
     f.db.remove_link(user.id, link).await.unwrap();
-    let links = f.db.transaction_links(user.id, paid).await.unwrap();
-    assert_eq!((links.links.len(), links.unlinked), (0, money("100")));
+    let links = f.db.transaction_links(user.id, late).await.unwrap();
+    assert_eq!((links.links.len(), links.unlinked), (0, money("60")));
 }
 
 impl Fixture {
@@ -497,16 +490,11 @@ impl Fixture {
         key: &str,
         draft: TransactionDraft,
         item_id: Option<i64>,
-        now: &str,
     ) -> Result<Transaction, TransactionError> {
-        let budget_item = item_id.map(|item_id| ForBudgetItem {
-            item_id,
-            now: time(now),
-        });
         let create = TransactionCreate {
             fields: draft,
             installment_plan: None,
-            budget_item,
+            budget_item_id: item_id,
         };
         self.db.create_with_plan(user.id, key, create).await
     }
@@ -527,7 +515,7 @@ async fn a_payment_and_its_link_are_saved_together_and_once(pool: PgPool) {
     let item = f.plan(user, ItemKind::Expense, PESOS, "500").await;
     let before = f.transactions(user).await;
     let draft = || f.draft(user, TransactionType::Expense, "500");
-    let pay = |item| f.pay_item(user, "k", draft(), item, JANUARY);
+    let pay = |item| f.pay_item(user, "k", draft(), item);
     let (one, other) = tokio::join!(pay(Some(item.id)), pay(Some(item.id)));
     let paid = one.unwrap();
     assert_eq!(other.unwrap().id, paid.id);
@@ -559,18 +547,17 @@ async fn a_payment_that_cannot_be_linked_is_not_saved(pool: PgPool) {
     let foreign = f.plan(other, ItemKind::Expense, PESOS, "500").await;
     let before = f.transactions(user).await;
     let draft = || f.draft(user, TransactionType::Expense, "500");
-    for (item, now, refusal) in [
-        (removed, JANUARY, ItemNotFound),
-        (foreign, JANUARY, ItemNotFound),
-        (income, JANUARY, LinkMismatch),
-        (item, FEBRUARY, MonthNotCurrent),
+    for (item, refusal) in [
+        (removed, ItemNotFound),
+        (foreign, ItemNotFound),
+        (income, LinkMismatch),
     ] {
-        let refused = f.pay_item(user, "k", draft(), Some(item.id), now).await;
+        let refused = f.pay_item(user, "k", draft(), Some(item.id)).await;
         assert_eq!(refused.unwrap_err(), TransactionError::Budget(refusal));
     }
     assert_eq!(f.transactions(user).await, before);
     // The key is still free.
-    let paid = f.pay_item(user, "k", draft(), Some(item.id), JANUARY).await;
+    let paid = f.pay_item(user, "k", draft(), Some(item.id)).await;
     paid.unwrap();
 }
 
@@ -676,10 +663,7 @@ async fn a_card_purchase_in_installments_is_counted_once(pool: PgPool) {
             first_billing_date: None,
             expected_settings_version: 1,
         }),
-        budget_item: Some(ForBudgetItem {
-            item_id: phone.id,
-            now: time(JANUARY),
-        }),
+        budget_item_id: Some(phone.id),
     };
     f.db.create_with_plan(user.id, "phone", purchase)
         .await

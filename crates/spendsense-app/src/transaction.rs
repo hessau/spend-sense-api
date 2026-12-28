@@ -90,13 +90,7 @@ pub struct TransactionCreate {
     pub fields: TransactionDraft,
     pub installment_plan: Option<crate::credit_card::PlanInput>,
     /// Links the whole transaction to this item. If either part fails, nothing is saved.
-    pub budget_item: Option<ForBudgetItem>,
-}
-#[derive(Clone, Copy, Debug)]
-pub struct ForBudgetItem {
-    pub item_id: i64,
-    /// Decides which month is current.
-    pub now: DateTime<Utc>,
+    pub budget_item_id: Option<i64>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Transaction {
@@ -275,7 +269,7 @@ pub trait TransactionStore: Send + Sync {
         key: &str,
         command: TransactionCreate,
     ) -> Result<Transaction, TransactionError> {
-        if command.installment_plan.is_some() || command.budget_item.is_some() {
+        if command.installment_plan.is_some() || command.budget_item_id.is_some() {
             return Err(TransactionError::InvalidInput);
         }
         self.create(owner, key, command.fields).await
@@ -384,7 +378,7 @@ impl Transactions {
                 TransactionCreate {
                     fields,
                     installment_plan: command.installment_plan,
-                    budget_item: command.budget_item,
+                    budget_item_id: command.budget_item_id,
                 },
             )
             .await
