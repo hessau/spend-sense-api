@@ -307,14 +307,14 @@ impl From<MonthBudget> for MonthBudgetResponse {
                 .map(|item| BudgetItemResponse {
                     id: item.id,
                     version: item.version,
-                    kind: item.planned.kind.as_str(),
-                    name: item.name.clone(),
-                    category_id: item.category_id,
-                    currency_id: item.planned.currency_id,
-                    currency_code: code(&item.planned.currency_id),
-                    amount: money(&item.planned.amount),
-                    expected_date: item.expected_date.to_string(),
-                    included: item.planned.included,
+                    kind: item.fields.planned.kind.as_str(),
+                    name: item.fields.name.clone(),
+                    category_id: item.fields.category_id,
+                    currency_id: item.fields.planned.currency_id,
+                    currency_code: code(&item.fields.planned.currency_id),
+                    amount: money(&item.fields.planned.amount),
+                    expected_date: item.fields.expected_date.to_string(),
+                    included: item.fields.planned.included,
                 })
                 .collect(),
             timezone: budget.timezone,
@@ -345,6 +345,19 @@ fn map_error(error: BudgetError, id: RequestId) -> ApiError {
             StatusCode::NOT_FOUND,
             "not_found",
             "Account not found, or it cannot have a role",
+            id,
+        ),
+        BudgetRefusal::ItemNotFound => {
+            ApiError::new(StatusCode::NOT_FOUND, "not_found", "Item not found", id)
+        }
+        BudgetRefusal::DateOutsideMonth => ApiError::validation(
+            id,
+            vec![field("expected_date", "Must be in the item's month")],
+        ),
+        BudgetRefusal::CategoryUnavailable => ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "category_unavailable",
+            "Category is unavailable or of the other type",
             id,
         ),
         BudgetRefusal::SetupRequired => conflict("budget_setup_required", "Set up budgets first"),
@@ -602,14 +615,16 @@ pub(crate) mod tests {
                 items: vec![BudgetItem {
                     id: 5,
                     version: 1,
-                    name: "Rent".into(),
-                    category_id: 9,
-                    expected_date: day("2027-01-05"),
-                    planned: PlannedItem {
-                        currency_id: 1,
-                        kind: ItemKind::Expense,
-                        amount: 40.into(),
-                        included: true,
+                    fields: ItemFields {
+                        name: "Rent".into(),
+                        category_id: 9,
+                        expected_date: day("2027-01-05"),
+                        planned: PlannedItem {
+                            currency_id: 1,
+                            kind: ItemKind::Expense,
+                            amount: 40.into(),
+                            included: true,
+                        },
                     },
                 }],
                 currency_codes: BTreeMap::from([(1, "MXN".into())]),
@@ -652,6 +667,34 @@ pub(crate) mod tests {
                 (7, _) => Err(BudgetRefusal::VersionConflict.into()),
                 _ => Err(BudgetRefusal::AccountNotFound.into()),
             }
+        }
+        // The item routes come next; no route reaches these yet.
+        async fn add_item(
+            &self,
+            _: i64,
+            _: &str,
+            _: BudgetMonth,
+            _: ItemFields,
+            _: DateTime<Utc>,
+        ) -> Result<SavedItem, BudgetError> {
+            Err(BudgetError::Storage)
+        }
+        async fn change_item(
+            &self,
+            _: i64,
+            _: SavedItem,
+            _: ItemPatch,
+            _: DateTime<Utc>,
+        ) -> Result<SavedItem, BudgetError> {
+            Err(BudgetError::Storage)
+        }
+        async fn remove_item(
+            &self,
+            _: i64,
+            _: SavedItem,
+            _: DateTime<Utc>,
+        ) -> Result<(), BudgetError> {
+            Err(BudgetError::Storage)
         }
     }
 

@@ -110,6 +110,20 @@ pub(crate) async fn position(
         .bind(v.account_id).bind(v.currency_id).fetch_optional(&mut **tx).await.map_err(storage)?;
     validate_amount(&v.amount, places.ok_or(TransactionError::CurrencyInactive)?)
 }
+/// Whether the user can put something of this kind in a category. It must be active, unless it
+/// was already chosen before.
+pub(crate) async fn can_use_category(
+    tx: &mut Tx<'_, Pg>,
+    owner: i64,
+    id: i64,
+    kind: &str,
+    already_chosen: bool,
+) -> sqlx::Result<bool> {
+    let row:Option<(String,String)>=sqlx::query_as("SELECT type,status FROM category WHERE id=$1 AND deleted_at IS NULL AND (is_system OR user_id=$2) FOR SHARE")
+        .bind(id).bind(owner).fetch_optional(&mut **tx).await?;
+    Ok(row
+        .is_some_and(|(own_kind, state)| own_kind == kind && (already_chosen || state == "active")))
+}
 async fn category(
     tx: &mut Tx<'_, Pg>,
     owner: i64,
@@ -117,11 +131,11 @@ async fn category(
     old: Option<&TransactionDraft>,
 ) -> Result<(), TransactionError> {
     if let Some(id) = v.category_id {
-        let row:Option<(String,String)>=sqlx::query_as("SELECT type,status FROM category WHERE id=$1 AND deleted_at IS NULL AND (is_system OR user_id=$2) FOR SHARE")
-            .bind(id).bind(owner).fetch_optional(&mut **tx).await.map_err(storage)?;
-        let (kind, state) = row.ok_or(TransactionError::InvalidCategory)?;
         let retained = old.is_some_and(|o| o.category_id == v.category_id && o.kind == v.kind);
-        if kind != v.kind.as_str() || (!retained && state != "active") {
+        if !can_use_category(tx, owner, id, v.kind.as_str(), retained)
+            .await
+            .map_err(storage)?
+        {
             return Err(TransactionError::InvalidCategory);
         }
     }

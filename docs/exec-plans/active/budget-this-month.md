@@ -91,7 +91,7 @@ Run `./scripts/verify` at each step, and `./scripts/verify-full` at the end.
 - [x] Step 1 (December 26, 2026)
 - [x] Step 2 (December 26, 2026): the tables only; steps 3 and 4 add the code that uses them
 - [x] Step 3 (December 27, 2026), in four PRs to stay under 800 lines each: starting a month, changing roles and reading a month, the setup, start and role routes, and the month route
-- [ ] Step 4
+- [ ] Step 4, in two PRs: the rules and storage for items (December 27, 2026), the routes
 - [ ] Step 5
 
 ## Surprises & Discoveries
@@ -108,6 +108,8 @@ Run `./scripts/verify` at each step, and `./scripts/verify-full` at the end.
 
 | Date | Decision | Why | Replaces |
 | --- | --- | --- | --- |
+| 2026-12-27 | An item can use any currency the API supports | Money can be expected in a currency before the user has an account for it | - |
+| 2026-12-27 | Removing an item twice succeeds | The first answer can get lost, and transactions work the same way | - |
 | 2026-12-27 | The month routes work only for the current month | Balances are today's, so a projection for another month would be wrong. Other months come with slice 5 | - |
 | 2026-12-27 | Closed, inactive and deleted accounts are left out of the month | The dashboard counts the same accounts, so both show the same money | - |
 | 2026-12-26 | Build budgets in six slices, this one first | The full plan delivered little until near its end | Finishing the whole backend plan before coding |

@@ -1,4 +1,4 @@
-use crate::{Postgres, credit_card, dashboard::active_balances};
+use crate::{Postgres, credit_card, dashboard::active_balances, transaction::can_use_category};
 use async_trait::async_trait;
 use bigdecimal::BigDecimal;
 use chrono::{DateTime, NaiveDate, Utc};
@@ -217,38 +217,97 @@ type ItemRow = (
     bool,
 );
 
+const ITEM_FIELDS: &str =
+    "i.id,i.version,i.name,i.category_id,i.expected_date,i.currency_id,i.kind,i.amount,i.included";
+
+fn budget_item(r: ItemRow) -> Result<BudgetItem, BudgetError> {
+    Ok(BudgetItem {
+        id: r.0,
+        version: r.1,
+        fields: ItemFields {
+            name: r.2,
+            category_id: r.3,
+            expected_date: r.4,
+            planned: PlannedItem {
+                currency_id: r.5,
+                kind: ItemKind::parse(&r.6).ok_or(BudgetError::Storage)?,
+                amount: r.7,
+                included: r.8,
+            },
+        },
+    })
+}
+
 async fn items(
     tx: &mut Tx<'_, Pg>,
     owner: i64,
     month: BudgetMonth,
 ) -> Result<Vec<BudgetItem>, BudgetError> {
-    let rows: Vec<ItemRow> = sqlx::query_as(
-        "SELECT i.id,i.version,i.name,i.category_id,i.expected_date,i.currency_id,i.kind,i.amount,i.included
-         FROM budget_item i JOIN budget_month m ON m.id=i.budget_month_id
-         WHERE m.user_id=$1 AND m.month=$2 AND i.removed_at IS NULL ORDER BY i.expected_date,i.id",
-    )
+    let rows: Vec<ItemRow> = sqlx::query_as(&format!(
+        "SELECT {ITEM_FIELDS} FROM budget_item i JOIN budget_month m ON m.id=i.budget_month_id
+         WHERE m.user_id=$1 AND m.month=$2 AND i.removed_at IS NULL ORDER BY i.expected_date,i.id"
+    ))
     .bind(owner)
     .bind(month.first_day())
     .fetch_all(&mut **tx)
     .await
     .map_err(storage)?;
-    rows.into_iter()
-        .map(|r| {
-            Ok(BudgetItem {
-                id: r.0,
-                version: r.1,
-                name: r.2,
-                category_id: r.3,
-                expected_date: r.4,
-                planned: PlannedItem {
-                    currency_id: r.5,
-                    kind: ItemKind::parse(&r.6).ok_or(BudgetError::Storage)?,
-                    amount: r.7,
-                    included: r.8,
-                },
-            })
-        })
-        .collect()
+    rows.into_iter().map(budget_item).collect()
+}
+
+struct ItemInMonth {
+    item: BudgetItem,
+    month: BudgetMonth,
+    removed: bool,
+}
+
+async fn saved_item(tx: &mut Tx<'_, Pg>, owner: i64, id: i64) -> Result<ItemInMonth, BudgetError> {
+    let place: Option<(NaiveDate, bool)> = sqlx::query_as(
+        "SELECT m.month,i.removed_at IS NOT NULL FROM budget_item i
+         JOIN budget_month m ON m.id=i.budget_month_id WHERE i.id=$1 AND m.user_id=$2",
+    )
+    .bind(id)
+    .bind(owner)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(storage)?;
+    let (month, removed) = place.ok_or(BudgetRefusal::ItemNotFound)?;
+    let query = format!("SELECT {ITEM_FIELDS} FROM budget_item i WHERE i.id=$1");
+    let row: ItemRow = sqlx::query_as(&query)
+        .bind(id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(storage)?;
+    Ok(ItemInMonth {
+        item: budget_item(row)?,
+        month: BudgetMonth::containing(month).ok_or(BudgetError::Storage)?,
+        removed,
+    })
+}
+
+/// Checks what depends on the category and the currency. `before` is the item being changed.
+async fn checked_item(
+    tx: &mut Tx<'_, Pg>,
+    owner: i64,
+    fields: ItemFields,
+    before: Option<(i64, ItemKind)>,
+) -> Result<ItemFields, BudgetError> {
+    let kind = fields.planned.kind;
+    let already_chosen = before == Some((fields.category_id, kind));
+    if !can_use_category(tx, owner, fields.category_id, kind.as_str(), already_chosen)
+        .await
+        .map_err(storage)?
+    {
+        return Err(BudgetRefusal::CategoryUnavailable.into());
+    }
+    let places: Option<i16> = sqlx::query_scalar(
+        "SELECT decimal_places FROM currency WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
+    )
+    .bind(fields.planned.currency_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(storage)?;
+    fields.checked(places.ok_or(BudgetError::InvalidInput)?)
 }
 
 /// What a create request asked for. The same key with different content is refused.
@@ -272,7 +331,7 @@ async fn replay(
     operation: &str,
     key: &str,
     request: &Value,
-) -> Result<Option<SavedMonth>, BudgetError> {
+) -> Result<Option<Value>, BudgetError> {
     let row: Option<(Value, Value)> = sqlx::query_as(
         "SELECT request,response FROM budget_create_receipt WHERE user_id=$1 AND operation=$2 AND key=$3",
     )
@@ -288,12 +347,43 @@ async fn replay(
     if &first_request != request {
         return Err(BudgetError::IdempotencyConflict);
     }
+    Ok(Some(response))
+}
+
+async fn save_receipt(
+    tx: &mut Tx<'_, Pg>,
+    owner: i64,
+    operation: &str,
+    key: &str,
+    request: Value,
+    response: Value,
+) -> Result<(), BudgetError> {
+    sqlx::query("INSERT INTO budget_create_receipt(user_id,operation,key,request,response) VALUES($1,$2,$3,$4,$5)")
+        .bind(owner)
+        .bind(operation)
+        .bind(key)
+        .bind(request)
+        .bind(response)
+        .execute(&mut **tx)
+        .await
+        .map(|_| ())
+        .map_err(storage)
+}
+
+fn first_month(response: &Value) -> Result<SavedMonth, BudgetError> {
     let month = response["month"]
         .as_str()
         .and_then(|day| day.parse().ok())
         .and_then(BudgetMonth::containing);
     match (month, response["version"].as_i64()) {
-        (Some(month), Some(version)) => Ok(Some(SavedMonth { month, version })),
+        (Some(month), Some(version)) => Ok(SavedMonth { month, version }),
+        _ => Err(BudgetError::Storage),
+    }
+}
+
+fn first_item(response: &Value) -> Result<SavedItem, BudgetError> {
+    match (response["id"].as_i64(), response["version"].as_i64()) {
+        (Some(id), Some(version)) => Ok(SavedItem { id, version }),
         _ => Err(BudgetError::Storage),
     }
 }
@@ -354,7 +444,7 @@ impl BudgetStore for Postgres {
         lock_budget(&mut tx, owner).await?;
         let (operation, request) = request_content(&start, &chosen);
         if let Some(first) = replay(&mut tx, owner, operation, key, &request).await? {
-            return Ok(first);
+            return first_month(&first);
         }
         let settings = settings(&mut tx, owner, now).await?;
         let current = current(&mut tx, owner, settings.as_ref()).await?;
@@ -402,15 +492,8 @@ impl BudgetStore for Postgres {
         .execute(&mut *tx)
         .await
         .map_err(storage)?;
-        sqlx::query("INSERT INTO budget_create_receipt(user_id,operation,key,request,response) VALUES($1,$2,$3,$4,$5)")
-            .bind(owner)
-            .bind(operation)
-            .bind(key)
-            .bind(request)
-            .bind(json!({"month": month.first_day(), "version": version}))
-            .execute(&mut *tx)
-            .await
-            .map_err(storage)?;
+        let answer = json!({"month": month.first_day(), "version": version});
+        save_receipt(&mut tx, owner, operation, key, request, answer).await?;
         tx.commit().await.map_err(storage)?;
         Ok(SavedMonth { month, version })
     }
@@ -457,5 +540,121 @@ impl BudgetStore for Postgres {
             month: saved.month,
             version,
         })
+    }
+
+    async fn add_item(
+        &self,
+        owner: i64,
+        key: &str,
+        month: BudgetMonth,
+        fields: ItemFields,
+        now: DateTime<Utc>,
+    ) -> Result<SavedItem, BudgetError> {
+        let mut tx = self.pool.begin().await.map_err(storage)?;
+        lock_budget(&mut tx, owner).await?;
+        let planned = &fields.planned;
+        let request = json!({
+            "month": month.first_day(), "type": planned.kind.as_str(), "name": fields.name.trim(),
+            "category_id": fields.category_id, "currency_id": planned.currency_id,
+            "amount": planned.amount.normalized().to_plain_string(),
+            "expected_date": fields.expected_date, "included": planned.included,
+        });
+        if let Some(first) = replay(&mut tx, owner, "item", key, &request).await? {
+            return first_item(&first);
+        }
+        let settings = settings(&mut tx, owner, now).await?;
+        let current = current(&mut tx, owner, settings.as_ref()).await?;
+        require_current(current, month)?.allow_item(fields.expected_date)?;
+        let fields = checked_item(&mut tx, owner, fields, None).await?;
+        let (id, version): (i64, i64) = sqlx::query_as(
+            "INSERT INTO budget_item(budget_month_id,name,category_id,expected_date,currency_id,kind,amount,included)
+             SELECT id,$3,$4,$5,$6,$7,$8,$9 FROM budget_month WHERE user_id=$1 AND month=$2 RETURNING id,version",
+        )
+        .bind(owner)
+        .bind(month.first_day())
+        .bind(fields.name)
+        .bind(fields.category_id)
+        .bind(fields.expected_date)
+        .bind(fields.planned.currency_id)
+        .bind(fields.planned.kind.as_str())
+        .bind(fields.planned.amount)
+        .bind(fields.planned.included)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(storage)?;
+        let answer = json!({"id": id, "version": version});
+        save_receipt(&mut tx, owner, "item", key, request, answer).await?;
+        tx.commit().await.map_err(storage)?;
+        Ok(SavedItem { id, version })
+    }
+
+    async fn change_item(
+        &self,
+        owner: i64,
+        item: SavedItem,
+        patch: ItemPatch,
+        now: DateTime<Utc>,
+    ) -> Result<SavedItem, BudgetError> {
+        let mut tx = self.pool.begin().await.map_err(storage)?;
+        lock_budget(&mut tx, owner).await?;
+        let settings = settings(&mut tx, owner, now).await?;
+        let current = current(&mut tx, owner, settings.as_ref()).await?;
+        let saved = saved_item(&mut tx, owner, item.id).await?;
+        if saved.removed {
+            return Err(BudgetRefusal::ItemNotFound.into());
+        }
+        let current = require_current(current, saved.month)?;
+        let saved = saved.item;
+        require_version(saved.version, item.version)?;
+        let before = (saved.fields.category_id, saved.fields.planned.kind);
+        let fields = patch.apply_to(saved.fields);
+        current.allow_item(fields.expected_date)?;
+        let fields = checked_item(&mut tx, owner, fields, Some(before)).await?;
+        let version = sqlx::query_scalar(
+            "UPDATE budget_item SET name=$2,category_id=$3,expected_date=$4,currency_id=$5,kind=$6,
+             amount=$7,included=$8,version=version+1,updated_at=now() WHERE id=$1 RETURNING version",
+        )
+        .bind(item.id)
+        .bind(fields.name)
+        .bind(fields.category_id)
+        .bind(fields.expected_date)
+        .bind(fields.planned.currency_id)
+        .bind(fields.planned.kind.as_str())
+        .bind(fields.planned.amount)
+        .bind(fields.planned.included)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(storage)?;
+        tx.commit().await.map_err(storage)?;
+        Ok(SavedItem {
+            id: item.id,
+            version,
+        })
+    }
+
+    async fn remove_item(
+        &self,
+        owner: i64,
+        item: SavedItem,
+        now: DateTime<Utc>,
+    ) -> Result<(), BudgetError> {
+        let mut tx = self.pool.begin().await.map_err(storage)?;
+        lock_budget(&mut tx, owner).await?;
+        let saved = saved_item(&mut tx, owner, item.id).await?;
+        if saved.removed {
+            return Ok(());
+        }
+        let settings = settings(&mut tx, owner, now).await?;
+        let current = current(&mut tx, owner, settings.as_ref()).await?;
+        require_current(current, saved.month)?;
+        require_version(saved.item.version, item.version)?;
+        sqlx::query(
+            "UPDATE budget_item SET removed_at=now(),version=version+1,updated_at=now() WHERE id=$1",
+        )
+        .bind(item.id)
+        .execute(&mut *tx)
+        .await
+        .map_err(storage)?;
+        tx.commit().await.map_err(storage)
     }
 }

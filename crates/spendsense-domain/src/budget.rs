@@ -69,6 +69,12 @@ pub enum BudgetRefusal {
     AccountNotFound,
     /// These accounts have no role yet, so the month cannot start.
     RolesRequired(Vec<i64>),
+    /// Missing, removed or another user's.
+    ItemNotFound,
+    /// The item would not be expected in the month it belongs to.
+    DateOutsideMonth,
+    /// Hidden, of the other kind, or no longer active.
+    CategoryUnavailable,
     VersionConflict,
 }
 
@@ -76,7 +82,7 @@ pub enum BudgetRefusal {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CurrentMonth {
     pub month: BudgetMonth,
-    /// `None` until the month starts. Every change to the month adds one.
+    /// `None` until the month starts. Every role change adds one; items have their own.
     pub version: Option<i64>,
 }
 
@@ -115,11 +121,25 @@ impl CurrentMonth {
         if !accounts.contains(&account) {
             return Err(BudgetRefusal::AccountNotFound);
         }
-        if version != expected_version {
-            return Err(BudgetRefusal::VersionConflict);
+        require_version(version, expected_version)
+    }
+
+    /// Items belong to a month that has started, on one of its days.
+    pub fn allow_item(self, expected_date: NaiveDate) -> Result<(), BudgetRefusal> {
+        self.version.ok_or(BudgetRefusal::MonthNotStarted)?;
+        if !self.month.contains(expected_date) {
+            return Err(BudgetRefusal::DateOutsideMonth);
         }
         Ok(())
     }
+}
+
+/// A change must be based on what is saved now, so it cannot undo one the user has not seen.
+pub fn require_version(saved: i64, expected: i64) -> Result<(), BudgetRefusal> {
+    if saved != expected {
+        return Err(BudgetRefusal::VersionConflict);
+    }
+    Ok(())
 }
 
 /// Card debt is not money to plan with, and the dashboard leaves out inactive accounts too.
@@ -511,6 +531,12 @@ mod tests {
         assert_eq!(change(None, 1, 7), Err(BudgetRefusal::MonthNotStarted));
         assert_eq!(change(Some(2), 2, 8), Err(BudgetRefusal::AccountNotFound));
         assert_eq!(change(Some(2), 1, 7), Err(BudgetRefusal::VersionConflict));
+        let add = |version, day| at(version).allow_item(date(day));
+        assert_eq!(add(Some(1), "2027-01-31"), Ok(()));
+        assert_eq!(add(None, "2027-01-31"), Err(BudgetRefusal::MonthNotStarted));
+        let outside = Err(BudgetRefusal::DateOutsideMonth);
+        assert_eq!(add(Some(1), "2027-02-01"), outside);
+        assert_eq!(add(Some(1), "2026-12-31"), outside);
         assert!(can_have_role(true, false));
         assert!(!can_have_role(false, false) && !can_have_role(true, true));
     }

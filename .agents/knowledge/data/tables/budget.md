@@ -2,7 +2,7 @@
 
 Last verified: 2026-12-27
 
-The [budget rules](../../domains/budgets/rules.md) say how the tables are used. Nothing writes `budget_item` yet; see the [plan](../../../../docs/exec-plans/active/budget-this-month.md).
+The [budget rules](../../domains/budgets/rules.md) say how the tables are used.
 
 | Table | Holds | One row for each |
 | --- | --- | --- |
@@ -24,7 +24,7 @@ There are no triggers. Removed items keep their row, with `removed_at` set.
 
 ## What the application must check
 
-The database accepts all of these, so the code that writes must refuse them. The adapter already does for months, roles and time zones; items come with step 4.
+The database accepts all of these, so the code that writes must refuse them. The budget adapter does.
 
 - An account, category or month that belongs to another user.
 - A role for a credit card or for a closed account.

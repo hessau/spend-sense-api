@@ -16,6 +16,15 @@ Last verified: 2026-12-27
 - An account added later has no role until the user chooses one. Its money is not counted until then.
 - An account that belongs to someone else, is a card or is not active gives the same "not found" answer.
 
+## Planned items
+
+- An item is one income or expense: name, category, currency, amount, expected date, and whether it is included. An excluded item stays listed but counts in no figure.
+- Items can be added, changed and removed only in the current month, once it has started. The expected date must be in that month.
+- The category must be active, of the item's type, and shared or the user's own. A change may keep a category that has become inactive. Transactions use the same check.
+- The currency is any the API supports, also one the user has no account in. The amount is above zero, with no more decimals than the currency has.
+- An item has its own version. Changing or removing it needs that version, and changing it does not affect the month's.
+- Removing an item keeps its row. Removing it again succeeds; changing it answers "not found".
+
 ## What a month shows
 
 - Figures are separate for each currency: available now, reserve, income expected, planned expenses, card payments due, remaining commitments and projected money left. Their formulas are in the rules file.
@@ -29,6 +38,6 @@ Last verified: 2026-12-27
 
 - One user's budget changes wait for each other, by locking their `app_user` row.
 - Changing a role needs the month's current version, and adds one to it. Of two changes from the same version, the second is refused.
-- Sending the same setup or start again with its key returns the first answer, also after later changes. The same key with other content is refused. A refused request leaves its key free.
+- Sending the same setup, start or new item again with its key returns the first answer, also after later changes. The same key with other content is refused. A refused request leaves its key free.
 
 Sources: [rules](../../../../crates/spendsense-domain/src/budget.rs), [types and interface](../../../../crates/spendsense-app/src/budget.rs), [adapter](../../../../crates/spendsense-postgres/src/budget.rs), [card bills](../../../../crates/spendsense-postgres/src/credit_card.rs), [balances](../../../../crates/spendsense-postgres/src/dashboard.rs), [database tests](../../../../crates/spendsense-postgres/tests/budget_months.rs), [tables](../../data/tables/budget.md).
