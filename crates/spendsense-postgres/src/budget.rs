@@ -719,6 +719,10 @@ async fn past_months(
     months.into_iter().map(month_of).collect()
 }
 
+/// The links an item (`p`) had when it left a month, without those removed later.
+const LINKED_BY_THEN: &str = "(SELECT COALESCE(sum(l.amount),0) FROM budget_link l
+    WHERE l.budget_item_id=p.budget_item_id AND l.removed_at IS NULL AND l.created_at<=p.created_at)";
+
 /// The items carried over from this month, as they were then.
 async fn carried_items(
     tx: &mut Tx<'_, Pg>,
@@ -736,10 +740,9 @@ async fn carried_items(
         BigDecimal,
     );
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT p.budget_item_id,p.name,p.category_id,p.expected_date,p.currency_id,p.kind,p.amount,
-         (SELECT COALESCE(sum(l.amount),0) FROM budget_link l WHERE l.budget_item_id=p.budget_item_id
-          AND l.removed_at IS NULL AND l.created_at<=p.created_at)
-         FROM budget_item_past_month p JOIN budget_month m ON m.id=p.budget_month_id WHERE m.user_id=$1 AND m.month=$2",
+        &format!("SELECT p.budget_item_id,p.name,p.category_id,p.expected_date,p.currency_id,p.kind,p.amount,
+         {LINKED_BY_THEN}
+         FROM budget_item_past_month p JOIN budget_month m ON m.id=p.budget_month_id WHERE m.user_id=$1 AND m.month=$2"),
     )
     .bind(owner)
     .bind(month.first_day())
@@ -775,13 +778,12 @@ async fn paid_before(
     items: &[i64],
     month: BudgetMonth,
 ) -> Result<BTreeMap<i64, BigDecimal>, BudgetError> {
-    let rows: Vec<(i64, BigDecimal)> = sqlx::query_as(
+    let rows: Vec<(i64, BigDecimal)> = sqlx::query_as(&format!(
         "SELECT DISTINCT ON (p.budget_item_id) p.budget_item_id,
-         (SELECT COALESCE(sum(l.amount),0) FROM budget_link l WHERE l.budget_item_id=p.budget_item_id
-          AND l.removed_at IS NULL AND l.created_at<=p.created_at)
+         {LINKED_BY_THEN}
          FROM budget_item_past_month p JOIN budget_month m ON m.id=p.budget_month_id
-         WHERE p.budget_item_id=ANY($1) AND m.month<$2 ORDER BY p.budget_item_id,m.month DESC",
-    )
+         WHERE p.budget_item_id=ANY($1) AND m.month<$2 ORDER BY p.budget_item_id,m.month DESC"
+    ))
     .bind(items)
     .bind(month.first_day())
     .fetch_all(&mut **tx)
