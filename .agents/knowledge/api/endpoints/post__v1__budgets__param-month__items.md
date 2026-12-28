@@ -1,6 +1,6 @@
 # POST /v1/budgets/{month}/items
 
-Last verified: 2026-12-27
+Last verified: 2026-12-28
 
 Adds planned income or an expense to the current month. No balance changes. Needs one `Idempotency-Key`.
 
@@ -13,6 +13,7 @@ Adds planned income or an expense to the current month. No balance changes. Need
 | `amount` | Decimal string above zero, with no more decimals than the currency has |
 | `expected_date` | `YYYY-MM-DD`, a day in the month |
 | `included` | Optional, `true` unless sent. `false` keeps the item listed but out of every figure |
+| `repeats` | Optional, `false` unless sent. `true` copies the item into each new month, on the same day |
 
 Unknown fields are refused. Returns 201 with `data.id` and `data.version`. A retry returns the same, even if the item has changed since.
 

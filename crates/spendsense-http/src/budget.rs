@@ -107,6 +107,10 @@ pub(crate) struct AddBudgetItem {
     #[serde(default = "included")]
     #[schema(default = true)]
     included: bool,
+    /// Each new month starts with a copy of it, on the same day.
+    #[serde(default)]
+    #[schema(default = false)]
+    repeats: bool,
 }
 
 fn included() -> bool {
@@ -141,6 +145,9 @@ pub(crate) struct ChangeBudgetItem {
     #[serde(default)]
     #[schema(value_type = bool, required = false)]
     included: Input<bool>,
+    #[serde(default)]
+    #[schema(value_type = bool, required = false)]
+    repeats: Input<bool>,
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
@@ -268,10 +275,12 @@ fn item_date(raw: &str) -> Result<NaiveDate, FieldError> {
 
 impl AddBudgetItem {
     fn fields(self) -> Result<ItemFields, FieldError> {
+        let expected_date = item_date(&self.expected_date)?;
         Ok(ItemFields {
             name: self.name,
             category_id: self.category_id,
-            expected_date: item_date(&self.expected_date)?,
+            expected_date,
+            repeats_on: self.repeats.then(|| RepeatDay::of(expected_date)),
             planned: PlannedItem {
                 currency_id: self.currency_id,
                 kind: item_kind(&self.kind)?,
@@ -296,6 +305,7 @@ impl ChangeBudgetItem {
                 .map(item_date)
                 .transpose()?,
             included: self.included.optional(),
+            repeats: self.repeats.optional(),
         };
         if patch == ItemPatch::default() {
             return Err(field("input", "Send at least one change"));
@@ -439,6 +449,8 @@ struct BudgetItemResponse {
     amount: String,
     expected_date: String,
     included: bool,
+    /// The next month starts with a copy of it.
+    repeats: bool,
     /// unpaid, partially_paid or paid. For income, paid means received.
     status: &'static str,
     /// What its links add up to. Can be more than amount.
@@ -448,6 +460,18 @@ struct BudgetItemResponse {
     /// What is still to be paid or received; never below zero.
     unpaid_amount: String,
     links: Vec<BudgetItemLink>,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct RepeatingItemResponse {
+    /// income or expense
+    #[serde(rename = "type")]
+    kind: &'static str,
+    name: String,
+    currency_id: i64,
+    currency_code: String,
+    amount: String,
+    expected_date: String,
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -505,6 +529,8 @@ pub(crate) struct MonthBudgetResponse {
     accounts: Vec<BudgetAccountResponse>,
     cards: Vec<BudgetCardResponse>,
     items: Vec<BudgetItemResponse>,
+    /// What starting this month will add, already in the figures. Empty once it has started.
+    repeating_items: Vec<RepeatingItemResponse>,
 }
 
 fn money(amount: &BigDecimal) -> String {
@@ -579,6 +605,7 @@ impl From<MonthBudget> for MonthBudgetResponse {
                     amount: money(&item.fields.planned.amount),
                     expected_date: item.fields.expected_date.to_string(),
                     included: item.fields.planned.included,
+                    repeats: item.fields.repeats_on.is_some(),
                     status: progress.status().as_str(),
                     unpaid_amount: money(&progress.left()),
                     linked_amount: money(&progress.linked),
@@ -595,6 +622,18 @@ impl From<MonthBudget> for MonthBudgetResponse {
                             on_card: link.on_card,
                         })
                         .collect(),
+                })
+                .collect(),
+            repeating_items: budget
+                .repeating
+                .iter()
+                .map(|item| RepeatingItemResponse {
+                    kind: item.planned.kind.as_str(),
+                    name: item.name.clone(),
+                    currency_id: item.planned.currency_id,
+                    currency_code: code(&item.planned.currency_id),
+                    amount: money(&item.planned.amount),
+                    expected_date: item.expected_date.to_string(),
                 })
                 .collect(),
             timezone: budget.timezone,
@@ -1169,7 +1208,20 @@ pub(crate) mod tests {
                 return Err(BudgetRefusal::MonthNotCurrent.into());
             }
             let day = |text: &str| text.parse().unwrap();
+            let salary = ItemFields {
+                name: "Salary".into(),
+                category_id: 3,
+                expected_date: day("2027-03-31"),
+                planned: PlannedItem {
+                    currency_id: 1,
+                    kind: ItemKind::Income,
+                    amount: 700.into(),
+                    included: true,
+                },
+                repeats_on: RepeatDay::from_day(31),
+            };
             Ok(MonthBudget {
+                repeating: forecast.then_some(salary).into_iter().collect(),
                 month,
                 timezone: "America/Mexico_City".into(),
                 version: (!forecast).then_some(3),
@@ -1205,6 +1257,7 @@ pub(crate) mod tests {
                             amount: 40.into(),
                             included: true,
                         },
+                        repeats_on: RepeatDay::from_day(5),
                     },
                     links: vec![link(21, 11, "15.0000", false), link(22, 12, "5", true)],
                 }],
@@ -1260,6 +1313,9 @@ pub(crate) mod tests {
             assert_eq!((owner, key, month), (42, "k1", january()));
             // Included unless the request says otherwise.
             assert_eq!(fields.planned.included, fields.name != "Left out");
+            // It repeats only when the request says so.
+            let day = (fields.name == "Every month").then(|| RepeatDay::of(fields.expected_date));
+            assert_eq!(fields.repeats_on, day);
             assert_eq!(fields.planned.amount, "40.5".parse::<BigDecimal>().unwrap());
             if fields.category_id != 9 {
                 return Err(BudgetRefusal::CategoryUnavailable.into());
@@ -1289,6 +1345,7 @@ pub(crate) mod tests {
                 amount: Some(700.into()),
                 expected_date: Some("2027-01-31".parse().unwrap()),
                 included: Some(true),
+                repeats: Some(true),
             };
             assert!(patch == only_excluded || patch == everything, "{patch:?}");
             match (item.id, item.version) {
@@ -1448,14 +1505,15 @@ pub(crate) mod tests {
                     "payment_due": "120", "closing_pending": true}],
                 "items": [{"id": 5, "version": 1, "type": "expense", "name": "Rent", "category_id": 9,
                     "currency_id": 1, "currency_code": "MXN", "amount": "40",
-                    "expected_date": "2027-01-05", "included": true, "status": "partially_paid",
+                    "expected_date": "2027-01-05", "included": true, "repeats": true, "status": "partially_paid",
                     "linked_amount": "20", "on_card_amount": "5", "unpaid_amount": "20",
                     "links": [
                         {"id": 21, "transaction_id": 11, "description": "January rent",
                             "transaction_date": "2026-12-30T18:00:00+00:00", "amount": "15", "on_card": false},
                         {"id": 22, "transaction_id": 12, "description": "January rent",
                             "transaction_date": "2026-12-30T18:00:00+00:00", "amount": "5", "on_card": true}
-                    ]}]
+                    ]}],
+                "repeating_items": []
             })
         );
     }
@@ -1471,6 +1529,12 @@ pub(crate) mod tests {
         assert_eq!(data["accounts"][0].get("role"), Some(&Value::Null));
         assert_eq!(data["accounts"][0]["balances"][0]["balance"], "100.5");
         assert_eq!(data["figures"][0]["available_now"], "0");
+        assert_eq!(data["figures"][0]["income_expected"], "700");
+        assert_eq!(
+            data["repeating_items"],
+            json!([{"type": "income", "name": "Salary", "currency_id": 1, "currency_code": "MXN",
+                "amount": "700", "expected_date": "2027-03-31"}])
+        );
     }
 
     #[tokio::test]
@@ -1628,7 +1692,9 @@ pub(crate) mod tests {
             "name",
             json!("Left out"),
         );
-        for body in [rent(), left_out] {
+        let monthly = with(rent(), "name", json!("Every month"));
+        let monthly = with(monthly, "repeats", json!(true));
+        for body in [rent(), left_out, monthly] {
             let (status, body) = request("POST", items, body).await;
             assert_eq!(
                 (status, &body["data"]),
@@ -1637,7 +1703,7 @@ pub(crate) mod tests {
         }
         let exclude = json!({"included": false, "expected_version": 1});
         let everything = json!({"type": "income", "name": "Salary", "category_id": 3, "currency_id": 2,
-            "amount": "700", "expected_date": "2027-01-31", "included": true, "expected_version": 1});
+            "amount": "700", "expected_date": "2027-01-31", "included": true, "repeats": true, "expected_version": 1});
         for body in [exclude, everything] {
             let (status, body) = request("PATCH", "/v1/budget-items/5", body).await;
             assert_eq!(

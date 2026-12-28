@@ -303,10 +303,10 @@ type ItemRow = (
     String,
     BigDecimal,
     bool,
+    Option<i16>,
 );
 
-const ITEM_FIELDS: &str =
-    "i.id,i.version,i.name,i.category_id,i.expected_date,i.currency_id,i.kind,i.amount,i.included";
+const ITEM_FIELDS: &str = "i.id,i.version,i.name,i.category_id,i.expected_date,i.currency_id,i.kind,i.amount,i.included,i.repeat_day";
 
 fn budget_item(r: ItemRow, links: Vec<ItemLink>) -> Result<BudgetItem, BudgetError> {
     Ok(BudgetItem {
@@ -322,9 +322,69 @@ fn budget_item(r: ItemRow, links: Vec<ItemLink>) -> Result<BudgetItem, BudgetErr
                 amount: r.7,
                 included: r.8,
             },
+            repeats_on: r.9.map(repeat_day).transpose()?,
         },
         links,
     })
+}
+
+fn repeat_day(day: i16) -> Result<RepeatDay, BudgetError> {
+    let day = u32::try_from(day).map_err(storage)?;
+    RepeatDay::from_day(day).ok_or(BudgetError::Storage)
+}
+
+fn saved_day(day: RepeatDay) -> Result<i16, BudgetError> {
+    i16::try_from(day.day()).map_err(storage)
+}
+
+/// What `month` gets from the last month that was started before it.
+async fn repeating_items(
+    tx: &mut Tx<'_, Pg>,
+    owner: i64,
+    month: BudgetMonth,
+) -> Result<Vec<ItemFields>, BudgetError> {
+    let last: Option<NaiveDate> =
+        sqlx::query_scalar("SELECT max(month) FROM budget_month WHERE user_id=$1 AND month<$2")
+            .bind(owner)
+            .bind(month.first_day())
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(storage)?;
+    let Some(last) = last.and_then(BudgetMonth::containing) else {
+        return Ok(Vec::new());
+    };
+    let items = items(tx, owner, last).await?;
+    let copies = items
+        .iter()
+        .filter_map(|item| item.fields.repeated_in(month));
+    Ok(copies.collect())
+}
+
+/// The month must have started, and the caller must have checked the fields.
+async fn insert_item(
+    tx: &mut Tx<'_, Pg>,
+    owner: i64,
+    month: BudgetMonth,
+    fields: ItemFields,
+) -> Result<SavedItem, BudgetError> {
+    let (id, version) = sqlx::query_as(
+        "INSERT INTO budget_item(budget_month_id,name,category_id,expected_date,currency_id,kind,amount,included,repeat_day)
+         SELECT id,$3,$4,$5,$6,$7,$8,$9,$10 FROM budget_month WHERE user_id=$1 AND month=$2 RETURNING id,version",
+    )
+    .bind(owner)
+    .bind(month.first_day())
+    .bind(fields.name)
+    .bind(fields.category_id)
+    .bind(fields.expected_date)
+    .bind(fields.planned.currency_id)
+    .bind(fields.planned.kind.as_str())
+    .bind(fields.planned.amount)
+    .bind(fields.planned.included)
+    .bind(fields.repeats_on.map(saved_day).transpose()?)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(storage)?;
+    Ok(SavedItem { id, version })
 }
 
 /// The links of these items, by item ID.
@@ -616,9 +676,12 @@ impl BudgetStore for Postgres {
         let settings = settings(&mut tx, owner, now).await?;
         let current = current(&mut tx, owner, settings.as_ref()).await?;
         let version = require_current(current, month)?.version;
-        let roles = match version {
-            Some(_) => saved_roles(&mut tx, owner, month).await?,
-            None => last_month_roles(&mut tx, owner, month).await?,
+        let (roles, repeating) = match version {
+            Some(_) => (saved_roles(&mut tx, owner, month).await?, Vec::new()),
+            None => (
+                last_month_roles(&mut tx, owner, month).await?,
+                repeating_items(&mut tx, owner, month).await?,
+            ),
         };
         let currency_codes: Vec<(i64, String)> = sqlx::query_as("SELECT id,code FROM currency")
             .fetch_all(&mut *tx)
@@ -631,6 +694,7 @@ impl BudgetStore for Postgres {
             accounts: accounts(&mut tx, owner, &roles).await?,
             cards: cards(&mut tx, owner).await?,
             items: items(&mut tx, owner, month).await?,
+            repeating,
             currency_codes: currency_codes.into_iter().collect(),
         })
     }
@@ -695,6 +759,9 @@ impl BudgetStore for Postgres {
         .execute(&mut *tx)
         .await
         .map_err(storage)?;
+        for item in repeating_items(&mut tx, owner, month).await? {
+            insert_item(&mut tx, owner, month, item).await?;
+        }
         let answer = json!({"month": month.first_day(), "version": version});
         save_receipt(&mut tx, owner, operation, key, request, answer).await?;
         tx.commit().await.map_err(storage)?;
@@ -756,12 +823,16 @@ impl BudgetStore for Postgres {
         let mut tx = self.pool.begin().await.map_err(storage)?;
         lock_budget(&mut tx, owner).await?;
         let planned = &fields.planned;
-        let request = json!({
+        let mut request = json!({
             "month": month.first_day(), "type": planned.kind.as_str(), "name": fields.name.trim(),
             "category_id": fields.category_id, "currency_id": planned.currency_id,
             "amount": planned.amount.normalized().to_plain_string(),
             "expected_date": fields.expected_date, "included": planned.included,
         });
+        // Requests saved before items could repeat do not have this.
+        if fields.repeats_on.is_some() {
+            request["repeats"] = json!(true);
+        }
         if let Some(first) = replay(&mut tx, owner, "item", key, &request).await? {
             return first_item(&first);
         }
@@ -769,26 +840,11 @@ impl BudgetStore for Postgres {
         let current = current(&mut tx, owner, settings.as_ref()).await?;
         require_current(current, month)?.allow_item(fields.expected_date)?;
         let fields = checked_item(&mut tx, owner, fields, None).await?;
-        let (id, version): (i64, i64) = sqlx::query_as(
-            "INSERT INTO budget_item(budget_month_id,name,category_id,expected_date,currency_id,kind,amount,included)
-             SELECT id,$3,$4,$5,$6,$7,$8,$9 FROM budget_month WHERE user_id=$1 AND month=$2 RETURNING id,version",
-        )
-        .bind(owner)
-        .bind(month.first_day())
-        .bind(fields.name)
-        .bind(fields.category_id)
-        .bind(fields.expected_date)
-        .bind(fields.planned.currency_id)
-        .bind(fields.planned.kind.as_str())
-        .bind(fields.planned.amount)
-        .bind(fields.planned.included)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(storage)?;
-        let answer = json!({"id": id, "version": version});
+        let item = insert_item(&mut tx, owner, month, fields).await?;
+        let answer = json!({"id": item.id, "version": item.version});
         save_receipt(&mut tx, owner, "item", key, request, answer).await?;
         tx.commit().await.map_err(storage)?;
-        Ok(SavedItem { id, version })
+        Ok(item)
     }
 
     async fn change_item(
@@ -810,7 +866,7 @@ impl BudgetStore for Postgres {
         let fields = checked_item(&mut tx, owner, fields, Some(before)).await?;
         let version = sqlx::query_scalar(
             "UPDATE budget_item SET name=$2,category_id=$3,expected_date=$4,currency_id=$5,kind=$6,
-             amount=$7,included=$8,version=version+1,updated_at=now() WHERE id=$1 RETURNING version",
+             amount=$7,included=$8,repeat_day=$9,version=version+1,updated_at=now() WHERE id=$1 RETURNING version",
         )
         .bind(item.id)
         .bind(fields.name)
@@ -820,6 +876,7 @@ impl BudgetStore for Postgres {
         .bind(fields.planned.kind.as_str())
         .bind(fields.planned.amount)
         .bind(fields.planned.included)
+        .bind(fields.repeats_on.map(saved_day).transpose()?)
         .fetch_one(&mut *tx)
         .await
         .map_err(storage)?;

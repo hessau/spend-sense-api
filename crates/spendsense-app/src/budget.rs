@@ -142,9 +142,20 @@ pub struct ItemFields {
     pub category_id: i64,
     pub expected_date: NaiveDate,
     pub planned: PlannedItem,
+    /// `None` when it does not repeat.
+    pub repeats_on: Option<RepeatDay>,
 }
 
 impl ItemFields {
+    /// The copy a new month gets. Excluding an item skips one month, so the copy is included.
+    pub fn repeated_in(&self, month: BudgetMonth) -> Option<Self> {
+        let day = self.repeats_on?;
+        let mut copy = self.clone();
+        copy.expected_date = day.date_in(month);
+        copy.planned.included = true;
+        Some(copy)
+    }
+
     /// Trims the name. The amount must be positive, with no more decimals than its currency has.
     pub fn checked(mut self, decimal_places: i16) -> Result<Self, BudgetError> {
         self.name = normalize_text(&self.name, 100).map_err(|_| BudgetError::InvalidInput)?;
@@ -164,14 +175,22 @@ pub struct ItemPatch {
     pub amount: Option<BigDecimal>,
     pub expected_date: Option<NaiveDate>,
     pub included: Option<bool>,
+    pub repeats: Option<bool>,
 }
 
 impl ItemPatch {
     pub fn apply_to(self, saved: ItemFields) -> ItemFields {
+        let expected_date = self.expected_date.unwrap_or(saved.expected_date);
         ItemFields {
             name: self.name.unwrap_or(saved.name),
             category_id: self.category_id.unwrap_or(saved.category_id),
-            expected_date: self.expected_date.unwrap_or(saved.expected_date),
+            expected_date,
+            repeats_on: RepeatDay::after_change(
+                saved.repeats_on,
+                self.repeats.unwrap_or(saved.repeats_on.is_some()),
+                saved.expected_date,
+                expected_date,
+            ),
             planned: PlannedItem {
                 currency_id: self.currency_id.unwrap_or(saved.planned.currency_id),
                 kind: self.kind.unwrap_or(saved.planned.kind),
@@ -199,6 +218,8 @@ pub struct MonthBudget {
     pub accounts: Vec<BudgetAccount>,
     pub cards: Vec<BudgetCard>,
     pub items: Vec<BudgetItem>,
+    /// What starting the month will add. Empty once it has started.
+    pub repeating: Vec<ItemFields>,
     pub currency_codes: BTreeMap<i64, String>,
 }
 
@@ -218,7 +239,12 @@ impl MonthBudget {
                     })
             })
             .collect();
-        let items: Vec<_> = self.items.iter().map(BudgetItem::progress).collect();
+        let repeating = self.repeating.iter().map(|fields| ItemProgress {
+            planned: fields.planned.clone(),
+            linked: 0.into(),
+        });
+        let items = self.items.iter().map(BudgetItem::progress);
+        let items: Vec<_> = items.chain(repeating).collect();
         let cards: Vec<_> = self.cards.iter().map(|card| card.bills.clone()).collect();
         month_figures(self.month, &balances, &items, &cards)
     }

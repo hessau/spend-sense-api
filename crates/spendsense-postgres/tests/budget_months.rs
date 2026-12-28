@@ -597,6 +597,7 @@ fn rent(category_id: i64) -> ItemFields {
             amount: 40.into(),
             included: true,
         },
+        repeats_on: None,
     }
 }
 fn amount(value: &str) -> ItemPatch {
@@ -635,6 +636,7 @@ async fn planned_items_change_the_projection_but_never_a_balance(pool: PgPool) {
         amount: Some(700.into()),
         expected_date: Some("2027-01-31".parse().unwrap()),
         included: Some(true),
+        repeats: Some(true),
     };
     let salary = everything.category_id.unwrap();
     let item = f.change(user, item, everything).await.unwrap();
@@ -644,6 +646,7 @@ async fn planned_items_change_the_projection_but_never_a_balance(pool: PgPool) {
     assert_eq!(saved.fields.name, "Salary");
     assert_eq!(saved.fields.category_id, salary);
     assert_eq!(saved.fields.expected_date.to_string(), "2027-01-31");
+    assert_eq!(saved.fields.repeats_on, RepeatDay::from_day(31));
     assert_eq!(view.figures()[&2].income_expected, money(700));
     assert_eq!(left().await, money(1_000));
     f.remove(user, item).await.unwrap();
@@ -789,4 +792,74 @@ async fn items_are_only_changed_by_their_user_in_their_month(pool: PgPool) {
     let late = f.db.remove_item(alice, item, february).await;
     assert_eq!(late, Err(Refused(MonthNotCurrent)));
     assert_eq!(f.view(alice, "2027-01-10").await.items[0].version, 1);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_new_month_starts_with_copies_of_the_repeating_items(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let (user, food) = f.planner("alice").await;
+    f.planner("bob").await;
+    let monthly = |name: &str, day: &str| ItemFields {
+        name: name.into(),
+        expected_date: day.parse().unwrap(),
+        repeats_on: Some(RepeatDay::of(day.parse().unwrap())),
+        ..rent(food)
+    };
+    let once = f.add(user, "once", rent(food)).await.unwrap();
+    f.add(user, "end", monthly("End", "2027-01-31"))
+        .await
+        .unwrap();
+    let excluded = monthly("Excluded", "2027-01-10");
+    let excluded = f.add(user, "excluded", excluded).await.unwrap();
+    let exclude = ItemPatch {
+        included: Some(false),
+        ..Default::default()
+    };
+    f.change(user, excluded, exclude).await.unwrap();
+    let removed = monthly("Removed", "2027-01-10");
+    let removed = f.add(user, "removed", removed).await.unwrap();
+    f.remove(user, removed).await.unwrap();
+
+    // February before it starts: counted and listed, with nothing saved.
+    let forecast = f.view(user, "2027-02-10").await;
+    let days = |items: &[ItemFields]| {
+        let days = items.iter().map(|i| (i.name.clone(), i.expected_date));
+        days.map(|(name, day)| format!("{name} {day}"))
+            .collect::<Vec<_>>()
+    };
+    let february = ["Excluded 2027-02-10", "End 2027-02-28"];
+    assert_eq!(days(&forecast.repeating), february);
+    assert!(forecast.items.is_empty());
+    assert_eq!(forecast.figures()[&1].projected_money_left(), money(920));
+
+    let start = async |key, first_day, now| {
+        let start = StartMonth::Current(month(first_day));
+        f.start(user, key, start, &[], now).await
+    };
+    let now = "2027-02-10T18:00:00Z";
+    let first = start("feb", "2027-02-01", now).await;
+    assert_eq!(start("feb", "2027-02-01", now).await, first);
+    let view = f.view(user, "2027-02-10").await;
+    let fields: Vec<_> = view.items.iter().map(|i| i.fields.clone()).collect();
+    assert_eq!(days(&fields), february);
+    assert!(view.repeating.is_empty());
+    assert_eq!(view.figures(), forecast.figures());
+    assert!(view.items.iter().all(|i| i.id > once.id && i.version == 1));
+
+    // Another amount keeps day 31, and May copies from February: the months between were not started.
+    let end = SavedItem {
+        id: view.items[1].id,
+        version: 1,
+    };
+    let change = f.db.change_item(user, end, amount("55"), time(now)).await;
+    change.unwrap();
+    let may = f.view(user, "2027-05-10").await;
+    assert_eq!(
+        days(&may.repeating),
+        ["Excluded 2027-05-10", "End 2027-05-31"]
+    );
+    assert_eq!(may.repeating[1].planned.amount, money(55));
+    // Months already planned stay as they were.
+    let january = f.view(user, "2027-01-10").await;
+    assert_eq!(january.items.len(), 3);
 }

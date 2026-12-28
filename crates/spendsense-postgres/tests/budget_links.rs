@@ -105,6 +105,7 @@ impl Fixture {
                 amount: money(amount),
                 included: true,
             },
+            repeats_on: None,
         };
         let key = self.free_key("budget_item").await;
         let saved = self

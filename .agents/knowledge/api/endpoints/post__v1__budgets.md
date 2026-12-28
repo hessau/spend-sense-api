@@ -1,10 +1,10 @@
 # POST /v1/budgets
 
-Last verified: 2026-12-27
+Last verified: 2026-12-28
 
 Starts the current month. Needs one `Idempotency-Key`.
 
-Body: `month` (`YYYY-MM`) and optional `account_roles`, a list of `{account_id, role}`. Last month's roles are copied; list only the accounts that are new or should change.
+Body: `month` (`YYYY-MM`) and optional `account_roles`, a list of `{account_id, role}`. Last month's roles are copied; list only the accounts that are new or should change. The repeating items of the last started month are copied too.
 
 Returns 201 with `data.month` and `data.version`. A retry returns the same.
 
