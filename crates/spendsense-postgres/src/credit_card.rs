@@ -116,7 +116,6 @@ pub(crate) async fn unassigned_payments(
         .bind(account).bind(currency).fetch_one(&mut **tx).await.map_err(storage)
 }
 
-/// The user's open bills and the closed ones that are not fully paid.
 /// The bills that the installments not billed yet will be in, by period. One of them can be the
 /// open bill, whose estimate already contains its installments.
 pub(crate) async fn installment_bills(
@@ -161,6 +160,7 @@ pub(crate) async fn installment_bills(
     Ok(bills.into_values().collect())
 }
 
+/// The user's open bills and the closed ones that are not fully paid.
 pub(crate) async fn unpaid_statements(
     tx: &mut Transaction<'_, Pg>,
     owner: i64,
