@@ -172,6 +172,7 @@ impl ValidateInput for AddBudgetLink {
 
 #[derive(Deserialize, utoipa::IntoParams)]
 #[serde(deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
 pub(crate) struct LinkableQuery {
     #[param(minimum = 1, maximum = 100, example = 50)]
     limit: Option<i64>,
