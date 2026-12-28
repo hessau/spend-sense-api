@@ -1,5 +1,6 @@
 //! What a month's budget adds up to: money available, money still to come and go, and what is left.
 //! Plans never move money. These figures come from balances, planned items and card bills.
+use crate::billing::closing_in_month;
 use bigdecimal::{BigDecimal, Zero};
 use chrono::{Datelike, Months, NaiveDate};
 use std::collections::BTreeMap;
@@ -257,27 +258,26 @@ impl PlannedItem {
 /// The day of the month a repeating item is planned for. It is kept apart from the item's date, so
 /// an item for day 31 returns to it after a shorter month.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RepeatDay(u32);
+pub struct RepeatDay(u8);
 
 impl RepeatDay {
     pub fn of(date: NaiveDate) -> Self {
-        Self(date.day())
+        Self(date.day() as u8)
     }
 
     /// `None` when no month has that day.
-    pub fn from_day(day: u32) -> Option<Self> {
+    pub fn from_day(day: u8) -> Option<Self> {
         (1..=31).contains(&day).then_some(Self(day))
     }
 
-    pub fn day(self) -> u32 {
+    pub fn day(self) -> u8 {
         self.0
     }
 
     /// That day, or the last one of a shorter month.
     pub fn date_in(self, month: BudgetMonth) -> NaiveDate {
-        let first = month.first_day();
-        let mut days = (1..=self.0).rev();
-        days.find_map(|day| first.with_day(day)).unwrap_or(first)
+        // A `RepeatDay` is always from 1 to 31, so the month has a day for it.
+        closing_in_month(month.first_day(), self.0).unwrap_or(month.first_day())
     }
 
     /// What an item repeats on after an edit. Only another date changes the day.
