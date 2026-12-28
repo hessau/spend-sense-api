@@ -31,7 +31,7 @@ Last verified: 2026-12-28
 
 - An item is unfinished when it is included, not removed, and still has something to pay or receive. A started month lists what the last started month left unfinished; those items count in none of its figures.
 - Carrying one over moves the same item to the current month, with its plan and links. It is expected today, and it stops repeating, because the month already got its own copy.
-- The month it left keeps the date, planned amount and linked amount it had. An item can move again later.
+- The month it left keeps the name, category, currency, date and planned amount it had. A link belongs to the month the item was in when the link was made. An item can move again later.
 - Only an unfinished item of an earlier month can move, from its current version, once the current month has started.
 
 ## Links
