@@ -686,10 +686,6 @@ async fn read_month(
         ),
     };
     last.retain(|item| version.is_some() && item.progress().is_unfinished());
-    let currency_codes: Vec<(i64, String)> = sqlx::query_as("SELECT id,code FROM currency")
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(storage)?;
     Ok(MonthBudget {
         month,
         timezone: settings.ok_or(BudgetRefusal::SetupRequired)?.timezone,
@@ -699,8 +695,101 @@ async fn read_month(
         items: items(tx, owner, month).await?,
         unfinished: last,
         repeating,
-        currency_codes: currency_codes.into_iter().collect(),
+        currency_codes: currency_codes(tx).await?,
     })
+}
+
+async fn past_months(
+    tx: &mut Tx<'_, Pg>,
+    owner: i64,
+    now: DateTime<Utc>,
+) -> Result<Vec<BudgetMonth>, BudgetError> {
+    let settings = settings(tx, owner, now).await?;
+    let settings = settings.ok_or(BudgetRefusal::SetupRequired)?;
+    let months: Vec<NaiveDate> = sqlx::query_scalar(
+        "SELECT month FROM budget_month WHERE user_id=$1 AND month<$2 ORDER BY month DESC",
+    )
+    .bind(owner)
+    .bind(settings.current_month.first_day())
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(storage)?;
+    months.into_iter().map(month_of).collect()
+}
+
+/// The items carried over from this month, as they were then.
+async fn carried_items(
+    tx: &mut Tx<'_, Pg>,
+    owner: i64,
+    month: BudgetMonth,
+) -> Result<Vec<PastItem>, BudgetError> {
+    type Row = (
+        i64,
+        String,
+        i64,
+        NaiveDate,
+        i64,
+        String,
+        BigDecimal,
+        BigDecimal,
+    );
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT i.id,i.name,i.category_id,p.expected_date,i.currency_id,i.kind,p.amount,p.linked_amount
+         FROM budget_item_past_month p JOIN budget_item i ON i.id=p.budget_item_id
+         JOIN budget_month m ON m.id=p.budget_month_id WHERE m.user_id=$1 AND m.month=$2",
+    )
+    .bind(owner)
+    .bind(month.first_day())
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(storage)?;
+    let items = rows.into_iter().map(|r| {
+        Ok(PastItem {
+            id: r.0,
+            name: r.1,
+            category_id: r.2,
+            expected_date: r.3,
+            progress: ItemProgress {
+                planned: PlannedItem {
+                    currency_id: r.4,
+                    kind: ItemKind::parse(&r.5).ok_or(BudgetError::Storage)?,
+                    amount: r.6,
+                    // Only an included item can be carried over.
+                    included: true,
+                },
+                linked: r.7,
+            },
+            carried_over: true,
+        })
+    });
+    items.collect()
+}
+
+/// What was linked to each item when it last left a month before this one.
+async fn paid_before(
+    tx: &mut Tx<'_, Pg>,
+    items: &[i64],
+    month: BudgetMonth,
+) -> Result<BTreeMap<i64, BigDecimal>, BudgetError> {
+    let rows: Vec<(i64, BigDecimal)> = sqlx::query_as(
+        "SELECT DISTINCT ON (p.budget_item_id) p.budget_item_id,p.linked_amount
+         FROM budget_item_past_month p JOIN budget_month m ON m.id=p.budget_month_id
+         WHERE p.budget_item_id=ANY($1) AND m.month<$2 ORDER BY p.budget_item_id,m.month DESC",
+    )
+    .bind(items)
+    .bind(month.first_day())
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(storage)?;
+    Ok(rows.into_iter().collect())
+}
+
+async fn currency_codes(tx: &mut Tx<'_, Pg>) -> Result<BTreeMap<i64, String>, BudgetError> {
+    let codes: Vec<(i64, String)> = sqlx::query_as("SELECT id,code FROM currency")
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(storage)?;
+    Ok(codes.into_iter().collect())
 }
 
 #[async_trait]
@@ -754,6 +843,50 @@ impl BudgetStore for Postgres {
             current,
             repeating: repeating.into_iter().map(|item| item.planned).collect(),
             cards,
+        })
+    }
+
+    async fn past_months(
+        &self,
+        owner: i64,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<BudgetMonth>, BudgetError> {
+        let mut tx = snapshot(self).await?;
+        past_months(&mut tx, owner, now).await
+    }
+
+    async fn past_month(
+        &self,
+        owner: i64,
+        month: BudgetMonth,
+        now: DateTime<Utc>,
+    ) -> Result<PastMonth, BudgetError> {
+        let mut tx = snapshot(self).await?;
+        if !past_months(&mut tx, owner, now).await?.contains(&month) {
+            return Err(BudgetRefusal::PastMonthNotFound.into());
+        }
+        let mut past = carried_items(&mut tx, owner, month).await?;
+        let stayed = items(&mut tx, owner, month).await?;
+        past.extend(stayed.into_iter().map(|item| PastItem {
+            id: item.id,
+            progress: item.progress(),
+            name: item.fields.name,
+            category_id: item.fields.category_id,
+            expected_date: item.fields.expected_date,
+            carried_over: false,
+        }));
+        let ids: Vec<_> = past.iter().map(|item| item.id).collect();
+        let earlier = paid_before(&mut tx, &ids, month).await?;
+        for item in &mut past {
+            if let Some(paid) = earlier.get(&item.id) {
+                item.progress = item.progress.since(paid);
+            }
+        }
+        past.sort_by_key(|item| (item.expected_date, item.id));
+        Ok(PastMonth {
+            month,
+            items: past,
+            currency_codes: currency_codes(&mut tx).await?,
         })
     }
 

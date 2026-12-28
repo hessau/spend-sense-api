@@ -756,5 +756,41 @@ async fn an_unfinished_item_moves_to_the_new_month_with_its_payments(pool: PgPoo
     let view = f.db.month_budget(user.id, march, time(now)).await.unwrap();
     assert_eq!(view.items.len(), 1);
     assert_eq!(view.unfinished.len(), 2);
-    f.db.carry_over(user.id, *moved, time(now)).await.unwrap();
+
+    // Each earlier month has its own part of the rent: 8,000 with 5,000 paid, then 3,000 with 1,000.
+    let late = f.pay(user, "1000").await;
+    f.link(user, "late", late, rent, "1000").await.unwrap();
+    let results = async |month| {
+        let past = f.db.past_month(user.id, month, time(now)).await.unwrap();
+        let rent = past.items.iter().find(|i| i.id == rent.id).unwrap();
+        let planned = rent.progress.planned.amount.clone();
+        let part = (planned, rent.progress.linked.clone(), rent.carried_over);
+        let totals = past.results().remove(&PESOS).unwrap();
+        (part, totals.planned_expenses, totals.paid)
+    };
+    // January also has 100 planned and paid. The excluded 70 are in no total.
+    let first = (money("8000"), money("5000"), true);
+    let january_results = (first, money("8100"), money("5100"));
+    assert_eq!(results(january()).await, january_results);
+    // February has its own rent of 8,000 too.
+    let second = (money("3000"), money("1000"), false);
+    let totals = (money("11000"), money("1000"));
+    assert_eq!(results(february).await, (second, totals.0, totals.1));
+
+    let moved = f.db.carry_over(user.id, *moved, time(now)).await.unwrap();
+    let second = (money("3000"), money("1000"), true);
+    let totals = (money("11000"), money("1000"));
+    assert_eq!(results(february).await, (second, totals.0, totals.1));
+    assert_eq!(results(january()).await, january_results);
+    // A payment made in March changes neither.
+    let last = f.pay(user, "2000").await;
+    f.link(user, "last", last, moved, "2000").await.unwrap();
+    assert_eq!(results(february).await.0.1, money("1000"));
+
+    let months = f.db.past_months(user.id, time(now)).await.unwrap();
+    assert_eq!(months, [february, january()]);
+    for (who, month) in [(user, march), (other, february)] {
+        let refused = f.db.past_month(who.id, month, time(now)).await;
+        assert_eq!(refused.unwrap_err(), Refused(PastMonthNotFound));
+    }
 }

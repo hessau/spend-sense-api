@@ -80,7 +80,7 @@ Run `./scripts/verify` at each step, and `./scripts/verify-full` at the end.
 
 - [x] Step 1 (December 28, 2026)
 - [x] Step 2 (December 28, 2026)
-- [ ] Step 3
+- [x] Step 3 (December 28, 2026)
 - [ ] Step 4
 
 ## Surprises & Discoveries

@@ -254,6 +254,33 @@ impl MonthBudget {
     }
 }
 
+/// An item as it counts in one earlier month.
+#[derive(Clone, Debug)]
+pub struct PastItem {
+    pub id: i64,
+    pub name: String,
+    pub category_id: i64,
+    pub expected_date: NaiveDate,
+    /// What was planned for that month and what was paid or received for it.
+    pub progress: ItemProgress,
+    /// What was left moved to a later month.
+    pub carried_over: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct PastMonth {
+    pub month: BudgetMonth,
+    pub items: Vec<PastItem>,
+    pub currency_codes: BTreeMap<i64, String>,
+}
+
+impl PastMonth {
+    pub fn results(&self) -> BTreeMap<i64, MonthResults> {
+        let items: Vec<_> = self.items.iter().map(|i| i.progress.clone()).collect();
+        month_results(&items)
+    }
+}
+
 /// How many months the outlook shows.
 pub const OUTLOOK_MONTHS: usize = 6;
 
@@ -297,6 +324,18 @@ pub trait BudgetStore: Send + Sync {
     ) -> Result<MonthBudget, BudgetError>;
     /// Never saves anything.
     async fn outlook(&self, owner: i64, now: DateTime<Utc>) -> Result<Outlook, BudgetError>;
+    /// The started months before the current one, newest first.
+    async fn past_months(
+        &self,
+        owner: i64,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<BudgetMonth>, BudgetError>;
+    async fn past_month(
+        &self,
+        owner: i64,
+        month: BudgetMonth,
+        now: DateTime<Utc>,
+    ) -> Result<PastMonth, BudgetError>;
     /// Repeating a request with its key returns the first answer.
     async fn start_month(
         &self,

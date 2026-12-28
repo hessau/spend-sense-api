@@ -62,6 +62,12 @@ Last verified: 2026-12-28
 - Card payments of a later month are the bills due by its end, less what earlier months already counted. Installments not billed yet are placed in the bill their date falls in, unless that bill exists, because its estimate has them.
 - The outlook leaves out later card purchases, one-time items and unfinished items. The reserve stays as it is today. Nothing is saved.
 
+## Earlier months
+
+- Any started month before the current one shows its items and totals: planned, and paid or received. Excluded items are listed and count in no total. Reading does not show balances or spending that was not planned.
+- An item that left the month counts with the plan and links it had then, also if it was removed later. An item that arrived counts with what was still left, and only with links added since. Each payment therefore counts in one month.
+- A payment linked late counts in the month where the item is.
+
 ## Several requests at once
 
 - One user's budget changes wait for each other, by locking their `app_user` row. Changing or deleting a transaction, and recording one for an item, take the same lock before any account lock.

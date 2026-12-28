@@ -26,8 +26,9 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/v1/budget-settings", get(settings).post(set_up))
         .route("/v1/budget-outlook", get(outlook))
-        .route("/v1/budgets", post(start_month))
+        .route("/v1/budgets", get(past_months).post(start_month))
         .route("/v1/budgets/{month}", get(month_budget))
+        .route("/v1/budgets/{month}/results", get(past_month))
         .route(
             "/v1/budgets/{month}/accounts/{accountId}",
             patch(set_account_role),
@@ -590,6 +591,94 @@ fn money(amount: &BigDecimal) -> String {
     amount.normalized().to_plain_string()
 }
 
+#[derive(Serialize, utoipa::ToSchema)]
+pub(crate) struct PastMonthResponse {
+    #[schema(example = "2026-12")]
+    month: String,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct ResultTotals {
+    currency_id: i64,
+    currency_code: String,
+    planned_income: String,
+    received_income: String,
+    planned_expenses: String,
+    paid_expenses: String,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct ResultItem {
+    id: i64,
+    /// income or expense
+    #[serde(rename = "type")]
+    kind: &'static str,
+    name: String,
+    category_id: i64,
+    currency_id: i64,
+    currency_code: String,
+    expected_date: String,
+    /// An item that is not included counts in no total.
+    included: bool,
+    /// unpaid, partially_paid or paid. For income, paid means received.
+    status: &'static str,
+    /// What was planned for this month. For an item carried over to it, what was still left then.
+    planned_amount: String,
+    /// What was paid or received for it in this month. Can be more than planned.
+    linked_amount: String,
+    /// What was left moved to a later month.
+    carried_over: bool,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+pub(crate) struct MonthResultsResponse {
+    #[schema(example = "2026-12")]
+    month: String,
+    /// One for each currency. Currencies are never added together.
+    totals: Vec<ResultTotals>,
+    items: Vec<ResultItem>,
+}
+
+impl From<PastMonth> for MonthResultsResponse {
+    fn from(past: PastMonth) -> Self {
+        let code = |id: &i64| past.currency_codes.get(id).cloned().unwrap_or_default();
+        let totals = past.results();
+        Self {
+            month: month_text(past.month),
+            totals: totals
+                .iter()
+                .map(|(id, results)| ResultTotals {
+                    currency_id: *id,
+                    currency_code: code(id),
+                    planned_income: money(&results.planned_income),
+                    received_income: money(&results.received),
+                    planned_expenses: money(&results.planned_expenses),
+                    paid_expenses: money(&results.paid),
+                })
+                .collect(),
+            items: past
+                .items
+                .iter()
+                .map(|item| (item, &item.progress.planned))
+                .map(|(item, planned)| ResultItem {
+                    id: item.id,
+                    kind: planned.kind.as_str(),
+                    name: item.name.clone(),
+                    category_id: item.category_id,
+                    currency_id: planned.currency_id,
+                    currency_code: code(&planned.currency_id),
+                    expected_date: item.expected_date.to_string(),
+                    included: planned.included,
+                    status: item.progress.status().as_str(),
+                    planned_amount: money(&planned.amount),
+                    linked_amount: money(&item.progress.linked),
+                    carried_over: item.carried_over,
+                })
+                .collect(),
+        }
+    }
+}
+
 fn outlook_months(outlook: &Outlook, months: &[MonthAhead]) -> Vec<OutlookMonth> {
     let codes = &outlook.current.currency_codes;
     let now = outlook.current.figures();
@@ -754,6 +843,12 @@ pub(crate) fn map_error(error: BudgetError, id: RequestId) -> ApiError {
         BudgetRefusal::ItemNotFound => {
             ApiError::new(StatusCode::NOT_FOUND, "not_found", "Item not found", id)
         }
+        BudgetRefusal::PastMonthNotFound => ApiError::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "No earlier month with a budget",
+            id,
+        ),
         BudgetRefusal::NothingToCarryOver => conflict(
             "budget_nothing_to_carry_over",
             "Only an unfinished item of an earlier month can be carried over",
@@ -944,6 +1039,52 @@ pub(crate) async fn month_budget(
     Ok(Json(DataEnvelope {
         data: budget.into(),
     }))
+}
+
+#[utoipa::path(get, path = "/v1/budgets", tag = "Budgets", security(("bearer_auth" = [])),
+    responses(
+        (status = 200, description = "The months before the current one that were started, newest first", body = DataEnvelope<Vec<PastMonthResponse>>),
+        (status = 401, description = "Bearer required", body = ErrorEnvelope),
+        (status = 403, description = "profile_required", body = ErrorEnvelope),
+        (status = 409, description = "budget_setup_required", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope)))]
+pub(crate) async fn past_months(
+    Extension(store): Store,
+    Extension(id): Extension<RequestId>,
+    Extension(profile): Extension<AuthenticatedProfile>,
+) -> Reply<Vec<PastMonthResponse>> {
+    let months = store
+        .past_months(profile.user.id, Utc::now())
+        .await
+        .map_err(|e| map_error(e, id))?;
+    let months = months.into_iter().map(month_text);
+    Ok(Json(DataEnvelope {
+        data: months.map(|month| PastMonthResponse { month }).collect(),
+    }))
+}
+
+#[utoipa::path(get, path = "/v1/budgets/{month}/results", tag = "Budgets", security(("bearer_auth" = [])),
+    params(("month" = String, Path, description = "A month before the current one, as YYYY-MM")),
+    responses(
+        (status = 200, description = "What was planned in an earlier month, and what was paid or received for it", body = DataEnvelope<MonthResultsResponse>),
+        (status = 400, description = "Invalid month", body = ErrorEnvelope),
+        (status = 401, description = "Bearer required", body = ErrorEnvelope),
+        (status = 403, description = "profile_required", body = ErrorEnvelope),
+        (status = 404, description = "It is not an earlier month, or it was never started", body = ErrorEnvelope),
+        (status = 409, description = "budget_setup_required", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope)))]
+pub(crate) async fn past_month(
+    Extension(store): Store,
+    Extension(id): Extension<RequestId>,
+    Extension(profile): Extension<AuthenticatedProfile>,
+    Path(month): Path<String>,
+) -> Reply<MonthResultsResponse> {
+    let month = path_month(&month, &id)?;
+    let past = store
+        .past_month(profile.user.id, month, Utc::now())
+        .await
+        .map_err(|e| map_error(e, id))?;
+    Ok(Json(DataEnvelope { data: past.into() }))
 }
 
 #[utoipa::path(get, path = "/v1/budget-outlook", tag = "Budgets", security(("bearer_auth" = [])),
@@ -1415,6 +1556,48 @@ pub(crate) mod tests {
                 currency_codes: BTreeMap::from([(1, "MXN".into())]),
             })
         }
+        async fn past_months(
+            &self,
+            owner: i64,
+            _: DateTime<Utc>,
+        ) -> Result<Vec<BudgetMonth>, BudgetError> {
+            assert_eq!(owner, 42);
+            Ok(["2026-12", "2026-10"]
+                .iter()
+                .filter_map(|m| parse_month(m))
+                .collect())
+        }
+        /// The phone of 30 with 12 paid, whose rest was carried over.
+        async fn past_month(
+            &self,
+            owner: i64,
+            month: BudgetMonth,
+            now: DateTime<Utc>,
+        ) -> Result<PastMonth, BudgetError> {
+            if !self.past_months(owner, now).await?.contains(&month) {
+                return Err(BudgetRefusal::PastMonthNotFound.into());
+            }
+            Ok(PastMonth {
+                month,
+                items: vec![PastItem {
+                    id: 6,
+                    name: "Phone".into(),
+                    category_id: 9,
+                    expected_date: "2026-12-20".parse().unwrap(),
+                    progress: ItemProgress {
+                        planned: PlannedItem {
+                            currency_id: 1,
+                            kind: ItemKind::Expense,
+                            amount: "30.00".parse().unwrap(),
+                            included: true,
+                        },
+                        linked: "12.5000".parse().unwrap(),
+                    },
+                    carried_over: true,
+                }],
+                currency_codes: BTreeMap::from([(1, "MXN".into())]),
+            })
+        }
         /// January, whose rent repeats, and an installment of 10 due in February.
         async fn outlook(&self, owner: i64, now: DateTime<Utc>) -> Result<Outlook, BudgetError> {
             let current = self.month_budget(owner, january(), now).await?;
@@ -1716,6 +1899,32 @@ pub(crate) mod tests {
             json!([{"type": "income", "name": "Salary", "currency_id": 1, "currency_code": "MXN",
                 "amount": "700", "expected_date": "2027-03-31"}])
         );
+    }
+
+    #[tokio::test]
+    async fn earlier_months_are_listed_and_show_their_results() {
+        let (status, body) = request("GET", "/v1/budgets", Value::Null).await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            body["data"],
+            json!([{"month": "2026-12"}, {"month": "2026-10"}])
+        );
+        let (status, body) = request("GET", "/v1/budgets/2026-12/results", Value::Null).await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            body["data"],
+            json!({"month": "2026-12",
+                "totals": [{"currency_id": 1, "currency_code": "MXN", "planned_income": "0",
+                    "received_income": "0", "planned_expenses": "30", "paid_expenses": "12.5"}],
+                "items": [{"id": 6, "type": "expense", "name": "Phone", "category_id": 9,
+                    "currency_id": 1, "currency_code": "MXN", "expected_date": "2026-12-20",
+                    "included": true, "status": "partially_paid", "planned_amount": "30",
+                    "linked_amount": "12.5", "carried_over": true}]})
+        );
+        for (month, status) in [("2026-11", 404), ("2027-01", 404), ("2026-1", 400)] {
+            let uri = format!("/v1/budgets/{month}/results");
+            assert_eq!(request("GET", &uri, Value::Null).await.0, status, "{month}");
+        }
     }
 
     #[tokio::test]

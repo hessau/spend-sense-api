@@ -72,6 +72,8 @@ pub enum BudgetRefusal {
     MonthNotStarted,
     /// Missing, another user's, or an account that cannot have a role.
     AccountNotFound,
+    /// Not a month before the current one that was started.
+    PastMonthNotFound,
     /// These accounts have no role yet, so the month cannot start.
     RolesRequired(Vec<i64>),
     /// Missing, removed or another user's.
