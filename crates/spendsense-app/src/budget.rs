@@ -154,7 +154,11 @@ impl MonthBudget {
         let items: Vec<_> = self
             .items
             .iter()
-            .map(|i| i.fields.planned.clone())
+            .map(|item| ItemProgress {
+                planned: item.fields.planned.clone(),
+                // Links are read together with their storage.
+                linked: BigDecimal::default(),
+            })
             .collect();
         let cards: Vec<_> = self.cards.iter().map(|card| card.bills.clone()).collect();
         month_figures(self.month, &balances, &items, &cards)
