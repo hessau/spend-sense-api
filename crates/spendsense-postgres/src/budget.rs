@@ -329,12 +329,8 @@ fn budget_item(r: ItemRow, links: Vec<ItemLink>) -> Result<BudgetItem, BudgetErr
 }
 
 fn repeat_day(day: i16) -> Result<RepeatDay, BudgetError> {
-    let day = u32::try_from(day).map_err(storage)?;
+    let day = u8::try_from(day).map_err(storage)?;
     RepeatDay::from_day(day).ok_or(BudgetError::Storage)
-}
-
-fn saved_day(day: RepeatDay) -> Result<i16, BudgetError> {
-    i16::try_from(day.day()).map_err(storage)
 }
 
 /// What `month` gets from the last month that was started before it.
@@ -380,7 +376,7 @@ async fn insert_item(
     .bind(fields.planned.kind.as_str())
     .bind(fields.planned.amount)
     .bind(fields.planned.included)
-    .bind(fields.repeats_on.map(saved_day).transpose()?)
+    .bind(fields.repeats_on.map(|day| i16::from(day.day())))
     .fetch_one(&mut **tx)
     .await
     .map_err(storage)?;
@@ -876,7 +872,7 @@ impl BudgetStore for Postgres {
         .bind(fields.planned.kind.as_str())
         .bind(fields.planned.amount)
         .bind(fields.planned.included)
-        .bind(fields.repeats_on.map(saved_day).transpose()?)
+        .bind(fields.repeats_on.map(|day| i16::from(day.day())))
         .fetch_one(&mut *tx)
         .await
         .map_err(storage)?;
