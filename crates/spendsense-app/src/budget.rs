@@ -295,6 +295,16 @@ pub struct Outlook {
 }
 
 impl Outlook {
+    /// A card has a bill to close. Its newer purchases are in no bill, so they are missing here.
+    pub fn closing_pending(&self) -> bool {
+        self.current.cards.iter().any(|card| card.closing_pending)
+    }
+
+    /// Some account has no role yet, so its money is not counted.
+    pub fn roles_missing(&self) -> bool {
+        self.current.accounts.iter().any(|a| a.role.is_none())
+    }
+
     pub fn months(&self, count: usize) -> Vec<MonthAhead> {
         months_ahead(
             self.current.month,

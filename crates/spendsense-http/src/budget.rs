@@ -480,6 +480,10 @@ struct OutlookMonth {
 
 #[derive(Serialize, utoipa::ToSchema)]
 pub(crate) struct OutlookResponse {
+    /// A card has a bill to close, so its newer purchases are missing from every month.
+    closing_pending: bool,
+    /// Some account has no role in this month yet, so its money is not counted.
+    roles_missing: bool,
     /// The months after the current one, in order.
     months: Vec<OutlookMonth>,
 }
@@ -1199,7 +1203,11 @@ pub(crate) async fn outlook(
         .map_err(|e| map_error(e, id))?;
     let months = outlook_months(&outlook, &outlook.months(OUTLOOK_MONTHS));
     Ok(Json(DataEnvelope {
-        data: OutlookResponse { months },
+        data: OutlookResponse {
+            closing_pending: outlook.closing_pending(),
+            roles_missing: outlook.roles_missing(),
+            months,
+        },
     }))
 }
 
@@ -2110,6 +2118,8 @@ pub(crate) mod tests {
     async fn the_outlook_shows_six_months_with_their_health() {
         let (status, body) = request("GET", "/v1/budget-outlook", Value::Null).await;
         assert_eq!(status, 200);
+        assert_eq!(body["data"]["closing_pending"], true);
+        assert_eq!(body["data"]["roles_missing"], false);
         let months = body["data"]["months"].as_array().unwrap();
         assert_eq!(months.len(), 6);
         let figures = |payments: &str, left: &str| {
