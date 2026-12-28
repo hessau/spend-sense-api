@@ -66,7 +66,7 @@ Last verified: 2026-12-28
 ## Earlier months
 
 - Any started month before the current one shows its items and totals: planned, and paid or received. Excluded items are listed and count in no total. Reading does not show balances or spending that was not planned.
-- An item that left the month counts with the plan and links it had then, also if it was removed later. An item that arrived counts with what was still left, and only with links added since. Each payment therefore counts in one month.
+- An item that left the month counts with the plan it had then and the links made until then, also if the item was removed later. A link that is removed counts in no month. An item that arrived counts with what was still left, and only with links added since. Each payment therefore counts in one month.
 - A payment linked late counts in the month where the item is.
 
 ## Several requests at once

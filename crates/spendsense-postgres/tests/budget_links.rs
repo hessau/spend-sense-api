@@ -788,6 +788,49 @@ async fn an_unfinished_item_moves_to_the_new_month_with_its_payments(pool: PgPoo
     f.link(user, "last", last, moved, "2000").await.unwrap();
     assert_eq!(results(february).await.0.1, money("1000"));
 
+    // January's payment was for another item. Unlinked, it counts for the rent in no month.
+    let wrong = f.db.transaction_links(user.id, payment).await.unwrap();
+    let wrong = wrong.links.iter().find(|l| l.item_id == rent.id).unwrap();
+    f.db.remove_link(user.id, wrong.id).await.unwrap();
+    assert_eq!(
+        results(january()).await,
+        (
+            (money("8000"), money("0"), true),
+            money("8100"),
+            money("100")
+        )
+    );
+    let second = (money("8000"), money("1000"), true);
+    assert_eq!(results(february).await.0, second);
+    // Editing the item now does not change what January planned.
+    let view = f.db.month_budget(user.id, march, time(now)).await.unwrap();
+    let item = view.items.iter().find(|i| i.id == rent.id).unwrap();
+    let rename = ItemPatch {
+        name: Some("Other".into()),
+        ..Default::default()
+    };
+    let saved = SavedItem {
+        id: item.id,
+        version: item.version,
+    };
+    f.db.change_item(user.id, saved, rename, time(now))
+        .await
+        .unwrap();
+    let past = f.db.past_month(user.id, january(), time(now));
+    assert!(past.await.unwrap().items.iter().all(|i| i.name != "Other"));
+
+    // Paying February's own rent late takes it off the list.
+    let own = &view.unfinished[0];
+    assert_eq!(view.unfinished.len(), 1);
+    let own = SavedItem {
+        id: own.id,
+        version: own.version,
+    };
+    let payment = f.pay(user, "8000").await;
+    f.link(user, "own", payment, own, "8000").await.unwrap();
+    let view = f.db.month_budget(user.id, march, time(now)).await.unwrap();
+    assert!(view.unfinished.is_empty());
+
     let months = f.db.past_months(user.id, time(now)).await.unwrap();
     assert_eq!(months, [february, january()]);
     for (who, month) in [(user, march), (other, february)] {
