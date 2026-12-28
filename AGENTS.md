@@ -32,6 +32,8 @@ Rust API with PostgreSQL for a personal finance app. The frontend is a separate 
 - Changing the checks themselves: workflows, lint settings, `scripts/` or `.githooks/`
 - Refactoring that was not part of the agreed work
 
+Exception: in a run the owner started with `/work-unattended`, do not stop for this list or for "Stop and ask" below. Take the simplest option an agreed task needs, record it in the run's decision log for the owner to audit, and leave the PR unmerged. Weakening a test or the checks is never allowed this way.
+
 ## Checks
 
 Run `./scripts/verify`. It checks typos, formatting, Clippy and the tests that need no database, and says how to fix what failed. It also runs before every push; never skip it with `git push --no-verify`. In a new clone, run `./scripts/setup-hooks` once.
