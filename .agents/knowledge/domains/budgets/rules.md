@@ -1,6 +1,6 @@
 # Budget rules
 
-Last verified: 2026-12-27
+Last verified: 2026-12-28
 
 ## The current month
 
@@ -25,9 +25,19 @@ Last verified: 2026-12-27
 - An item has its own version. Changing or removing it needs that version, and changing it does not affect the month's.
 - Removing an item keeps its row. Removing it again succeeds; changing it answers "not found".
 
+## Links
+
+- A link says how much of one transaction belongs to one item. It never moves money.
+- Income can be linked to planned income and an expense to a planned expense, in the same currency and of the same user. Transfers and adjustments cannot, which includes opening balances. The date and the category do not matter.
+- A link is above zero. A transaction's links never add up to more than its amount, and it has at most one with each item. An item can receive more than planned.
+- Links are added only to items of the current month, and removed in any month. Removing one again succeeds.
+- A linked item keeps its type and currency; everything else can change. Removing an item keeps its links, which still use up the transaction.
+- An item is unpaid with nothing linked, partially paid below the plan, and paid from the plan up. What is left never goes below zero.
+- The part linked to purchases on a credit card is known apart, because the card's bill asks for that money.
+
 ## What a month shows
 
-- Figures are separate for each currency: available now, reserve, income expected, planned expenses, card payments due, remaining commitments and projected money left. Their formulas are in the rules file.
+- Figures are separate for each currency: available now, reserve, income expected, planned expenses, unpaid expenses, card payments due, remaining commitments and projected money left. Their formulas are in the rules file. Income expected and unpaid expenses are what links have left; planned expenses is the full plan.
 - Balances are the current ones, counted as on the dashboard: active accounts and active currencies only.
 - **Card payments due** counts closed bills that are not fully paid and the open bill, when due this month or earlier. Payments not assigned to a bill are taken off, never below zero. Inactive cards count, because their bills must still be paid; closed cards do not.
 - A bill can be past its closing date and still open. The next bill does not exist until the user closes it, so newer purchases are missing from what is due. `closing_pending` marks this.
@@ -38,6 +48,7 @@ Last verified: 2026-12-27
 
 - One user's budget changes wait for each other, by locking their `app_user` row.
 - Changing a role needs the month's current version, and adds one to it. Of two changes from the same version, the second is refused.
-- Sending the same setup, start or new item again with its key returns the first answer, also after later changes. The same key with other content is refused. A refused request leaves its key free.
+- Of two links that need the same money, the second is refused.
+- Sending the same setup, start, new item or new link again with its key returns the first answer, also after later changes. The same key with other content is refused. A refused request leaves its key free.
 
-Sources: [rules](../../../../crates/spendsense-domain/src/budget.rs), [types and interface](../../../../crates/spendsense-app/src/budget.rs), [adapter](../../../../crates/spendsense-postgres/src/budget.rs), [card bills](../../../../crates/spendsense-postgres/src/credit_card.rs), [balances](../../../../crates/spendsense-postgres/src/dashboard.rs), [database tests](../../../../crates/spendsense-postgres/tests/budget_months.rs), [tables](../../data/tables/budget.md).
+Sources: [rules](../../../../crates/spendsense-domain/src/budget.rs), [types and interface](../../../../crates/spendsense-app/src/budget.rs), [adapter](../../../../crates/spendsense-postgres/src/budget.rs), [card bills](../../../../crates/spendsense-postgres/src/credit_card.rs), [balances](../../../../crates/spendsense-postgres/src/dashboard.rs), [database tests](../../../../crates/spendsense-postgres/tests/budget_months.rs), [link tests](../../../../crates/spendsense-postgres/tests/budget_links.rs), [tables](../../data/tables/budget.md).
