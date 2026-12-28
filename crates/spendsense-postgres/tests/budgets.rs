@@ -179,6 +179,14 @@ async fn a_category_with_planned_items_keeps_its_type(pool: PgPool) {
         categories.update(f.user, pets.id, None, to_income).await,
         Err(CategoryError::Referenced)
     );
+    // So does one that only an earlier month still has.
+    f.accepts("INSERT INTO budget_item_past_month(budget_item_id,budget_month_id,name,kind,category_id,currency_id,expected_date,amount)
+         SELECT id,budget_month_id,name,kind,category_id,currency_id,expected_date,amount FROM budget_item").await;
+    f.accepts("UPDATE budget_item SET category_id=:food").await;
+    assert_eq!(
+        categories.update(f.user, pets.id, None, to_income).await,
+        Err(CategoryError::Referenced)
+    );
     let renamed = categories
         .update(f.user, pets.id, Some("Animals"), None)
         .await
