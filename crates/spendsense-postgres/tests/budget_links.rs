@@ -740,14 +740,15 @@ async fn an_unfinished_item_moves_to_the_new_month_with_its_payments(pool: PgPoo
     assert_eq!(item.fields.repeats_on, None);
     assert_eq!(carry(user, *moved).await, Err(Refused(NothingToCarryOver)));
     // January keeps the item as it was.
-    let kept: (BigDecimal, BigDecimal, String) = sqlx::query_as(
-        "SELECT p.amount,p.linked_amount,p.expected_date::text FROM budget_item_past_month p
+    let kept: (String, BigDecimal, String) = sqlx::query_as(
+        "SELECT p.name,p.amount,p.expected_date::text FROM budget_item_past_month p
          JOIN budget_month m ON m.id=p.budget_month_id WHERE m.month='2025-01-01'",
     )
     .fetch_one(&f.pool)
     .await
     .unwrap();
-    assert_eq!(kept, (money("8000"), money("5000"), "2025-01-05".into()));
+    assert_eq!((kept.1, kept.2), (money("8000"), "2025-01-05".into()));
+    assert_eq!(kept.0, item.fields.name);
 
     // It repeats once, and what February leaves can move again.
     let march = BudgetMonth::containing("2025-03-01".parse().unwrap()).unwrap();
