@@ -79,7 +79,7 @@ Run `./scripts/verify` at each step, and `./scripts/verify-full` at the end.
 ## Progress
 
 - [x] Step 1 (December 28, 2026)
-- [ ] Step 2
+- [x] Step 2 (December 28, 2026)
 - [ ] Step 3
 - [ ] Step 4
 

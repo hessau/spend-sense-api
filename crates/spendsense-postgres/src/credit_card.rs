@@ -117,6 +117,50 @@ pub(crate) async fn unassigned_payments(
 }
 
 /// The user's open bills and the closed ones that are not fully paid.
+/// The bills that the installments not billed yet will be in, by period. One of them can be the
+/// open bill, whose estimate already contains its installments.
+pub(crate) async fn installment_bills(
+    tx: &mut Transaction<'_, Pg>,
+    owner: i64,
+    account_id: i64,
+    currency_id: i64,
+) -> Result<Vec<ForecastBill>, CardError> {
+    let settings = read_settings(tx, owner, account_id).await?;
+    let scheduled: Vec<(chrono::NaiveDate, BigDecimal, i64)> = sqlx::query_as(
+        "SELECT i.scheduled_billing_date,sum(i.principal_amount),count(*)
+        FROM installment i JOIN installment_plan ip ON ip.id=i.installment_plan_id JOIN financial_transaction ft ON ft.id=ip.purchase_transaction_id
+        WHERE ft.account_id=$1 AND ft.currency_id=$2
+        AND NOT EXISTS(SELECT 1 FROM credit_card_statement_item bi WHERE bi.installment_id=i.id)
+        GROUP BY i.scheduled_billing_date ORDER BY i.scheduled_billing_date")
+        .bind(account_id).bind(currency_id).fetch_all(&mut **tx).await.map_err(storage)?;
+    let statements: HashMap<chrono::NaiveDate, i64> = sqlx::query_as(
+        "SELECT period_start,id FROM credit_card_statement WHERE account_id=$1 AND currency_id=$2",
+    )
+    .bind(account_id)
+    .bind(currency_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(storage)?
+    .into_iter()
+    .collect();
+    // Two dates of the same period share a bill. A later period never has an earlier due date.
+    let mut bills: BTreeMap<chrono::NaiveDate, ForecastBill> = BTreeMap::new();
+    for (date, principal, count) in scheduled {
+        let period = BillingPeriod::containing(date, settings.closing_day, &settings.due_rule)?;
+        let bill = bills
+            .entry(period.period_start)
+            .or_insert_with(|| ForecastBill {
+                statement_id: statements.get(&period.period_start).copied(),
+                period,
+                scheduled_principal: 0.into(),
+                installment_count: 0,
+            });
+        bill.scheduled_principal += principal;
+        bill.installment_count += count;
+    }
+    Ok(bills.into_values().collect())
+}
+
 pub(crate) async fn unpaid_statements(
     tx: &mut Transaction<'_, Pg>,
     owner: i64,
@@ -239,40 +283,9 @@ impl CardStore for Postgres {
         let end = from
             .checked_add_months(chrono::Months::new(u32::from(input.months)))
             .ok_or(CardError::InvalidInput)?;
-        let settings = read_settings(&mut tx, owner, input.account_id).await?;
-        let scheduled: Vec<(chrono::NaiveDate, BigDecimal, i64)> = sqlx::query_as(
-            "SELECT i.scheduled_billing_date,sum(i.principal_amount),count(*)
-            FROM installment i JOIN installment_plan ip ON ip.id=i.installment_plan_id JOIN financial_transaction ft ON ft.id=ip.purchase_transaction_id
-            WHERE ft.account_id=$1 AND ft.currency_id=$2
-            AND NOT EXISTS(SELECT 1 FROM credit_card_statement_item bi WHERE bi.installment_id=i.id)
-            GROUP BY i.scheduled_billing_date ORDER BY i.scheduled_billing_date")
-            .bind(input.account_id).bind(context.currency_id).fetch_all(&mut *tx).await.map_err(storage)?;
-        let statements: HashMap<chrono::NaiveDate, i64> = sqlx::query_as(
-            "SELECT period_start,id FROM credit_card_statement WHERE account_id=$1 AND currency_id=$2",
-        )
-        .bind(input.account_id)
-        .bind(context.currency_id)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(storage)?
-        .into_iter()
-        .collect();
-        // Two dates of the same period share a bill. A later period never has an earlier due date.
-        let mut bills: BTreeMap<chrono::NaiveDate, ForecastBill> = BTreeMap::new();
-        for (date, principal, count) in scheduled {
-            let period = BillingPeriod::containing(date, settings.closing_day, &settings.due_rule)?;
-            let bill = bills
-                .entry(period.period_start)
-                .or_insert_with(|| ForecastBill {
-                    statement_id: statements.get(&period.period_start).copied(),
-                    period,
-                    scheduled_principal: 0.into(),
-                    installment_count: 0,
-                });
-            bill.scheduled_principal += principal;
-            bill.installment_count += count;
-        }
-        let has_more = bills.values().any(|bill| bill.period.due_date >= end);
+        let bills =
+            installment_bills(&mut tx, owner, input.account_id, context.currency_id).await?;
+        let has_more = bills.iter().any(|bill| bill.period.due_date >= end);
         let mut items = Vec::with_capacity(input.months as usize);
         for n in 0..input.months {
             items.push(ForecastMonth {
@@ -284,7 +297,7 @@ impl CardStore for Postgres {
                 bills: vec![],
             });
         }
-        for bill in bills.into_values() {
+        for bill in bills {
             let due_date = bill.period.due_date;
             if due_date < from || due_date >= end {
                 continue;

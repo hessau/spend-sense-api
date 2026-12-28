@@ -254,6 +254,31 @@ impl MonthBudget {
     }
 }
 
+/// How many months the outlook shows.
+pub const OUTLOOK_MONTHS: usize = 6;
+
+/// What the months after the current one are made of, read at one point in time.
+#[derive(Clone, Debug)]
+pub struct Outlook {
+    pub current: MonthBudget,
+    /// One copy of each item that repeats, also when this month's is excluded.
+    pub repeating: Vec<PlannedItem>,
+    /// The bills of `current`, and those that later installments will be in.
+    pub cards: Vec<CardBills>,
+}
+
+impl Outlook {
+    pub fn months(&self, count: usize) -> Vec<MonthAhead> {
+        months_ahead(
+            self.current.month,
+            &self.current.figures(),
+            &self.repeating,
+            &self.cards,
+            count,
+        )
+    }
+}
+
 /// `now` decides which month is current, in the user's saved time zone.
 #[async_trait]
 pub trait BudgetStore: Send + Sync {
@@ -270,6 +295,8 @@ pub trait BudgetStore: Send + Sync {
         month: BudgetMonth,
         now: DateTime<Utc>,
     ) -> Result<MonthBudget, BudgetError>;
+    /// Never saves anything.
+    async fn outlook(&self, owner: i64, now: DateTime<Utc>) -> Result<Outlook, BudgetError>;
     /// Repeating a request with its key returns the first answer.
     async fn start_month(
         &self,

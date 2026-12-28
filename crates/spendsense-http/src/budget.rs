@@ -25,6 +25,7 @@ type Created<T> = Result<(StatusCode, Json<DataEnvelope<T>>), ApiError>;
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/v1/budget-settings", get(settings).post(set_up))
+        .route("/v1/budget-outlook", get(outlook))
         .route("/v1/budgets", post(start_month))
         .route("/v1/budgets/{month}", get(month_budget))
         .route(
@@ -409,6 +410,38 @@ struct BudgetFigures {
     remaining_commitments: String,
     /// available_now + income_expected - remaining_commitments. Can be negative.
     projected_money_left: String,
+    /// covered: projected_money_left is not negative. needs_reserve: it is, but the reserve covers
+    /// it. short: it is even with the reserve.
+    #[schema(pattern = "^(covered|needs_reserve|short)$")]
+    health: &'static str,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct OutlookFigures {
+    currency_id: i64,
+    currency_code: String,
+    income: String,
+    expenses: String,
+    card_payments: String,
+    /// What the month before leaves, plus income, minus expenses and card_payments. Can be negative.
+    money_left: String,
+    /// As in the current month's figures, with today's reserve.
+    #[schema(pattern = "^(covered|needs_reserve|short)$")]
+    health: &'static str,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct OutlookMonth {
+    #[schema(example = "2027-02")]
+    month: String,
+    /// One for each currency. Currencies are never added together.
+    figures: Vec<OutlookFigures>,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+pub(crate) struct OutlookResponse {
+    /// The months after the current one, in order.
+    months: Vec<OutlookMonth>,
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -557,6 +590,31 @@ fn money(amount: &BigDecimal) -> String {
     amount.normalized().to_plain_string()
 }
 
+fn outlook_months(outlook: &Outlook, months: &[MonthAhead]) -> Vec<OutlookMonth> {
+    let codes = &outlook.current.currency_codes;
+    let now = outlook.current.figures();
+    let reserve = |id| now.get(id).map(|f| f.reserve.clone()).unwrap_or_default();
+    months
+        .iter()
+        .map(|ahead| OutlookMonth {
+            month: month_text(ahead.month),
+            figures: ahead
+                .figures
+                .iter()
+                .map(|(id, figures)| OutlookFigures {
+                    currency_id: *id,
+                    currency_code: codes.get(id).cloned().unwrap_or_default(),
+                    income: money(&figures.income),
+                    expenses: money(&figures.expenses),
+                    card_payments: money(&figures.card_payments),
+                    money_left: money(&figures.money_left),
+                    health: Health::of(&figures.money_left, &reserve(id)).as_str(),
+                })
+                .collect(),
+        })
+        .collect()
+}
+
 impl From<MonthBudget> for MonthBudgetResponse {
     fn from(budget: MonthBudget) -> Self {
         let code = |id: &i64| budget.currency_codes.get(id).cloned().unwrap_or_default();
@@ -610,6 +668,7 @@ impl From<MonthBudget> for MonthBudgetResponse {
                     card_payments_due: money(&figures.card_payments_due),
                     remaining_commitments: money(&figures.remaining_commitments()),
                     projected_money_left: money(&figures.projected_money_left()),
+                    health: figures.health().as_str(),
                 })
                 .collect(),
             accounts: budget
@@ -884,6 +943,28 @@ pub(crate) async fn month_budget(
         .map_err(|e| map_error(e, id))?;
     Ok(Json(DataEnvelope {
         data: budget.into(),
+    }))
+}
+
+#[utoipa::path(get, path = "/v1/budget-outlook", tag = "Budgets", security(("bearer_auth" = [])),
+    responses(
+        (status = 200, description = "The six months after the current one: repeating items and the card payments already known, with their installments. Later card purchases are not in it. Reading never saves.", body = DataEnvelope<OutlookResponse>),
+        (status = 401, description = "Bearer required", body = ErrorEnvelope),
+        (status = 403, description = "profile_required", body = ErrorEnvelope),
+        (status = 409, description = "budget_setup_required", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope)))]
+pub(crate) async fn outlook(
+    Extension(store): Store,
+    Extension(id): Extension<RequestId>,
+    Extension(profile): Extension<AuthenticatedProfile>,
+) -> Reply<OutlookResponse> {
+    let outlook = store
+        .outlook(profile.user.id, Utc::now())
+        .await
+        .map_err(|e| map_error(e, id))?;
+    let months = outlook_months(&outlook, &outlook.months(OUTLOOK_MONTHS));
+    Ok(Json(DataEnvelope {
+        data: OutlookResponse { months },
     }))
 }
 
@@ -1334,6 +1415,20 @@ pub(crate) mod tests {
                 currency_codes: BTreeMap::from([(1, "MXN".into())]),
             })
         }
+        /// January, whose rent repeats, and an installment of 10 due in February.
+        async fn outlook(&self, owner: i64, now: DateTime<Utc>) -> Result<Outlook, BudgetError> {
+            let current = self.month_budget(owner, january(), now).await?;
+            let mut bills = current.cards[0].bills.clone();
+            bills.bills.push(CardBill {
+                due_date: "2027-02-20".parse().unwrap(),
+                amount: 10.into(),
+            });
+            Ok(Outlook {
+                repeating: vec![current.items[0].fields.planned.clone()],
+                cards: vec![bills],
+                current,
+            })
+        }
         async fn start_month(
             &self,
             owner: i64,
@@ -1579,7 +1674,7 @@ pub(crate) mod tests {
                     "currency_id": 1, "currency_code": "MXN", "available_now": "100.5", "reserve": "0",
                     "income_expected": "0", "planned_expenses": "40", "unpaid_expenses": "20",
                     "card_payments_due": "120", "remaining_commitments": "140",
-                    "projected_money_left": "-39.5"
+                    "projected_money_left": "-39.5", "health": "short"
                 }],
                 "accounts": [{"account_id": 7, "name": "Bank", "role": "available",
                     "balances": [{"currency_id": 1, "currency_code": "MXN", "balance": "100.5"}]}],
@@ -1621,6 +1716,22 @@ pub(crate) mod tests {
             json!([{"type": "income", "name": "Salary", "currency_id": 1, "currency_code": "MXN",
                 "amount": "700", "expected_date": "2027-03-31"}])
         );
+    }
+
+    #[tokio::test]
+    async fn the_outlook_shows_six_months_with_their_health() {
+        let (status, body) = request("GET", "/v1/budget-outlook", Value::Null).await;
+        assert_eq!(status, 200);
+        let months = body["data"]["months"].as_array().unwrap();
+        assert_eq!(months.len(), 6);
+        let figures = |payments: &str, left: &str| {
+            json!([{"currency_id": 1, "currency_code": "MXN", "income": "0", "expenses": "40",
+                "card_payments": payments, "money_left": left, "health": "short"}])
+        };
+        let first = json!({"month": "2027-02", "figures": figures("10", "-89.5")});
+        assert_eq!(months[0], first);
+        let second = json!({"month": "2027-03", "figures": figures("0", "-129.5")});
+        assert_eq!(months[1], second);
     }
 
     #[tokio::test]

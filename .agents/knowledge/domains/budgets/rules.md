@@ -55,6 +55,13 @@ Last verified: 2026-12-28
 - Before the month starts, the same view is a forecast: last month's roles, no items, no version. It lists and counts the repeating items that starting will add. Reading never saves anything.
 - Everything is read at one point in time, so the figures always match the lists below them.
 
+## Health and the months ahead
+
+- A currency is covered when its projected money left is zero or more, needs the reserve when only the reserve makes it so, and is short otherwise.
+- The outlook starts from the current month's projected money left. Each later month adds repeating income and takes off repeating expenses and card payments. An item repeats there also when this month's is excluded.
+- Card payments of a later month are the bills due by its end, less what earlier months already counted. Installments not billed yet are placed in the bill their date falls in, unless that bill exists, because its estimate has them.
+- The outlook leaves out later card purchases, one-time items and unfinished items. The reserve stays as it is today. Nothing is saved.
+
 ## Several requests at once
 
 - One user's budget changes wait for each other, by locking their `app_user` row. Changing or deleting a transaction, and recording one for an item, take the same lock before any account lock.

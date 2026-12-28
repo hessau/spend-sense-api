@@ -863,3 +863,60 @@ async fn a_new_month_starts_with_copies_of_the_repeating_items(pool: PgPool) {
     let january = f.view(user, "2027-01-10").await;
     assert_eq!(january.items.len(), 3);
 }
+
+#[sqlx::test(migrations = false)]
+async fn the_outlook_counts_repeating_items_and_each_installment_once(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let user = f.user("alice").await;
+    let now = time("2025-01-16T18:00:00Z");
+    let read = async |user| f.db.outlook(user, now).await;
+    assert_eq!(read(user).await.unwrap_err(), Refused(SetupRequired));
+    let bank = f.account(user, 2, 5_000).await;
+    let card = f.card(user).await;
+    let roles = [(bank, Available)];
+    let started = f.start(user, "k", setup(), &roles, "2025-01-16T18:00:00Z");
+    let january = started.await.unwrap().month;
+    // The open bill closes on January 20 and is due on February 9; the others a month apart.
+    f.spend(user, card, 2, 3_000, Some(3)).await;
+    let mut salary = rent(f.category(user, "income").await);
+    salary.planned.kind = ItemKind::Income;
+    salary.planned.currency_id = 2;
+    salary.expected_date = "2025-01-31".parse().unwrap();
+    salary.repeats_on = RepeatDay::from_day(31);
+    // Excluding this month's skips one month only.
+    salary.planned.included = false;
+    f.db.add_item(user, "salary", january, salary, now)
+        .await
+        .unwrap();
+    let rows = f.saved_rows().await;
+    let outlook = read(user).await.unwrap();
+    assert_eq!(f.saved_rows().await, rows, "reading saved something");
+    let shown: Vec<_> = outlook
+        .months(4)
+        .iter()
+        .map(|ahead| {
+            let f = &ahead.figures[&2];
+            let day = ahead.month.first_day().to_string();
+            (day, f.card_payments.clone(), f.money_left.clone())
+        })
+        .collect();
+    let month = |day: &str, payment, left| (day.to_owned(), money(payment), money(left));
+    assert_eq!(
+        shown,
+        [
+            month("2025-02-01", 1_000, 4_040),
+            month("2025-03-01", 1_000, 3_080),
+            month("2025-04-01", 1_000, 2_120),
+            month("2025-05-01", 0, 2_160)
+        ]
+    );
+    // A month that has not started counts its copies once.
+    let february = time("2025-02-01T18:00:00Z");
+    let forecast = f.db.outlook(user, february).await.unwrap();
+    let march = &forecast.months(1)[0].figures[&2];
+    assert_eq!(
+        (&march.income, &march.card_payments),
+        (&money(40), &money(1_000))
+    );
+    assert_eq!(march.money_left, money(3_080));
+}
