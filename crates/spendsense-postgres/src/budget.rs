@@ -846,6 +846,17 @@ impl BudgetStore for Postgres {
         })
     }
 
+    async fn currency_places(&self, currency_id: i64) -> Result<i16, BudgetError> {
+        let places: Option<i16> = sqlx::query_scalar(
+            "SELECT decimal_places FROM currency WHERE id=$1 AND deleted_at IS NULL",
+        )
+        .bind(currency_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(storage)?;
+        places.ok_or(BudgetError::InvalidInput)
+    }
+
     async fn past_months(
         &self,
         owner: i64,

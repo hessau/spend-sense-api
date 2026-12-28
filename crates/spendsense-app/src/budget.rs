@@ -1,5 +1,5 @@
 //! One month's budget: its settings, its account roles, and everything its figures are made of.
-use crate::{account::normalize_text, transaction::validate_amount};
+use crate::{account::normalize_text, credit_card::split_principal, transaction::validate_amount};
 use async_trait::async_trait;
 use bigdecimal::BigDecimal;
 use chrono::{DateTime, NaiveDate, Utc};
@@ -306,6 +306,84 @@ impl Outlook {
     }
 }
 
+/// What a purchase would cost and when it would be paid.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PurchasePlan {
+    pub currency_id: i64,
+    pub amount: BigDecimal,
+    pub first_payment: BudgetMonth,
+    /// One each month.
+    pub payment_count: u16,
+}
+
+impl PurchasePlan {
+    /// Divides the amount as card installments are.
+    fn purchase(self, decimal_places: i16) -> Result<Purchase, BudgetError> {
+        let payments = match self.payment_count {
+            1 => validate_amount(&self.amount, decimal_places)
+                .map(|()| vec![self.amount])
+                .ok(),
+            2..=Purchase::MAX_PAYMENTS => {
+                split_principal(&self.amount, self.payment_count, decimal_places).ok()
+            }
+            _ => None,
+        };
+        Ok(Purchase {
+            currency_id: self.currency_id,
+            first_payment: self.first_payment,
+            payments: payments.ok_or(BudgetError::InvalidInput)?,
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PurchasePreview {
+    pub currency_id: i64,
+    pub currency_code: String,
+    pub reserve: BigDecimal,
+    pub months: Vec<PurchaseMonth>,
+}
+
+impl PurchasePreview {
+    pub fn health_with(&self) -> Health {
+        worst_health(self.months.iter().map(|m| &m.left_with), &self.reserve)
+    }
+
+    pub fn health_without(&self) -> Health {
+        worst_health(self.months.iter().map(|m| &m.left_without), &self.reserve)
+    }
+}
+
+/// From the current month until the last payment, or as far as the outlook if that is later.
+/// Saves nothing.
+pub async fn preview_purchase(
+    store: &dyn BudgetStore,
+    owner: i64,
+    plan: PurchasePlan,
+    now: DateTime<Utc>,
+) -> Result<PurchasePreview, BudgetError> {
+    let places = store.currency_places(plan.currency_id).await?;
+    let purchase = plan.purchase(places)?;
+    let outlook = store.outlook(owner, now).await?;
+    let current = outlook.current.month;
+    let count = purchase.months_until_paid(current)?.max(OUTLOOK_MONTHS);
+    let currency = purchase.currency_id;
+    let figures = outlook.current.figures().remove(&currency);
+    let figures = figures.unwrap_or_default();
+    let mut months = vec![(current, figures.projected_money_left())];
+    months.extend(outlook.months(count).iter().map(|ahead| {
+        let left = ahead.figures.get(&currency).map(|f| f.money_left.clone());
+        (ahead.month, left.unwrap_or_default())
+    }));
+    let codes = &outlook.current.currency_codes;
+    Ok(PurchasePreview {
+        currency_id: currency,
+        currency_code: codes.get(&currency).cloned().unwrap_or_default(),
+        reserve: figures.reserve,
+        months: purchase.effect(months),
+    })
+}
+
 /// `now` decides which month is current, in the user's saved time zone.
 #[async_trait]
 pub trait BudgetStore: Send + Sync {
@@ -324,6 +402,8 @@ pub trait BudgetStore: Send + Sync {
     ) -> Result<MonthBudget, BudgetError>;
     /// Never saves anything.
     async fn outlook(&self, owner: i64, now: DateTime<Utc>) -> Result<Outlook, BudgetError>;
+    /// Refuses a currency that is missing or no longer active.
+    async fn currency_places(&self, currency_id: i64) -> Result<i16, BudgetError>;
     /// The started months before the current one, newest first.
     async fn past_months(
         &self,

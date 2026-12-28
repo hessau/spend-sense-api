@@ -311,6 +311,7 @@ All budget routes require a completed authenticated profile and work on the curr
 | GET | `/v1/budgets/{month}` | 200 figures by currency, account roles, card payments due and items; a forecast with `saved: false` before the month starts |
 | GET | `/v1/budgets` | 200 the earlier months that were started |
 | GET | `/v1/budgets/{month}/results` | 200 what an earlier month planned, and what was paid or received |
+| POST | `/v1/budget-purchase-preview` | 200 each month with and without a purchase; saves nothing |
 | GET | `/v1/budget-outlook` | 200 the next six months by currency, from repeating items and known card payments |
 | PATCH | `/v1/budgets/{month}/accounts/{accountId}` | 200 changes an account's role; needs `expected_version` |
 | POST | `/v1/budgets/{month}/items` | 201 adds planned income or an expense |

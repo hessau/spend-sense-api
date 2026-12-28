@@ -62,6 +62,13 @@ Last verified: 2026-12-28
 - Card payments of a later month are the bills due by its end, less what earlier months already counted. Installments not billed yet are placed in the bill their date falls in, unless that bill exists, because its estimate has them.
 - The outlook leaves out later card purchases, one-time items and unfinished items. The reserve stays as it is today. Nothing is saved.
 
+## Planning a purchase
+
+- A preview takes a price, the month of the first payment (this month or one of the next 12) and 1 to 24 monthly payments. The price is divided as card installments are. There is no interest.
+- Each month's money left goes down by every payment up to that month. The current month comes from its budget and the others from the outlook.
+- The health of a purchase is that of its worst month. The same is given without the purchase, so an existing problem is not blamed on it.
+- It does not check a card's credit limit or bill dates. Nothing is saved.
+
 ## Earlier months
 
 - Any started month before the current one shows its items and totals: planned, and paid or received. Excluded items are listed and count in no total. Reading does not show balances or spending that was not planned.

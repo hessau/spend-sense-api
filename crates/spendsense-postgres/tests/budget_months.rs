@@ -910,6 +910,22 @@ async fn the_outlook_counts_repeating_items_and_each_installment_once(pool: PgPo
             month("2025-05-01", 0, 2_160)
         ]
     );
+    // 900 now and in the next month, on top of what is already planned.
+    let plan = PurchasePlan {
+        currency_id: 2,
+        amount: money(1_800),
+        first_payment: january,
+        payment_count: 2,
+    };
+    let preview = preview_purchase(f.db.as_ref(), user, plan, now)
+        .await
+        .unwrap();
+    let left: Vec<_> = preview.months.iter().map(|m| m.left_with.clone()).collect();
+    assert_eq!(left[..3], [4_100, 2_240, 1_280].map(money));
+    assert_eq!((preview.currency_code.as_str(), left.len()), ("MXN", 7));
+    assert_eq!(f.saved_rows().await, rows, "the preview saved something");
+    assert!(f.db.currency_places(99_999).await.is_err());
+
     // A month that has not started counts its copies once.
     let february = time("2025-02-01T18:00:00Z");
     let forecast = f.db.outlook(user, february).await.unwrap();

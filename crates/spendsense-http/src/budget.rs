@@ -26,6 +26,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/v1/budget-settings", get(settings).post(set_up))
         .route("/v1/budget-outlook", get(outlook))
+        .route("/v1/budget-purchase-preview", post(purchase_preview))
         .route("/v1/budgets", get(past_months).post(start_month))
         .route("/v1/budgets/{month}", get(month_budget))
         .route("/v1/budgets/{month}/results", get(past_month))
@@ -151,6 +152,44 @@ pub(crate) struct ChangeBudgetItem {
     #[serde(default)]
     #[schema(value_type = bool, required = false)]
     repeats: Input<bool>,
+}
+
+#[derive(Clone, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PreviewPurchase {
+    currency_id: i64,
+    /// The whole price: above zero, with no more decimals than the currency has.
+    #[schema(example = "12000")]
+    amount: String,
+    /// The month of the first payment, as YYYY-MM: the current one or one of the next 12.
+    #[schema(example = "2027-01")]
+    first_month: String,
+    /// One payment each month, without interest.
+    #[schema(minimum = 1, maximum = 24)]
+    payments: u16,
+}
+
+impl PreviewPurchase {
+    fn plan(self) -> Result<PurchasePlan, FieldError> {
+        Ok(PurchasePlan {
+            currency_id: self.currency_id,
+            amount: item_amount(&self.amount)?,
+            first_payment: parse_month(&self.first_month)
+                .ok_or_else(|| field("first_month", "Must be YYYY-MM"))?,
+            payment_count: self.payments,
+        })
+    }
+}
+
+impl ValidateInput for PreviewPurchase {
+    fn validate(&self) -> Vec<FieldError> {
+        let payments = (!(1..=Purchase::MAX_PAYMENTS).contains(&self.payments))
+            .then(|| field("payments", "Must be from 1 to 24"));
+        payments
+            .into_iter()
+            .chain(self.clone().plan().err())
+            .collect()
+    }
 }
 
 #[derive(Deserialize, utoipa::ToSchema)]
@@ -589,6 +628,54 @@ pub(crate) struct MonthBudgetResponse {
 
 fn money(amount: &BigDecimal) -> String {
     amount.normalized().to_plain_string()
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct PurchasePreviewMonth {
+    #[schema(example = "2027-01")]
+    month: String,
+    /// What is paid for the purchase in this month. Can be 0.
+    payment: String,
+    /// Can be negative.
+    money_left_without: String,
+    /// money_left_without less every payment up to this month. Can be negative.
+    money_left_with: String,
+    /// Of money_left_with, as in the current month's figures.
+    #[schema(pattern = "^(covered|needs_reserve|short)$")]
+    health: &'static str,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+pub(crate) struct PurchasePreviewResponse {
+    currency_id: i64,
+    currency_code: String,
+    /// The worst of the months with the purchase.
+    #[schema(pattern = "^(covered|needs_reserve|short)$")]
+    health: &'static str,
+    /// The worst of the same months without it.
+    #[schema(pattern = "^(covered|needs_reserve|short)$")]
+    health_without: &'static str,
+    /// From the current month to the last payment, and never less than six months after this one.
+    months: Vec<PurchasePreviewMonth>,
+}
+
+impl From<PurchasePreview> for PurchasePreviewResponse {
+    fn from(preview: PurchasePreview) -> Self {
+        let months = preview.months.iter().map(|month| PurchasePreviewMonth {
+            month: month_text(month.month),
+            payment: money(&month.payment),
+            money_left_without: money(&month.left_without),
+            money_left_with: money(&month.left_with),
+            health: Health::of(&month.left_with, &preview.reserve).as_str(),
+        });
+        Self {
+            months: months.collect(),
+            health: preview.health_with().as_str(),
+            health_without: preview.health_without().as_str(),
+            currency_id: preview.currency_id,
+            currency_code: preview.currency_code,
+        }
+    }
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -1116,6 +1203,32 @@ pub(crate) async fn outlook(
     }))
 }
 
+#[utoipa::path(post, path = "/v1/budget-purchase-preview", tag = "Budgets", security(("bearer_auth" = [])),
+    request_body = PreviewPurchase,
+    responses(
+        (status = 200, description = "What each month would have left with and without the purchase. Nothing is saved.", body = DataEnvelope<PurchasePreviewResponse>),
+        (status = 400, description = "Invalid input, or a first payment that is not in the current month or one of the next 12", body = ErrorEnvelope),
+        (status = 401, description = "Bearer required", body = ErrorEnvelope),
+        (status = 403, description = "profile_required", body = ErrorEnvelope),
+        (status = 409, description = "budget_setup_required", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope)))]
+pub(crate) async fn purchase_preview(
+    Extension(store): Store,
+    Extension(id): Extension<RequestId>,
+    Extension(profile): Extension<AuthenticatedProfile>,
+    ValidatedJson(input): ValidatedJson<PreviewPurchase>,
+) -> Reply<PurchasePreviewResponse> {
+    let plan = input
+        .plan()
+        .map_err(|e| ApiError::validation(id.clone(), vec![e]))?;
+    let preview = preview_purchase(store.as_ref(), profile.user.id, plan, Utc::now())
+        .await
+        .map_err(|e| map_error(e, id))?;
+    Ok(Json(DataEnvelope {
+        data: preview.into(),
+    }))
+}
+
 #[utoipa::path(patch, path = "/v1/budgets/{month}/accounts/{accountId}", tag = "Budgets", security(("bearer_auth" = [])),
     params(("month" = String, Path, description = "The current month, as YYYY-MM"), ("accountId" = i64, Path)),
     request_body = ChangeAccountRole,
@@ -1563,6 +1676,12 @@ pub(crate) mod tests {
                 currency_codes: BTreeMap::from([(1, "MXN".into())]),
             })
         }
+        async fn currency_places(&self, currency_id: i64) -> Result<i16, BudgetError> {
+            match currency_id {
+                1 => Ok(2),
+                _ => Err(BudgetError::InvalidInput),
+            }
+        }
         async fn past_months(
             &self,
             owner: i64,
@@ -1931,6 +2050,59 @@ pub(crate) mod tests {
         for (month, status) in [("2026-11", 404), ("2027-01", 404), ("2026-1", 400)] {
             let uri = format!("/v1/budgets/{month}/results");
             assert_eq!(request("GET", &uri, Value::Null).await.0, status, "{month}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_purchase_shows_each_month_with_and_without_it() {
+        let uri = "/v1/budget-purchase-preview";
+        let body = |change: Value| {
+            let mut body = json!({"currency_id": 1, "amount": "100", "first_month": "2027-02",
+                "payments": 3});
+            let change = change.as_object().unwrap().clone();
+            body.as_object_mut().unwrap().extend(change);
+            body
+        };
+        let (status, answer) = request("POST", uri, body(json!({}))).await;
+        assert_eq!(status, 200);
+        let data = &answer["data"];
+        assert_eq!(data["months"].as_array().unwrap().len(), 7);
+        assert_eq!(
+            json!([
+                data["currency_code"],
+                data["health"],
+                data["health_without"]
+            ]),
+            json!(["MXN", "short", "short"])
+        );
+        for (i, month, payment, without, with) in [
+            (0, "2027-01", "0", "-39.5", "-39.5"),
+            (1, "2027-02", "33.34", "-89.5", "-122.84"),
+            (2, "2027-03", "33.33", "-129.5", "-196.17"),
+        ] {
+            let expected = json!({"month": month, "payment": payment, "health": "short",
+                "money_left_without": without, "money_left_with": with});
+            assert_eq!(data["months"][i], expected);
+        }
+        let long = body(json!({"payments": 24, "amount": "2400"}));
+        let (_, answer) = request("POST", uri, long).await;
+        assert_eq!(answer["data"]["months"].as_array().unwrap().len(), 25);
+        for (change, field) in [
+            (json!({"payments": 0}), "payments"),
+            (json!({"payments": 25}), "payments"),
+            (json!({"first_month": "2027-2"}), "first_month"),
+            (json!({"first_month": "2026-12"}), "first_month"),
+            (json!({"first_month": "2028-02"}), "first_month"),
+            (json!({"amount": "1e3"}), "amount"),
+            (json!({"amount": "0"}), "input"),
+            (json!({"amount": "0.02"}), "input"),
+            (json!({"amount": "1.001", "payments": 1}), "input"),
+            (json!({"currency_id": 9}), "input"),
+        ] {
+            let (status, answer) = request("POST", uri, body(change.clone())).await;
+            assert_eq!(status, 400, "{change}");
+            let text = answer.to_string();
+            assert!(text.contains(&format!("\"{field}\"")), "{change}: {text}");
         }
     }
 
