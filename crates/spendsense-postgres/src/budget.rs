@@ -545,8 +545,10 @@ async fn insert_link(
         .await
         .map_err(storage)?;
     validate_amount(&link.amount, places).map_err(|_| BudgetError::InvalidInput)?;
+    // The time after taking the user's lock, and not when the transaction began: links and items that
+    // are carried over are compared by it.
     sqlx::query_scalar(
-        "INSERT INTO budget_link(transaction_id,budget_item_id,amount) VALUES($1,$2,$3) RETURNING id",
+        "INSERT INTO budget_link(transaction_id,budget_item_id,amount,created_at) VALUES($1,$2,$3,clock_timestamp()) RETURNING id",
     )
     .bind(transaction_id)
     .bind(link.item_id)
@@ -942,8 +944,8 @@ impl BudgetStore for Postgres {
         require_version(saved.version, item.version)?;
         current.allow_carry_over(from, &saved.progress())?;
         sqlx::query(
-            "INSERT INTO budget_item_past_month(budget_item_id,budget_month_id,name,kind,category_id,currency_id,expected_date,amount)
-             SELECT id,budget_month_id,name,kind,category_id,currency_id,expected_date,amount FROM budget_item WHERE id=$1",
+            "INSERT INTO budget_item_past_month(budget_item_id,budget_month_id,name,kind,category_id,currency_id,expected_date,amount,created_at)
+             SELECT id,budget_month_id,name,kind,category_id,currency_id,expected_date,amount,clock_timestamp() FROM budget_item WHERE id=$1",
         )
         .bind(item.id)
         .execute(&mut *tx)
