@@ -1,6 +1,6 @@
 # Budget slice 4: carryover
 
-**Status:** Building; written during an unattended run, to be audited by the owner
+**Status:** Built; waiting for the owner's audit and merge
 **Updated:** December 28, 2026
 
 ## Purpose
@@ -70,7 +70,7 @@ Run `./scripts/verify` at each step, and `./scripts/verify-full` at the end.
 - [x] Step 2 (December 28, 2026)
 - [x] Step 3 (December 28, 2026)
 - [x] Step 4 (December 28, 2026)
-- [ ] Step 5
+- [x] Step 5 (December 28, 2026)
 
 ## Surprises & Discoveries
 
@@ -92,4 +92,4 @@ The owner asked for this plan to be written and built without waiting, so every 
 
 ## Outcomes & Retrospective
 
-To fill in when finished.
+Built, with one change after an independent review: the month that is left keeps the item as it was, and no sum of its links (D23). Browser tests passed at both sizes with a stand-in sign-in. Not tried with a real sign-in or real data.

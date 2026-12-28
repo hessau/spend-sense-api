@@ -1,6 +1,6 @@
 # Budget slice 6: purchase planning
 
-**Status:** Building; written during an unattended run, to be audited by the owner
+**Status:** Built; waiting for the owner's audit and merge
 **Updated:** December 28, 2026
 
 ## Purpose
@@ -57,7 +57,7 @@ Run `./scripts/verify` at each step, and `./scripts/verify-full` at the end.
 
 - [x] Step 1 (December 28, 2026)
 - [x] Step 2 (December 28, 2026)
-- [ ] Step 3
+- [x] Step 3 (December 28, 2026)
 
 ## Surprises & Discoveries
 
@@ -75,4 +75,4 @@ The owner asked for this plan to be written and built without waiting, so every 
 
 ## Outcomes & Retrospective
 
-To fill in when finished.
+Built as planned. After an independent review, the answer also says when a month has a problem without the purchase, and when the figures are not complete (D24). Browser tests passed at both sizes with a stand-in sign-in. Not tried with a real sign-in or real data.
