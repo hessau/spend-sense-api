@@ -12,6 +12,7 @@ Everything the current month's budget page shows. `month` is `YYYY-MM`. Saves no
 | `accounts` | `account_id`, `name`, `role`, `balances`. A null role means not chosen yet, so its money is not counted |
 | `cards` | `account_id`, `name`, currency, `payment_due`, `closing_pending`. When `closing_pending` is true, tell the user to close the bill: newer purchases are missing from `payment_due` |
 | `items` | `id`, `version`, `type`, `name`, `category_id`, currency, `amount`, `expected_date`, `included`, `repeats`, `status` (`unpaid`, `partially_paid` or `paid`), `linked_amount`, `on_card_amount`, `unpaid_amount` and `links`. Each link has `id`, `transaction_id`, `description`, `transaction_date`, `amount` and `on_card` |
+| `unfinished_items` | What the last started month left to pay or receive, with the same fields as `items`. The figures do not count them. Empty for a forecast |
 | `repeating_items` | For a forecast, what starting the month will add: `type`, `name`, currency, `amount`, `expected_date`. The figures already count them |
 
 Amounts are decimal strings. Empty lists are `[]`.

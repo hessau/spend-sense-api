@@ -26,6 +26,7 @@ pub type AccountRoles = BTreeMap<i64, AccountRole>;
 #[derive(Clone, Debug)]
 pub struct BudgetSettings {
     pub timezone: String,
+    pub today: NaiveDate,
     pub current_month: BudgetMonth,
 }
 
@@ -218,6 +219,9 @@ pub struct MonthBudget {
     pub accounts: Vec<BudgetAccount>,
     pub cards: Vec<BudgetCard>,
     pub items: Vec<BudgetItem>,
+    /// What the last started month left to pay or receive. They count in no figure here, and there
+    /// are none until this month starts.
+    pub unfinished: Vec<BudgetItem>,
     /// What starting the month will add. Empty once it has started.
     pub repeating: Vec<ItemFields>,
     pub currency_codes: BTreeMap<i64, String>,
@@ -306,6 +310,13 @@ pub trait BudgetStore: Send + Sync {
         item: SavedItem,
         now: DateTime<Utc>,
     ) -> Result<(), BudgetError>;
+    /// Moves an unfinished item of an earlier month to the current one, expected today.
+    async fn carry_over(
+        &self,
+        owner: i64,
+        item: SavedItem,
+        now: DateTime<Utc>,
+    ) -> Result<SavedItem, BudgetError>;
     /// Links part or all of a transaction to an item of any month. Repeating a request with
     /// its key returns the first answer: the link's ID.
     async fn add_link(

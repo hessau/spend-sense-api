@@ -14,6 +14,7 @@ As discovery questions are answered, list each new page below under its area wit
 - [POST /v1/budgets/{month}/items](api/endpoints/post__v1__budgets__param-month__items.md) — Plan income or an expense.
 - [PATCH /v1/budget-items/{itemId}](api/endpoints/patch__v1__budget-items__param-itemid.md) — Change, include or exclude a planned item.
 - [DELETE /v1/budget-items/{itemId}](api/endpoints/delete__v1__budget-items__param-itemid.md) — Remove a planned item.
+- [POST /v1/budget-items/{itemId}/carry-over](api/endpoints/post__v1__budget-items__param-itemid__carry-over.md) — Move an unfinished item to the current month.
 - [POST /v1/budget-items/{itemId}/links](api/endpoints/post__v1__budget-items__param-itemid__links.md) — Link a transaction to a planned item.
 - [GET /v1/budget-items/{itemId}/linkable-transactions](api/endpoints/get__v1__budget-items__param-itemid__linkable-transactions.md) — Transactions that fit an item.
 - [DELETE /v1/budget-links/{linkId}](api/endpoints/delete__v1__budget-links__param-linkid.md) — Remove a link.

@@ -27,6 +27,13 @@ Last verified: 2026-12-28
 - An item can repeat. The copy a new month gets is a new item on the same day, included and with no links, also when the original was excluded or paid. Day 31 becomes the last day of a shorter month and returns afterwards; only choosing another date changes the day. The copy repeats too, and may keep an inactive category. Removed items are not copied.
 - Removing an item keeps its row. Removing it again succeeds; changing it answers "not found".
 
+## Carrying over
+
+- An item is unfinished when it is included, not removed, and still has something to pay or receive. A started month lists what the last started month left unfinished; those items count in none of its figures.
+- Carrying one over moves the same item to the current month, with its plan and links. It is expected today, and it stops repeating, because the month already got its own copy.
+- The month it left keeps the date, planned amount and linked amount it had. An item can move again later.
+- Only an unfinished item of an earlier month can move, from its current version, once the current month has started.
+
 ## Links
 
 - A link says how much of one transaction belongs to one item. It never moves money.

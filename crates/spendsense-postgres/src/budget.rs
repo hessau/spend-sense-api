@@ -97,18 +97,21 @@ pub(crate) async fn remove_links(
     .map_err(|_| TransactionError::Storage)
 }
 
-async fn current_month(
+async fn today(
     tx: &mut Tx<'_, Pg>,
     timezone: &str,
     now: DateTime<Utc>,
-) -> Result<BudgetMonth, BudgetError> {
-    let today: NaiveDate = sqlx::query_scalar("SELECT ($1::timestamptz AT TIME ZONE $2)::date")
+) -> Result<NaiveDate, BudgetError> {
+    sqlx::query_scalar("SELECT ($1::timestamptz AT TIME ZONE $2)::date")
         .bind(now)
         .bind(timezone)
         .fetch_one(&mut **tx)
         .await
-        .map_err(storage)?;
-    BudgetMonth::containing(today).ok_or(BudgetError::Storage)
+        .map_err(storage)
+}
+
+fn month_of(day: NaiveDate) -> Result<BudgetMonth, BudgetError> {
+    BudgetMonth::containing(day).ok_or(BudgetError::Storage)
 }
 
 async fn settings(
@@ -125,10 +128,11 @@ async fn settings(
     let Some(timezone) = timezone else {
         return Ok(None);
     };
-    let current_month = current_month(tx, &timezone, now).await?;
+    let today = today(tx, &timezone, now).await?;
     Ok(Some(BudgetSettings {
         timezone,
-        current_month,
+        today,
+        current_month: month_of(today)?,
     }))
 }
 
@@ -335,12 +339,12 @@ fn saved_day(day: RepeatDay) -> Result<i16, BudgetError> {
     i16::try_from(day.day()).map_err(storage)
 }
 
-/// What `month` gets from the last month that was started before it.
-async fn repeating_items(
+/// The items of the last month that was started before this one.
+async fn last_items(
     tx: &mut Tx<'_, Pg>,
     owner: i64,
     month: BudgetMonth,
-) -> Result<Vec<ItemFields>, BudgetError> {
+) -> Result<Vec<BudgetItem>, BudgetError> {
     let last: Option<NaiveDate> =
         sqlx::query_scalar("SELECT max(month) FROM budget_month WHERE user_id=$1 AND month<$2")
             .bind(owner)
@@ -348,14 +352,15 @@ async fn repeating_items(
             .fetch_one(&mut **tx)
             .await
             .map_err(storage)?;
-    let Some(last) = last.and_then(BudgetMonth::containing) else {
-        return Ok(Vec::new());
-    };
-    let items = items(tx, owner, last).await?;
-    let copies = items
-        .iter()
-        .filter_map(|item| item.fields.repeated_in(month));
-    Ok(copies.collect())
+    match last.and_then(BudgetMonth::containing) {
+        Some(last) => items(tx, owner, last).await,
+        None => Ok(Vec::new()),
+    }
+}
+
+fn repeating(last: &[BudgetItem], month: BudgetMonth) -> Vec<ItemFields> {
+    let copies = last.iter().map(|item| item.fields.repeated_in(month));
+    copies.flatten().collect()
 }
 
 /// The month must have started, and the caller must have checked the fields.
@@ -465,7 +470,7 @@ async fn saved_item(tx: &mut Tx<'_, Pg>, owner: i64, id: i64) -> Result<ItemInMo
     let links = links_by_item(tx, &[id]).await?.remove(&id);
     Ok(ItemInMonth {
         item: budget_item(row, links.unwrap_or_default())?,
-        month: BudgetMonth::containing(month).ok_or(BudgetError::Storage)?,
+        month: month_of(month)?,
         removed,
     })
 }
@@ -683,13 +688,15 @@ impl BudgetStore for Postgres {
         let settings = settings(&mut tx, owner, now).await?;
         let current = current(&mut tx, owner, settings.as_ref()).await?;
         let version = require_current(current, month)?.version;
+        let mut last = last_items(&mut tx, owner, month).await?;
         let (roles, repeating) = match version {
             Some(_) => (saved_roles(&mut tx, owner, month).await?, Vec::new()),
             None => (
                 last_month_roles(&mut tx, owner, month).await?,
-                repeating_items(&mut tx, owner, month).await?,
+                repeating(&last, month),
             ),
         };
+        last.retain(|item| version.is_some() && item.progress().is_unfinished());
         let currency_codes: Vec<(i64, String)> = sqlx::query_as("SELECT id,code FROM currency")
             .fetch_all(&mut *tx)
             .await
@@ -701,6 +708,7 @@ impl BudgetStore for Postgres {
             accounts: accounts(&mut tx, owner, &roles).await?,
             cards: cards(&mut tx, owner).await?,
             items: items(&mut tx, owner, month).await?,
+            unfinished: last,
             repeating,
             currency_codes: currency_codes.into_iter().collect(),
         })
@@ -736,7 +744,7 @@ impl BudgetStore for Postgres {
                 .execute(&mut *tx)
                 .await
                 .map_err(storage)?;
-                current_month(&mut tx, &timezone, now).await?
+                month_of(today(&mut tx, &timezone, now).await?)?
             }
             StartMonth::Current(asked) => {
                 require_current(current, asked)?.allow_start()?;
@@ -766,7 +774,8 @@ impl BudgetStore for Postgres {
         .execute(&mut *tx)
         .await
         .map_err(storage)?;
-        for item in repeating_items(&mut tx, owner, month).await? {
+        let last = last_items(&mut tx, owner, month).await?;
+        for item in repeating(&last, month) {
             insert_item(&mut tx, owner, month, item).await?;
         }
         let answer = json!({"month": month.first_day(), "version": version});
@@ -920,6 +929,52 @@ impl BudgetStore for Postgres {
         tx.commit().await.map_err(storage)
     }
 
+    async fn carry_over(
+        &self,
+        owner: i64,
+        item: SavedItem,
+        now: DateTime<Utc>,
+    ) -> Result<SavedItem, BudgetError> {
+        let mut tx = self.pool.begin().await.map_err(storage)?;
+        lock_budget(&mut tx, owner).await?;
+        let (from, saved) = planned_item(&mut tx, owner, item.id).await?;
+        let settings = settings(&mut tx, owner, now).await?;
+        let current = current(&mut tx, owner, settings.as_ref()).await?;
+        let (Some(settings), Some(current)) = (settings, current) else {
+            return Err(BudgetRefusal::SetupRequired.into());
+        };
+        require_version(saved.version, item.version)?;
+        let progress = saved.progress();
+        current.allow_carry_over(from, &progress)?;
+        sqlx::query(
+            "INSERT INTO budget_item_past_month(budget_item_id,budget_month_id,expected_date,amount,linked_amount)
+             SELECT id,budget_month_id,expected_date,amount,$2 FROM budget_item WHERE id=$1",
+        )
+        .bind(item.id)
+        .bind(progress.linked)
+        .execute(&mut *tx)
+        .await
+        .map_err(storage)?;
+        // The current month already got its own copy of a repeating item, so this one stops.
+        let version = sqlx::query_scalar(
+            "UPDATE budget_item i SET budget_month_id=m.id,expected_date=$4,repeat_day=NULL,
+             version=i.version+1,updated_at=now() FROM budget_month m
+             WHERE i.id=$1 AND m.user_id=$2 AND m.month=$3 RETURNING i.version",
+        )
+        .bind(item.id)
+        .bind(owner)
+        .bind(current.month.first_day())
+        .bind(settings.today)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(storage)?;
+        tx.commit().await.map_err(storage)?;
+        Ok(SavedItem {
+            id: item.id,
+            version,
+        })
+    }
+
     async fn add_link(
         &self,
         owner: i64,
@@ -1032,7 +1087,7 @@ impl BudgetStore for Postgres {
                     id,
                     item_id,
                     item_name,
-                    month: BudgetMonth::containing(month).ok_or(BudgetError::Storage)?,
+                    month: month_of(month)?,
                     item_removed,
                     amount,
                 })

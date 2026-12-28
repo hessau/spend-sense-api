@@ -675,3 +675,86 @@ async fn a_card_purchase_in_installments_is_counted_once(pool: PgPool) {
     assert_eq!(figures.card_payments_due, money("300"));
     assert_eq!(figures.projected_money_left(), money("19700"));
 }
+
+#[sqlx::test(migrations = false)]
+async fn an_unfinished_item_moves_to_the_new_month_with_its_payments(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let (user, other) = (f.planner("alice").await, f.planner("bob").await);
+    let rent = f.plan(user, ItemKind::Expense, PESOS, "8000").await;
+    let paid = f.plan(user, ItemKind::Expense, PESOS, "100").await;
+    let excluded = f.plan(user, ItemKind::Expense, PESOS, "70").await;
+    let change = |item, patch| f.db.change_item(user.id, item, patch, time(JANUARY));
+    let repeat = ItemPatch {
+        repeats: Some(true),
+        ..Default::default()
+    };
+    let rent = change(rent, repeat).await.unwrap();
+    let exclude = ItemPatch {
+        included: Some(false),
+        ..Default::default()
+    };
+    let excluded = change(excluded, exclude).await.unwrap();
+    let payment = f.pay(user, "5100").await;
+    f.link(user, "a", payment, rent, "5000").await.unwrap();
+    f.link(user, "b", payment, paid, "100").await.unwrap();
+
+    let february = BudgetMonth::containing("2025-02-01".parse().unwrap()).unwrap();
+    let carry = |user: Planner, item| f.db.carry_over(user.id, item, time(FEBRUARY));
+    assert_eq!(carry(user, rent).await, Err(Refused(MonthNotStarted)));
+    let start = async |month: BudgetMonth, key: &str, now: &str| {
+        let start = StartMonth::Current(month);
+        let started =
+            f.db.start_month(user.id, key, start, AccountRoles::new(), time(now));
+        started.await.unwrap();
+    };
+    start(february, "february", FEBRUARY).await;
+    let view = async || {
+        let view = f.db.month_budget(user.id, february, time(FEBRUARY));
+        view.await.unwrap()
+    };
+    let names = |items: &[BudgetItem]| items.iter().map(|i| i.id).collect::<Vec<_>>();
+    let before = view().await;
+    assert_eq!(names(&before.unfinished), [rent.id]);
+    assert_eq!(before.unfinished[0].progress().left(), money("3000"));
+    // Only February's own rent counts so far: 14,900 in the bank less 8,000.
+    let left = |view: &MonthBudget| view.figures()[&PESOS].projected_money_left();
+    assert_eq!(left(&before), money("6900"));
+
+    assert_eq!(carry(user, paid).await, Err(Refused(NothingToCarryOver)));
+    assert_eq!(
+        carry(user, excluded).await,
+        Err(Refused(NothingToCarryOver))
+    );
+    assert_eq!(carry(other, rent).await, Err(Refused(ItemNotFound)));
+    let (one, two) = tokio::join!(carry(user, rent), carry(user, rent));
+    let results = [one, two];
+    let moved = results.iter().find_map(|r| r.as_ref().ok()).unwrap();
+    assert!(results.contains(&Err(Refused(VersionConflict))));
+
+    let after = view().await;
+    assert!(after.unfinished.is_empty());
+    assert_eq!(left(&after), money("3900"));
+    let item = after.items.iter().find(|i| i.id == rent.id).unwrap();
+    assert_eq!((item.version, item.links.len()), (moved.version, 1));
+    assert_eq!(item.fields.expected_date.to_string(), "2025-02-10");
+    assert_eq!(item.fields.repeats_on, None);
+    assert_eq!(carry(user, *moved).await, Err(Refused(NothingToCarryOver)));
+    // January keeps the item as it was.
+    let kept: (BigDecimal, BigDecimal, String) = sqlx::query_as(
+        "SELECT p.amount,p.linked_amount,p.expected_date::text FROM budget_item_past_month p
+         JOIN budget_month m ON m.id=p.budget_month_id WHERE m.month='2025-01-01'",
+    )
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(kept, (money("8000"), money("5000"), "2025-01-05".into()));
+
+    // It repeats once, and what February leaves can move again.
+    let march = BudgetMonth::containing("2025-03-01".parse().unwrap()).unwrap();
+    let now = "2025-03-10T18:00:00Z";
+    start(march, "march", now).await;
+    let view = f.db.month_budget(user.id, march, time(now)).await.unwrap();
+    assert_eq!(view.items.len(), 1);
+    assert_eq!(view.unfinished.len(), 2);
+    f.db.carry_over(user.id, *moved, time(now)).await.unwrap();
+}
