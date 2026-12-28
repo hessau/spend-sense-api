@@ -28,6 +28,10 @@ impl BudgetMonth {
         self.0.checked_sub_months(Months::new(1)).map(Self)
     }
 
+    pub fn next(self) -> Option<Self> {
+        self.0.checked_add_months(Months::new(1)).map(Self)
+    }
+
     /// Due this month, or due earlier and still waiting.
     fn has_reached(self, due_date: NaiveDate) -> bool {
         due_date < self.0 || self.contains(due_date)
@@ -334,6 +338,16 @@ impl ItemProgress {
         (&self.planned.amount - &self.linked).max(BigDecimal::zero())
     }
 
+    /// The part of an item that belongs to a month it was carried over to: what was still left then,
+    /// and what was paid since. The payments before that count in the month it came from.
+    pub fn since(&self, paid_before: &BigDecimal) -> Self {
+        let rest = |amount: &BigDecimal| (amount - paid_before).max(BigDecimal::zero());
+        let mut part = self.clone();
+        part.planned.amount = rest(&self.planned.amount);
+        part.linked = rest(&self.linked);
+        part
+    }
+
     /// An excluded item is not waited for.
     pub fn is_unfinished(&self) -> bool {
         self.planned.included && !self.left().is_zero()
@@ -461,6 +475,135 @@ impl MonthFigures {
     pub fn projected_money_left(&self) -> BigDecimal {
         &self.available_now + &self.income_expected - self.remaining_commitments()
     }
+
+    pub fn health(&self) -> Health {
+        Health::of(&self.projected_money_left(), &self.reserve)
+    }
+}
+
+/// Whether the money of a month covers its plan, in one currency.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Health {
+    Covered,
+    /// Only with money that was set aside.
+    NeedsReserve,
+    Short,
+}
+
+impl Health {
+    pub fn of(money_left: &BigDecimal, reserve: &BigDecimal) -> Self {
+        let zero = BigDecimal::zero();
+        if *money_left >= zero {
+            Self::Covered
+        } else if money_left + reserve >= zero {
+            Self::NeedsReserve
+        } else {
+            Self::Short
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Covered => "covered",
+            Self::NeedsReserve => "needs_reserve",
+            Self::Short => "short",
+        }
+    }
+}
+
+/// What is already known about one currency in a month to come.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AheadFigures {
+    pub income: BigDecimal,
+    pub expenses: BigDecimal,
+    pub card_payments: BigDecimal,
+    /// Starts from what the month before leaves.
+    pub money_left: BigDecimal,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MonthAhead {
+    pub month: BudgetMonth,
+    /// By currency ID.
+    pub figures: BTreeMap<i64, AheadFigures>,
+}
+
+/// The months after `current`, each starting from what the one before leaves. `repeating` counts in
+/// all of them. `cards` holds the bills that exist and those that later installments will be in.
+pub fn months_ahead(
+    current: BudgetMonth,
+    figures: &BTreeMap<i64, MonthFigures>,
+    repeating: &[PlannedItem],
+    cards: &[CardBills],
+    count: usize,
+) -> Vec<MonthAhead> {
+    let mut before: BTreeMap<i64, AheadFigures> = BTreeMap::new();
+    // Everything due so far, so that each bill counts in one month.
+    let mut due_before: BTreeMap<i64, BigDecimal> = BTreeMap::new();
+    for (currency, figures) in figures {
+        let start = before.entry(*currency).or_default();
+        start.money_left = figures.projected_money_left();
+        due_before.insert(*currency, figures.card_payments_due.clone());
+    }
+    let later = std::iter::successors(current.next(), |month| month.next());
+    let mut months = Vec::with_capacity(count);
+    for month in later.take(count) {
+        let mut figures: BTreeMap<i64, AheadFigures> = before
+            .iter()
+            .map(|(currency, before)| {
+                let start = AheadFigures {
+                    money_left: before.money_left.clone(),
+                    ..Default::default()
+                };
+                (*currency, start)
+            })
+            .collect();
+        for item in repeating {
+            let currency = figures.entry(item.currency_id).or_default();
+            match item.kind {
+                ItemKind::Income => currency.income += &item.amount,
+                ItemKind::Expense => currency.expenses += &item.amount,
+            }
+        }
+        let mut due: BTreeMap<i64, BigDecimal> = BTreeMap::new();
+        for card in cards {
+            *due.entry(card.currency_id).or_default() += card.due_in(month);
+        }
+        for (currency, due) in due {
+            let before = due_before.insert(currency, due.clone()).unwrap_or_default();
+            figures.entry(currency).or_default().card_payments = due - before;
+        }
+        for currency in figures.values_mut() {
+            currency.money_left += &currency.income - &currency.expenses - &currency.card_payments;
+        }
+        before.clone_from(&figures);
+        months.push(MonthAhead { month, figures });
+    }
+    months
+}
+
+/// How an earlier month turned out in one currency.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MonthResults {
+    pub planned_income: BigDecimal,
+    pub received: BigDecimal,
+    pub planned_expenses: BigDecimal,
+    pub paid: BigDecimal,
+}
+
+/// The totals of the included items, by currency ID.
+pub fn month_results(items: &[ItemProgress]) -> BTreeMap<i64, MonthResults> {
+    let mut results: BTreeMap<i64, MonthResults> = BTreeMap::new();
+    for item in items.iter().filter(|item| item.planned.included) {
+        let currency = results.entry(item.planned.currency_id).or_default();
+        let (planned, linked) = match item.planned.kind {
+            ItemKind::Income => (&mut currency.planned_income, &mut currency.received),
+            ItemKind::Expense => (&mut currency.planned_expenses, &mut currency.paid),
+        };
+        *planned += &item.planned.amount;
+        *linked += &item.linked;
+    }
+    results
 }
 
 /// The month's figures by currency ID. Every currency that appears in the input gets an entry.
@@ -618,6 +761,96 @@ mod tests {
         ] {
             assert_eq!(current(version).allow_carry_over(from, item), expected);
         }
+    }
+
+    #[test]
+    fn health_looks_at_the_money_left_and_then_at_the_reserve() {
+        for (left, reserve, expected) in [
+            ("0", "0", Health::Covered),
+            ("-500", "500", Health::NeedsReserve),
+            ("-500.01", "500", Health::Short),
+            ("-1", "-5", Health::Short),
+        ] {
+            assert_eq!(Health::of(&money(left), &money(reserve)), expected);
+        }
+    }
+
+    /// Each month's income, expenses, card payments and money left in pesos.
+    fn ahead(repeating: &[ItemProgress], cards: &[CardBills], count: usize) -> Vec<[i64; 4]> {
+        use bigdecimal::ToPrimitive;
+        let figures = month_figures(january(), &[available("1000")], &[], cards);
+        let repeating: Vec<_> = repeating.iter().map(|item| item.planned.clone()).collect();
+        months_ahead(january(), &figures, &repeating, cards, count)
+            .iter()
+            .map(|month| {
+                let f = &month.figures[&MXN];
+                [&f.income, &f.expenses, &f.card_payments, &f.money_left]
+                    .map(|amount| amount.to_i64().unwrap())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_month_ahead_starts_from_what_the_one_before_leaves() {
+        let plan = [
+            item(ItemKind::Income, "10000"),
+            item(ItemKind::Expense, "8000"),
+        ];
+        let months = ahead(&plan, &[], 3);
+        assert_eq!(
+            months,
+            [
+                [10_000, 8_000, 0, 3_000],
+                [10_000, 8_000, 0, 5_000],
+                [10_000, 8_000, 0, 7_000]
+            ]
+        );
+        let months = months_ahead(january(), &BTreeMap::new(), &[], &[], 2);
+        let days: Vec<_> = months.iter().map(|m| m.month.first_day()).collect();
+        assert_eq!(days, [date("2027-02-01"), date("2027-03-01")]);
+    }
+
+    #[test]
+    fn each_card_bill_is_paid_in_one_month() {
+        let installments = card(
+            &[
+                ("2027-01-20", "300"),
+                ("2027-02-20", "300"),
+                ("2027-03-20", "300"),
+            ],
+            "0",
+        );
+        // This month's is already in its figures.
+        assert_eq!(
+            ahead(&[], &[installments], 3),
+            [[0, 0, 300, 400], [0, 0, 300, 100], [0, 0, 0, 100]]
+        );
+        // A payment without a bill lowers the first ones.
+        let paid = card(&[("2027-02-20", "300"), ("2027-03-20", "300")], "400");
+        assert_eq!(ahead(&[], &[paid], 2), [[0, 0, 0, 1_000], [0, 0, 200, 800]]);
+    }
+
+    #[test]
+    fn a_carried_item_counts_each_payment_in_one_month() {
+        let kept = linked(ItemKind::Expense, "8000", "5000");
+        let later = linked(ItemKind::Expense, "8000", "8000").since(&kept.linked);
+        let mut excluded = linked(ItemKind::Expense, "50", "10");
+        excluded.planned.included = false;
+        let first = month_results(&[kept, excluded, linked(ItemKind::Income, "100", "120")]);
+        let expected = MonthResults {
+            planned_income: money("100"),
+            received: money("120"),
+            planned_expenses: money("8000"),
+            paid: money("5000"),
+        };
+        assert_eq!(first[&MXN], expected);
+        assert_eq!(
+            (later.planned.amount, later.linked),
+            (money("3000"), money("3000"))
+        );
+        // Its earlier payment was unlinked, or its plan lowered.
+        let less = linked(ItemKind::Expense, "4000", "0").since(&money("5000"));
+        assert_eq!((less.planned.amount, less.linked), (money("0"), money("0")));
     }
 
     #[test]
