@@ -32,6 +32,16 @@ Rust API with PostgreSQL for a personal finance app. The frontend is a separate 
 - Changing the checks themselves: workflows, lint settings, `scripts/` or `.githooks/`
 - Refactoring that was not part of the agreed work
 
+### Unattended runs
+
+The owner starts one with `/work-unattended`, and is not there to answer. In such a run only, when an agreed task needs something from the list above:
+
+- **Do it without asking, in the simplest way:** business rules and calculations, migrations, sign-in and access code, and refactoring the task cannot do without. Give each its own PR and leave it unmerged for the owner.
+- **Still never:** weakening, skipping or deleting a test, or changing the checks themselves. Leave that step undone and write down why.
+- **Record it in the PR:** start the description with "Unattended run", and add a "Decisions" section with what was chosen, the alternative, and what changes if the owner disagrees. Put "Look first" on anything from the list above. Lasting decisions also go in the plan's Decision Log.
+
+The stop conditions in "Long runs" still apply. As nobody can answer, leave that step undone and continue with independent ones.
+
 ## Checks
 
 Run `./scripts/verify`. It checks typos, formatting, Clippy and the tests that need no database, and says how to fix what failed. It also runs before every push; never skip it with `git push --no-verify`. In a new clone, run `./scripts/setup-hooks` once.
@@ -53,7 +63,7 @@ When you carry out an agreed plan with several steps by yourself:
 - Start on your own branch with `verify` passing. Do one step at a time, with its tests, and commit only when `verify` passes.
 - Keep the plan's Progress and Surprises sections current, so another session can continue.
 - Finish with `./scripts/verify-full`, then have a second agent review the changes against the plan. Report anything that was not run.
-- Stop and ask when the same check fails after three different fixes, when the plan's intent turns out to be wrong, or when you need something from "Ask the owner first" that the plan does not mention. If nobody can answer, leave that step undone, write down why, and continue only with steps that do not depend on it.
+- Stop and ask when the same check fails after three different fixes, when the plan's intent turns out to be wrong, or when you need something from "Ask the owner first" that neither the plan nor "Unattended runs" allows. If nobody can answer, leave that step undone, write down why, and continue only with steps that do not depend on it.
 
 ## Code rules
 

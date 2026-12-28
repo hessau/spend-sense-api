@@ -2,6 +2,10 @@
 # GitHub enforces this through "Require review from Code Owners" in the main ruleset.
 # Claude opens pull requests as its own app, because nobody can approve their own.
 
+# What Claude may do, including the limits of unattended runs
+/AGENTS.md @hessau
+/CLAUDE.md @hessau
+
 # The checks themselves
 /.github/ @hessau
 /.githooks/ @hessau
