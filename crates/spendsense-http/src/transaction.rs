@@ -80,6 +80,9 @@ pub(crate) struct CreateTransaction {
     description: String,
     notes: Option<String>,
     installment_plan: Option<crate::credit_card::InstallmentPlanInput>,
+    /// Links the whole transaction to this item of the current month. If either fails, nothing is saved.
+    #[schema(minimum = 1)]
+    budget_item_id: Option<i64>,
 }
 pub(crate) fn date(s: &str) -> Result<DateTime<Utc>, TransactionError> {
     DateTime::parse_from_rfc3339(s)
@@ -114,6 +117,7 @@ fn fields() -> Vec<FieldError> {
 impl ValidateInput for CreateTransaction {
     fn validate(&self) -> Vec<FieldError> {
         if self.draft().is_ok()
+            && self.budget_item_id.is_none_or(|id| id > 0)
             && self
                 .installment_plan
                 .as_ref()
@@ -337,9 +341,9 @@ impl From<Transaction> for TransactionResponse {
 }
 #[derive(Serialize, utoipa::ToSchema)]
 pub(crate) struct Pagination {
-    limit: i64,
-    offset: i64,
-    has_more: bool,
+    pub(crate) limit: i64,
+    pub(crate) offset: i64,
+    pub(crate) has_more: bool,
 }
 #[derive(Serialize, utoipa::ToSchema)]
 pub(crate) struct TransactionListEnvelope {
@@ -454,7 +458,7 @@ pub(crate) async fn list(
     }))
 }
 
-#[utoipa::path(post,path="/v1/transactions",tag="Transactions",security(("bearer_auth"=[])),params(("Idempotency-Key"=String,Header,description="Required 1-128 ASCII letters/digits or -_.:; reuse for retries of the same create")),request_body(content=CreateTransaction,example=json!({"account_id":1,"currency_id":1,"type":"income","category_id":1,"amount":"1250.00","transaction_date":"2026-11-12T10:00:00-06:00","description":"Salary"})),responses((status=201,description="Created or original creation snapshot replayed. Keys retained indefinitely per user; normalized amounts and UTC instants compare equally.",body=DataEnvelope<TransactionResponse>,example=json!({"data":{"id":7,"transfer_id":null,"installment_plan":null,"credit_impact":null,"warnings":[],"account_id":1,"currency_id":1,"type":"income","category_id":1,"adjustment_direction":null,"amount":"1250","transaction_date":"2026-11-12T16:00:00+00:00","description":"Salary","notes":null,"is_opening_balance":false,"created_at":"2026-11-12T16:00:00+00:00","updated_at":"2026-11-12T16:00:00+00:00"}})),(status=400,description="Invalid input or unavailable category",body=crate::error::ErrorEnvelope),(status=401,description="Bearer access token required",body=crate::error::ErrorEnvelope),(status=403,description="profile_required",body=crate::error::ErrorEnvelope),(status=500,description="Internal error",body=crate::error::ErrorEnvelope),(status=404,description="Missing or foreign resource",body=crate::error::ErrorEnvelope),(status=409,description="Lifecycle, opening, idempotency or concurrent-change conflict",body=crate::error::ErrorEnvelope)))]
+#[utoipa::path(post,path="/v1/transactions",tag="Transactions",security(("bearer_auth"=[])),params(("Idempotency-Key"=String,Header,description="Required 1-128 ASCII letters/digits or -_.:; reuse for retries of the same create")),request_body(content=CreateTransaction,example=json!({"account_id":1,"currency_id":1,"type":"income","category_id":1,"amount":"1250.00","transaction_date":"2026-11-12T10:00:00-06:00","description":"Salary"})),responses((status=201,description="Created or original creation snapshot replayed. Keys retained indefinitely per user; normalized amounts and UTC instants compare equally.",body=DataEnvelope<TransactionResponse>,example=json!({"data":{"id":7,"transfer_id":null,"installment_plan":null,"credit_impact":null,"warnings":[],"account_id":1,"currency_id":1,"type":"income","category_id":1,"adjustment_direction":null,"amount":"1250","transaction_date":"2026-11-12T16:00:00+00:00","description":"Salary","notes":null,"is_opening_balance":false,"created_at":"2026-11-12T16:00:00+00:00","updated_at":"2026-11-12T16:00:00+00:00"}})),(status=400,description="Invalid input or unavailable category",body=crate::error::ErrorEnvelope),(status=401,description="Bearer access token required",body=crate::error::ErrorEnvelope),(status=403,description="profile_required",body=crate::error::ErrorEnvelope),(status=500,description="Internal error",body=crate::error::ErrorEnvelope),(status=404,description="Missing or foreign account or budget item",body=crate::error::ErrorEnvelope),(status=409,description="Lifecycle, opening, idempotency or concurrent-change conflict, or with budget_item_id: budget_month_not_current or budget_link_mismatch",body=crate::error::ErrorEnvelope)))]
 pub(crate) async fn create(
     State(state): State<Arc<AppState>>,
     Extension(id): Extension<RequestId>,
@@ -475,7 +479,10 @@ pub(crate) async fn create(
             profile.user.id,
             k,
             TransactionCreate {
-                budget_item: None,
+                budget_item: body.budget_item_id.map(|item_id| ForBudgetItem {
+                    item_id,
+                    now: Utc::now(),
+                }),
                 fields: v,
                 installment_plan,
             },
@@ -499,7 +506,7 @@ pub(crate) async fn detail(
     Ok(Json(DataEnvelope { data: t.into() }))
 }
 
-#[utoipa::path(patch,path="/v1/transactions/{transactionId}",tag="Transactions",security(("bearer_auth"=[])),params(("transactionId"=i64,Path,description="Positive transaction ID")),request_body(content=PatchTransaction,example=json!({"type":"adjustment","category_id":null,"adjustment_direction":"decrease"})),responses((status=200,description="Transaction",body=DataEnvelope<TransactionResponse>),(status=400,description="Invalid input or unavailable category",body=crate::error::ErrorEnvelope),(status=401,description="Bearer access token required",body=crate::error::ErrorEnvelope),(status=403,description="profile_required",body=crate::error::ErrorEnvelope),(status=500,description="Internal error",body=crate::error::ErrorEnvelope),(status=404,description="Missing or foreign resource",body=crate::error::ErrorEnvelope),(status=409,description="Lifecycle, opening, idempotency or concurrent-change conflict",body=crate::error::ErrorEnvelope)))]
+#[utoipa::path(patch,path="/v1/transactions/{transactionId}",tag="Transactions",security(("bearer_auth"=[])),params(("transactionId"=i64,Path,description="Positive transaction ID")),request_body(content=PatchTransaction,example=json!({"type":"adjustment","category_id":null,"adjustment_direction":"decrease"})),responses((status=200,description="Transaction",body=DataEnvelope<TransactionResponse>),(status=400,description="Invalid input or unavailable category",body=crate::error::ErrorEnvelope),(status=401,description="Bearer access token required",body=crate::error::ErrorEnvelope),(status=403,description="profile_required",body=crate::error::ErrorEnvelope),(status=500,description="Internal error",body=crate::error::ErrorEnvelope),(status=404,description="Missing or foreign resource",body=crate::error::ErrorEnvelope),(status=409,description="Lifecycle, opening or concurrent-change conflict, budget_has_links or budget_amount_below_links",body=crate::error::ErrorEnvelope)))]
 pub(crate) async fn update(
     State(state): State<Arc<AppState>>,
     Extension(id): Extension<RequestId>,
@@ -560,6 +567,7 @@ mod tests {
             description: "Income".into(),
             notes: None,
             installment_plan: None,
+            budget_item_id: None,
         }
         .draft()
         .unwrap();
@@ -621,6 +629,10 @@ mod tests {
                 }
                 v.credit_impact = Some(impact);
                 Ok(v)
+            } else if command.budget_item.is_some_and(|item| item.item_id != 5) {
+                Err(TransactionError::Budget(
+                    spendsense_app::budget::BudgetRefusal::ItemNotFound,
+                ))
             } else {
                 self.create(u, key, command.fields).await
             }
@@ -810,6 +822,20 @@ mod tests {
             request("DELETE", "/v1/transactions/409", "", false).await.1["error"]["code"],
             "opening_balance_immutable"
         );
+    }
+    #[tokio::test]
+    async fn a_transaction_can_be_recorded_for_a_budget_item() {
+        let with_item = |id: &str| CREATE.replace('{', &format!(r#"{{"budget_item_id":{id},"#));
+        for (id, status) in [
+            ("5", 201),
+            ("null", 201),
+            ("6", 404),
+            ("0", 400),
+            ("-5", 400),
+        ] {
+            let (actual, _) = request("POST", "/v1/transactions", &with_item(id), true).await;
+            assert_eq!(actual, status, "{id}");
+        }
     }
     #[tokio::test]
     async fn patch_null_and_input_validation() {

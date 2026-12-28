@@ -2,14 +2,14 @@ use crate::{
     AppState,
     auth::AuthenticatedProfile,
     error::{ApiError, DataEnvelope, ErrorEnvelope, FieldError, RequestId},
-    transaction::{Input, key, path_id},
+    transaction::{Input, Pagination, key, path_id},
     validation::{ValidateInput, ValidatedJson, first_day_of_month},
 };
 use axum::{
     Extension, Json, Router,
     extract::{Path, Query, rejection::QueryRejection},
     http::{HeaderMap, StatusCode},
-    routing::{get, patch, post},
+    routing::{delete, get, patch, post},
 };
 use bigdecimal::BigDecimal;
 use chrono::NaiveDate;
@@ -35,6 +35,16 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(
             "/v1/budget-items/{itemId}",
             patch(change_item).delete(remove_item),
+        )
+        .route("/v1/budget-items/{itemId}/links", post(add_link))
+        .route(
+            "/v1/budget-items/{itemId}/linkable-transactions",
+            get(linkable_transactions),
+        )
+        .route("/v1/budget-links/{linkId}", delete(remove_link))
+        .route(
+            "/v1/transactions/{transactionId}/budget-links",
+            get(transaction_links),
         )
 }
 
@@ -139,6 +149,34 @@ pub(crate) struct RemoveItemQuery {
     /// The item's version the removal is based on.
     #[param(minimum = 1)]
     expected_version: i64,
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AddBudgetLink {
+    /// Income for planned income or an expense for a planned expense, in the same currency.
+    transaction_id: i64,
+    /// Above zero, and at most what the transaction's other links leave free.
+    #[schema(example = "123.45")]
+    amount: String,
+}
+
+impl ValidateInput for AddBudgetLink {
+    fn validate(&self) -> Vec<FieldError> {
+        let id = (self.transaction_id <= 0).then(|| field("transaction_id", "Must be positive"));
+        id.into_iter()
+            .chain(item_amount(&self.amount).err())
+            .collect()
+    }
+}
+
+#[derive(Deserialize, utoipa::IntoParams)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LinkableQuery {
+    #[param(minimum = 1, maximum = 100, example = 50)]
+    limit: Option<i64>,
+    #[param(minimum = 0, example = 0)]
+    offset: Option<i64>,
 }
 
 fn field(field: &str, message: impl Into<String>) -> FieldError {
@@ -336,8 +374,10 @@ struct BudgetFigures {
     income_expected: String,
     /// The full plan, also what is already paid.
     planned_expenses: String,
+    /// What is left to pay of the planned expenses.
+    unpaid_expenses: String,
     card_payments_due: String,
-    /// What is left to pay of the planned expenses, + card_payments_due
+    /// unpaid_expenses + card_payments_due
     remaining_commitments: String,
     /// available_now + income_expected - remaining_commitments. Can be negative.
     projected_money_left: String,
@@ -373,6 +413,18 @@ struct BudgetCardResponse {
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
+struct BudgetItemLink {
+    id: i64,
+    transaction_id: i64,
+    description: String,
+    transaction_date: String,
+    /// The part of the transaction that belongs to this item.
+    amount: String,
+    /// Bought with a credit card, so the card's bill asks for this money.
+    on_card: bool,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
 struct BudgetItemResponse {
     id: i64,
     version: i64,
@@ -386,6 +438,56 @@ struct BudgetItemResponse {
     amount: String,
     expected_date: String,
     included: bool,
+    /// unpaid, partially_paid or paid. For income, paid means received.
+    status: &'static str,
+    /// What its links add up to. Can be more than amount.
+    linked_amount: String,
+    /// The part of linked_amount bought with a credit card.
+    on_card_amount: String,
+    /// What is still to be paid or received; never below zero.
+    unpaid_amount: String,
+    links: Vec<BudgetItemLink>,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+pub(crate) struct SavedLinkResponse {
+    id: i64,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct LinkableTransactionResponse {
+    id: i64,
+    account_name: String,
+    description: String,
+    transaction_date: String,
+    amount: String,
+    /// The most that can be linked.
+    unlinked_amount: String,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+pub(crate) struct LinkableTransactionsEnvelope {
+    data: Vec<LinkableTransactionResponse>,
+    pagination: Pagination,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct TransactionLinkResponse {
+    id: i64,
+    item_id: i64,
+    item_name: String,
+    /// The item's month, as YYYY-MM. It can be an earlier one.
+    #[schema(example = "2027-01")]
+    month: String,
+    /// The item left its month's plan, but the link still uses the transaction.
+    item_removed: bool,
+    amount: String,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+pub(crate) struct TransactionLinksResponse {
+    unlinked_amount: String,
+    links: Vec<TransactionLinkResponse>,
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -425,6 +527,7 @@ impl From<MonthBudget> for MonthBudgetResponse {
                     reserve: money(&figures.reserve),
                     income_expected: money(&figures.income_expected),
                     planned_expenses: money(&figures.planned_expenses),
+                    unpaid_expenses: money(&figures.unpaid_expenses),
                     card_payments_due: money(&figures.card_payments_due),
                     remaining_commitments: money(&figures.remaining_commitments()),
                     projected_money_left: money(&figures.projected_money_left()),
@@ -463,7 +566,8 @@ impl From<MonthBudget> for MonthBudgetResponse {
             items: budget
                 .items
                 .iter()
-                .map(|item| BudgetItemResponse {
+                .map(|item| (item, item.progress()))
+                .map(|(item, progress)| BudgetItemResponse {
                     id: item.id,
                     version: item.version,
                     kind: item.fields.planned.kind.as_str(),
@@ -474,6 +578,22 @@ impl From<MonthBudget> for MonthBudgetResponse {
                     amount: money(&item.fields.planned.amount),
                     expected_date: item.fields.expected_date.to_string(),
                     included: item.fields.planned.included,
+                    status: progress.status().as_str(),
+                    unpaid_amount: money(&progress.left()),
+                    linked_amount: money(&progress.linked),
+                    on_card_amount: money(&item.bought_on_card()),
+                    links: item
+                        .links
+                        .iter()
+                        .map(|link| BudgetItemLink {
+                            id: link.id,
+                            transaction_id: link.transaction_id,
+                            description: link.description.clone(),
+                            transaction_date: link.transaction_date.to_rfc3339(),
+                            amount: money(&link.amount),
+                            on_card: link.on_card,
+                        })
+                        .collect(),
                 })
                 .collect(),
             timezone: budget.timezone,
@@ -778,7 +898,7 @@ pub(crate) async fn add_item(
         (status = 401, description = "Bearer required", body = ErrorEnvelope),
         (status = 403, description = "profile_required", body = ErrorEnvelope),
         (status = 404, description = "The item was not found or is removed", body = ErrorEnvelope),
-        (status = 409, description = "budget_month_not_current or budget_version_conflict", body = ErrorEnvelope),
+        (status = 409, description = "budget_month_not_current, budget_version_conflict or budget_has_links", body = ErrorEnvelope),
         (status = 500, description = "Internal error", body = ErrorEnvelope)))]
 pub(crate) async fn change_item(
     Extension(store): Store,
@@ -834,6 +954,158 @@ pub(crate) async fn remove_item(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[utoipa::path(post, path = "/v1/budget-items/{itemId}/links", tag = "Budgets", security(("bearer_auth" = [])),
+    params(("itemId" = i64, Path),
+        ("Idempotency-Key" = String, Header, description = "Required, 1-128 characters. Reuse it only to retry the same request.")),
+    request_body = AddBudgetLink,
+    responses(
+        (status = 201, description = "That part of the transaction belongs to the item. No balance changes. A retry returns the first answer.", body = DataEnvelope<SavedLinkResponse>),
+        (status = 400, description = "Invalid input", body = ErrorEnvelope),
+        (status = 401, description = "Bearer required", body = ErrorEnvelope),
+        (status = 403, description = "profile_required", body = ErrorEnvelope),
+        (status = 404, description = "The item or the transaction was not found", body = ErrorEnvelope),
+        (status = 409, description = "budget_month_not_current, budget_link_mismatch, budget_already_linked, budget_link_too_large or idempotency_conflict", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope)))]
+pub(crate) async fn add_link(
+    Extension(store): Store,
+    Extension(id): Extension<RequestId>,
+    Extension(profile): Extension<AuthenticatedProfile>,
+    Path(item): Path<String>,
+    headers: HeaderMap,
+    ValidatedJson(input): ValidatedJson<AddBudgetLink>,
+) -> Created<SavedLinkResponse> {
+    let link = Link {
+        item_id: path_id(&item, id.clone())?,
+        amount: item_amount(&input.amount)
+            .map_err(|e| ApiError::validation(id.clone(), vec![e]))?,
+    };
+    let key = key(&headers, id.clone())?;
+    let link = store
+        .add_link(profile.user.id, key, input.transaction_id, link, Utc::now())
+        .await
+        .map_err(|e| map_error(e, id))?;
+    Ok((
+        StatusCode::CREATED,
+        Json(DataEnvelope {
+            data: SavedLinkResponse { id: link },
+        }),
+    ))
+}
+
+#[utoipa::path(delete, path = "/v1/budget-links/{linkId}", tag = "Budgets", security(("bearer_auth" = [])),
+    params(("linkId" = i64, Path)),
+    responses(
+        (status = 204, description = "The link is removed, in any month. The transaction and the item stay. Removing it again also succeeds."),
+        (status = 400, description = "Invalid input", body = ErrorEnvelope),
+        (status = 401, description = "Bearer required", body = ErrorEnvelope),
+        (status = 403, description = "profile_required", body = ErrorEnvelope),
+        (status = 404, description = "The link was not found", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope)))]
+pub(crate) async fn remove_link(
+    Extension(store): Store,
+    Extension(id): Extension<RequestId>,
+    Extension(profile): Extension<AuthenticatedProfile>,
+    Path(link): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let link = path_id(&link, id.clone())?;
+    store
+        .remove_link(profile.user.id, link)
+        .await
+        .map_err(|e| map_error(e, id))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(get, path = "/v1/budget-items/{itemId}/linkable-transactions", tag = "Budgets", security(("bearer_auth" = [])),
+    params(("itemId" = i64, Path), LinkableQuery),
+    responses(
+        (status = 200, description = "Transactions of the item's type and currency, not yet linked to it, that still have an amount to link. Newest first; default limit 50.", body = LinkableTransactionsEnvelope),
+        (status = 400, description = "Invalid input", body = ErrorEnvelope),
+        (status = 401, description = "Bearer required", body = ErrorEnvelope),
+        (status = 403, description = "profile_required", body = ErrorEnvelope),
+        (status = 404, description = "The item was not found or is removed", body = ErrorEnvelope),
+        (status = 409, description = "budget_month_not_current", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope)))]
+pub(crate) async fn linkable_transactions(
+    Extension(store): Store,
+    Extension(id): Extension<RequestId>,
+    Extension(profile): Extension<AuthenticatedProfile>,
+    Path(item): Path<String>,
+    query: Result<Query<LinkableQuery>, QueryRejection>,
+) -> Result<Json<LinkableTransactionsEnvelope>, ApiError> {
+    let page = query.ok().map(|Query(query)| Page {
+        limit: query.limit.unwrap_or(50),
+        offset: query.offset.unwrap_or(0),
+    });
+    let page = page
+        .filter(|page| (1..=100).contains(&page.limit) && page.offset >= 0)
+        .ok_or_else(|| {
+            let error = field("limit", "Send a limit from 1 to 100 and an offset from 0");
+            ApiError::validation(id.clone(), vec![error])
+        })?;
+    let item = path_id(&item, id.clone())?;
+    let found = store
+        .linkable_transactions(profile.user.id, item, page, Utc::now())
+        .await
+        .map_err(|e| map_error(e, id))?;
+    let transactions = found.transactions.into_iter();
+    Ok(Json(LinkableTransactionsEnvelope {
+        data: transactions
+            .map(|t| LinkableTransactionResponse {
+                id: t.id,
+                account_name: t.account_name,
+                description: t.description,
+                transaction_date: t.transaction_date.to_rfc3339(),
+                amount: money(&t.amount),
+                unlinked_amount: money(&t.unlinked),
+            })
+            .collect(),
+        pagination: Pagination {
+            limit: page.limit,
+            offset: page.offset,
+            has_more: found.has_more,
+        },
+    }))
+}
+
+#[utoipa::path(get, path = "/v1/transactions/{transactionId}/budget-links", tag = "Budgets", security(("bearer_auth" = [])),
+    params(("transactionId" = i64, Path)),
+    responses(
+        (status = 200, description = "The items this transaction pays for, in any month, and the amount that is not linked", body = DataEnvelope<TransactionLinksResponse>),
+        (status = 400, description = "Invalid input", body = ErrorEnvelope),
+        (status = 401, description = "Bearer required", body = ErrorEnvelope),
+        (status = 403, description = "profile_required", body = ErrorEnvelope),
+        (status = 404, description = "The transaction was not found", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope)))]
+pub(crate) async fn transaction_links(
+    Extension(store): Store,
+    Extension(id): Extension<RequestId>,
+    Extension(profile): Extension<AuthenticatedProfile>,
+    Path(transaction): Path<String>,
+) -> Reply<TransactionLinksResponse> {
+    let transaction = path_id(&transaction, id.clone())?;
+    let found = store
+        .transaction_links(profile.user.id, transaction)
+        .await
+        .map_err(|e| map_error(e, id))?;
+    Ok(Json(DataEnvelope {
+        data: TransactionLinksResponse {
+            unlinked_amount: money(&found.unlinked),
+            links: found
+                .links
+                .into_iter()
+                .map(|link| TransactionLinkResponse {
+                    id: link.id,
+                    item_id: link.item_id,
+                    item_name: link.item_name,
+                    month: month_text(link.month),
+                    item_removed: link.item_removed,
+                    amount: money(&link.amount),
+                })
+                .collect(),
+        },
+    }))
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -854,6 +1126,17 @@ pub(crate) mod tests {
 
     fn january() -> BudgetMonth {
         parse_month("2027-01").unwrap()
+    }
+
+    fn link(id: i64, transaction_id: i64, amount: &str, on_card: bool) -> ItemLink {
+        ItemLink {
+            id,
+            transaction_id,
+            description: "January rent".into(),
+            transaction_date: "2026-12-30T18:00:00Z".parse().unwrap(),
+            amount: amount.parse().unwrap(),
+            on_card,
+        }
     }
 
     #[async_trait]
@@ -922,7 +1205,7 @@ pub(crate) mod tests {
                             included: true,
                         },
                     },
-                    links: vec![],
+                    links: vec![link(21, 11, "15.0000", false), link(22, 12, "5", true)],
                 }],
                 currency_codes: BTreeMap::from([(1, "MXN".into())]),
             })
@@ -1154,8 +1437,9 @@ pub(crate) mod tests {
                 "month": "2027-01", "timezone": "America/Mexico_City", "saved": true, "version": 3,
                 "figures": [{
                     "currency_id": 1, "currency_code": "MXN", "available_now": "100.5", "reserve": "0",
-                    "income_expected": "0", "planned_expenses": "40", "card_payments_due": "120",
-                    "remaining_commitments": "160", "projected_money_left": "-59.5"
+                    "income_expected": "0", "planned_expenses": "40", "unpaid_expenses": "20",
+                    "card_payments_due": "120", "remaining_commitments": "140",
+                    "projected_money_left": "-39.5"
                 }],
                 "accounts": [{"account_id": 7, "name": "Bank", "role": "available",
                     "balances": [{"currency_id": 1, "currency_code": "MXN", "balance": "100.5"}]}],
@@ -1163,7 +1447,14 @@ pub(crate) mod tests {
                     "payment_due": "120", "closing_pending": true}],
                 "items": [{"id": 5, "version": 1, "type": "expense", "name": "Rent", "category_id": 9,
                     "currency_id": 1, "currency_code": "MXN", "amount": "40",
-                    "expected_date": "2027-01-05", "included": true}]
+                    "expected_date": "2027-01-05", "included": true, "status": "partially_paid",
+                    "linked_amount": "20", "on_card_amount": "5", "unpaid_amount": "20",
+                    "links": [
+                        {"id": 21, "transaction_id": 11, "description": "January rent",
+                            "transaction_date": "2026-12-30T18:00:00+00:00", "amount": "15", "on_card": false},
+                        {"id": 22, "transaction_id": 12, "description": "January rent",
+                            "transaction_date": "2026-12-30T18:00:00+00:00", "amount": "5", "on_card": true}
+                    ]}]
             })
         );
     }
@@ -1520,6 +1811,80 @@ pub(crate) mod tests {
             let error = &answer["error"];
             assert_eq!((actual, &error["code"]), (status, &json!(code)), "{sent}");
             assert_eq!(error["fields"][0]["field"].as_str(), at, "{sent}");
+        }
+    }
+
+    #[tokio::test]
+    async fn links_are_added_listed_and_removed() {
+        let links = "/v1/budget-items/5/links";
+        let body = json!({"transaction_id": 11, "amount": "25.50"});
+        let (status, body) = request("POST", links, body).await;
+        assert_eq!((status, &body["data"]), (201, &json!({"id": 21})));
+        let uri = "/v1/transactions/11/budget-links";
+        let (status, body) = request("GET", uri, Value::Null).await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            body["data"],
+            json!({"unlinked_amount": "25.5", "links": [{"id": 21, "item_id": 5, "item_name": "Rent",
+                "month": "2027-01", "item_removed": false, "amount": "15"}]})
+        );
+        let uri = "/v1/budget-items/5/linkable-transactions";
+        let (status, body) = request("GET", uri, Value::Null).await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            body,
+            json!({"data": [{"id": 11, "account_name": "Bank", "description": "January rent",
+                    "transaction_date": "2026-12-30T18:00:00+00:00", "amount": "40.5", "unlinked_amount": "25.5"}],
+                "pagination": {"limit": 50, "offset": 0, "has_more": false}})
+        );
+        let (_, body) = request("GET", &format!("{uri}?limit=1"), Value::Null).await;
+        assert_eq!(body["pagination"]["has_more"], json!(true));
+        let removed = request("DELETE", "/v1/budget-links/21", Value::Null).await;
+        assert_eq!(removed, (204, Value::Null));
+    }
+
+    #[tokio::test]
+    async fn refused_link_requests_say_why() {
+        let link = |transaction: i64, amount: &str| json!({"transaction_id": transaction, "amount": amount});
+        let list = "/v1/budget-items/5/linkable-transactions";
+        for (method, uri, body, status, code) in [
+            (
+                "POST",
+                "5/links",
+                link(11, "25.51"),
+                409,
+                "budget_link_too_large",
+            ),
+            ("POST", "5/links", link(12, "1"), 404, "not_found"),
+            ("POST", "6/links", link(11, "1"), 404, "not_found"),
+            ("POST", "5/links", link(0, "1"), 400, "validation_error"),
+            ("POST", "5/links", link(11, "1e3"), 400, "validation_error"),
+            (
+                "POST",
+                "5/links",
+                json!({"transaction_id": 11}),
+                400,
+                "invalid_json",
+            ),
+            ("POST", "x/links", link(11, "1"), 400, "validation_error"),
+        ] {
+            let (actual, answer) = request(method, &format!("/v1/budget-items/{uri}"), body).await;
+            assert_eq!(
+                (actual, &answer["error"]["code"]),
+                (status, &json!(code)),
+                "{uri}"
+            );
+        }
+        for (method, uri, status) in [
+            ("GET", format!("{list}?limit=0"), 400),
+            ("GET", format!("{list}?limit=101"), 400),
+            ("GET", format!("{list}?offset=-1"), 400),
+            ("GET", format!("{list}?sort=x"), 400),
+            ("GET", "/v1/transactions/12/budget-links".into(), 404),
+            ("DELETE", "/v1/budget-links/22".into(), 404),
+        ] {
+            let (actual, _) = request(method, &uri, Value::Null).await;
+            assert_eq!(actual, status, "{method} {uri}");
         }
     }
 }

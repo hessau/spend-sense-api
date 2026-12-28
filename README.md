@@ -313,6 +313,12 @@ All budget routes require a completed authenticated profile and work on the curr
 | POST | `/v1/budgets/{month}/items` | 201 adds planned income or an expense |
 | PATCH | `/v1/budget-items/{itemId}` | 200 changes, includes or excludes an item; needs `expected_version` |
 | DELETE | `/v1/budget-items/{itemId}` | 204 removes an item; needs `expected_version` in the query |
+| POST | `/v1/budget-items/{itemId}/links` | 201 links part or all of a transaction to an item |
+| GET | `/v1/budget-items/{itemId}/linkable-transactions` | 200 transactions that fit the item and still have an amount to link |
+| DELETE | `/v1/budget-links/{linkId}` | 204 removes a link, in any month |
+| GET | `/v1/transactions/{transactionId}/budget-links` | 200 a transaction's links and the amount not linked |
+
+`POST /v1/transactions` also takes `budget_item_id`, which links the new transaction to that item in the same save.
 
 The POST routes require one `Idempotency-Key`, with the same syntax as transactions. Months are written `YYYY-MM` and roles are `available`, `reserve` or `excluded`. Errors and exact fields are in `/docs` and the [endpoint pages](.agents/knowledge/INDEX.md).
 

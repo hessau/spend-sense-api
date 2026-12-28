@@ -14,6 +14,10 @@ As discovery questions are answered, list each new page below under its area wit
 - [POST /v1/budgets/{month}/items](api/endpoints/post__v1__budgets__param-month__items.md) — Plan income or an expense.
 - [PATCH /v1/budget-items/{itemId}](api/endpoints/patch__v1__budget-items__param-itemid.md) — Change, include or exclude a planned item.
 - [DELETE /v1/budget-items/{itemId}](api/endpoints/delete__v1__budget-items__param-itemid.md) — Remove a planned item.
+- [POST /v1/budget-items/{itemId}/links](api/endpoints/post__v1__budget-items__param-itemid__links.md) — Link a transaction to a planned item.
+- [GET /v1/budget-items/{itemId}/linkable-transactions](api/endpoints/get__v1__budget-items__param-itemid__linkable-transactions.md) — Transactions that fit an item.
+- [DELETE /v1/budget-links/{linkId}](api/endpoints/delete__v1__budget-links__param-linkid.md) — Remove a link.
+- [GET /v1/transactions/{transactionId}/budget-links](api/endpoints/get__v1__transactions__param-transactionid__budget-links.md) — A transaction's links.
 
 - [GET /v1/timezones](api/endpoints/get__v1__timezones.md) — Shared Mexico/US billing catalog, exact new-card validation and historical replay compatibility.
 
@@ -83,7 +87,7 @@ As discovery questions are answered, list each new page below under its area wit
 
 - [Account rules](domains/accounts/rules.md) — Ownership, metadata, filtering and terminal closure.
 
-- [Budget rules](domains/budgets/rules.md) — Setup, the current month, account roles, planned items, figures and repeated requests.
+- [Budget rules](domains/budgets/rules.md) — Setup, the current month, account roles, planned items, links, figures and repeated requests.
 
 - [Category rules](domains/categories/rules.md) — Ownership, names, lifecycle and compatibility.
 

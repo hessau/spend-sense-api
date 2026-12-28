@@ -2,6 +2,8 @@
 
 Installment extension verified 2026-11-15: planned expenses cannot be deleted; return 409 installment_purchase_immutable. This preserves source principal and its schedule. Existing non-planned soft-deletion/repeat behavior remains. Sources: [adapter](../../../../crates/spendsense-postgres/src/transaction.rs), [tests](../../../../crates/spendsense-postgres/tests/installments.rs).
 
+Budget links, verified 2026-12-28: deleting a transaction also removes its links. [Tests](../../../../crates/spendsense-postgres/tests/budget_links.rs).
+
 Last verified: 2026-11-13
 
 Requires bearer authentication and completed profile.

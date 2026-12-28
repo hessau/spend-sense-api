@@ -114,7 +114,7 @@ Run `./scripts/verify` at each step, and `./scripts/verify-full` at the end.
 - [x] Step 1 (December 28, 2026)
 - [x] Step 2 (December 28, 2026), in three PRs to stay under 800 lines: the table, then adding and removing links, then the lists
 - [x] Step 3 (December 28, 2026)
-- [ ] Step 4
+- [x] Step 4 (December 28, 2026)
 - [ ] Step 5
 
 ## Surprises & Discoveries

@@ -1,8 +1,8 @@
 # API response documentation coverage
 
-Last verified: 2026-12-27
+Last verified: 2026-12-28
 
-Public Scalar/OpenAPI covers 52 operations across 40 paths: health, profiles, accounts,
+Public Scalar/OpenAPI covers 56 operations across 44 paths: health, profiles, accounts,
 account currencies, transactions, transfers, dashboard, budget and credit-card operations. Category and shared reference-data
 operations retain their existing README contracts but are excluded from generated OpenAPI.
 
