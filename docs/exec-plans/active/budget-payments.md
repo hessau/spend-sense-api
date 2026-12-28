@@ -112,7 +112,7 @@ Run `./scripts/verify` at each step, and `./scripts/verify-full` at the end.
 
 - [x] Agree on the plan (December 28, 2026)
 - [x] Step 1 (December 28, 2026)
-- [ ] Step 2
+- [ ] Step 2, in three PRs to stay under 800 lines: the table, then adding and removing links (December 28, 2026), then the lists
 - [ ] Step 3
 - [ ] Step 4
 - [ ] Step 5
@@ -128,6 +128,8 @@ The entries marked **Proposed** were agreed when the owner asked for the plan to
 
 | Date | Decision | Why | Replaces |
 | --- | --- | --- | --- |
+| 2026-12-28 | Adding or removing a link leaves the item's version alone | The user's plan did not change, so an open edit form stays valid. The alternative, raising the version, would refuse that edit | - |
+| 2026-12-28 | Removed links keep their row | Removing a link twice can then succeed, as with items | - |
 | 2026-12-28 | **Proposed:** a link for a whole transaction follows its new amount | Fixing a typing mistake is the usual case, and would otherwise take three steps | - |
 | 2026-12-28 | **Proposed:** links have no version check | They are only added or removed, so there is no older edit to overwrite | For links only, the agreed rule that new budget routes require version checks |
 | 2026-12-28 | **Proposed:** link only to items of the current month | The same limit as slice 1. Opening past months belongs with the month change in slice 4 | - |
