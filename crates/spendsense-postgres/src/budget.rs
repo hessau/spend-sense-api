@@ -1120,14 +1120,12 @@ impl BudgetStore for Postgres {
             return Err(BudgetRefusal::SetupRequired.into());
         };
         require_version(saved.version, item.version)?;
-        let progress = saved.progress();
-        current.allow_carry_over(from, &progress)?;
+        current.allow_carry_over(from, &saved.progress())?;
         sqlx::query(
-            "INSERT INTO budget_item_past_month(budget_item_id,budget_month_id,expected_date,amount,linked_amount)
-             SELECT id,budget_month_id,expected_date,amount,$2 FROM budget_item WHERE id=$1",
+            "INSERT INTO budget_item_past_month(budget_item_id,budget_month_id,name,kind,category_id,currency_id,expected_date,amount)
+             SELECT id,budget_month_id,name,kind,category_id,currency_id,expected_date,amount FROM budget_item WHERE id=$1",
         )
         .bind(item.id)
-        .bind(progress.linked)
         .execute(&mut *tx)
         .await
         .map_err(storage)?;

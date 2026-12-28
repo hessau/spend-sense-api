@@ -31,7 +31,7 @@ Last verified: 2026-12-28
 
 - An item is unfinished when it is included, not removed, and still has something to pay or receive. A started month lists what the last started month left unfinished; those items count in none of its figures.
 - Carrying one over moves the same item to the current month, with its plan and links. It is expected today, and it stops repeating, because the month already got its own copy.
-- The month it left keeps the date, planned amount and linked amount it had. An item can move again later.
+- The month it left keeps the name, category, currency, date and planned amount it had. A link belongs to the month the item was in when the link was made. An item can move again later.
 - Only an unfinished item of an earlier month can move, from its current version, once the current month has started.
 
 ## Links
@@ -60,6 +60,7 @@ Last verified: 2026-12-28
 - A currency is covered when its projected money left is zero or more, needs the reserve when only the reserve makes it so, and is short otherwise.
 - The outlook starts from the current month's projected money left. Each later month adds repeating income and takes off repeating expenses and card payments. An item repeats there also when this month's is excluded.
 - Card payments of a later month are the bills due by its end, less what earlier months already counted. Installments not billed yet are placed in the bill their date falls in, unless that bill exists, because its estimate has them.
+- A card purchase recorded after a closing date is in no bill until the user closes that bill, so it is missing from every month. Money in an account without a role is missing too, which includes every account when the month before was not started. The outlook says when either is the case.
 - The outlook leaves out later card purchases, one-time items and unfinished items. The reserve stays as it is today. Nothing is saved.
 
 ## Earlier months
