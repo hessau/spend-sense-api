@@ -328,12 +328,13 @@ pub struct ItemProgress {
 
 impl ItemProgress {
     pub fn status(&self) -> ItemStatus {
-        if self.linked.is_zero() {
-            ItemStatus::Unpaid
-        } else if self.linked < self.planned.amount {
-            ItemStatus::PartiallyPaid
-        } else {
+        // First, because nothing can be left of the part that one month has.
+        if self.linked >= self.planned.amount {
             ItemStatus::Paid
+        } else if self.linked.is_zero() {
+            ItemStatus::Unpaid
+        } else {
+            ItemStatus::PartiallyPaid
         }
     }
 
@@ -983,6 +984,7 @@ mod tests {
         );
         // Its earlier payment was unlinked, or its plan lowered.
         let less = linked(ItemKind::Expense, "4000", "0").since(&money("5000"));
+        assert_eq!(less.status(), ItemStatus::Paid);
         assert_eq!((less.planned.amount, less.linked), (money("0"), money("0")));
     }
 
