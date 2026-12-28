@@ -659,6 +659,10 @@ pub(crate) struct PurchasePreviewResponse {
     /// The worst of the same months without it.
     #[schema(pattern = "^(covered|needs_reserve|short)$")]
     health_without: &'static str,
+    /// As in GET /v1/budget-outlook: a card has a bill to close.
+    closing_pending: bool,
+    /// As in GET /v1/budget-outlook: some account has no role yet.
+    roles_missing: bool,
     /// From the current month to the last payment, and never less than six months after this one.
     months: Vec<PurchasePreviewMonth>,
 }
@@ -674,6 +678,8 @@ impl From<PurchasePreview> for PurchasePreviewResponse {
         });
         Self {
             months: months.collect(),
+            closing_pending: preview.closing_pending,
+            roles_missing: preview.roles_missing,
             health: preview.health_with().as_str(),
             health_without: preview.health_without().as_str(),
             currency_id: preview.currency_id,
@@ -2075,6 +2081,8 @@ pub(crate) mod tests {
         assert_eq!(status, 200);
         let data = &answer["data"];
         assert_eq!(data["months"].as_array().unwrap().len(), 7);
+        assert_eq!(data["closing_pending"], true);
+        assert_eq!(data["roles_missing"], false);
         assert_eq!(
             json!([
                 data["currency_code"],

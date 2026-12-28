@@ -11,7 +11,7 @@ What a purchase would do to each month. Saves nothing, so it needs no key.
 | `first_month` | `YYYY-MM`: the current month or one of the next 12 |
 | `payments` | 1 to 24, one each month |
 
-`data` has the currency, `health` (the worst month with the purchase), `health_without` (the worst without it) and `months`. Each month has `month`, `payment`, `money_left_without`, `money_left_with` and `health`. They start this month and end with the last payment, or six months after this one if that is later.
+`data` has the currency, `health` (the worst month with the purchase), `health_without` (the worst without it), `closing_pending` and `roles_missing` as in the [outlook](get__v1__budget-outlook.md), and `months`. Each month has `month`, `payment`, `money_left_without`, `money_left_with` and `health`. They start this month and end with the last payment, or six months after this one if that is later.
 
 | Error | When |
 | --- | --- |

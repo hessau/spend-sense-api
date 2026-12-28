@@ -351,6 +351,9 @@ pub struct PurchasePreview {
     pub currency_id: i64,
     pub currency_code: String,
     pub reserve: BigDecimal,
+    /// As in the outlook.
+    pub closing_pending: bool,
+    pub roles_missing: bool,
     pub months: Vec<PurchaseMonth>,
 }
 
@@ -390,6 +393,8 @@ pub async fn preview_purchase(
         currency_id: currency,
         currency_code: codes.get(&currency).cloned().unwrap_or_default(),
         reserve: figures.reserve,
+        closing_pending: outlook.closing_pending(),
+        roles_missing: outlook.roles_missing(),
         months: purchase.effect(months),
     })
 }
