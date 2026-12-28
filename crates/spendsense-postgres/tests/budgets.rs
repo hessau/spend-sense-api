@@ -147,6 +147,14 @@ async fn items_need_a_name_a_positive_amount_and_a_category_of_their_kind(pool: 
         )
         .await;
     }
+    for day in ["0", "32"] {
+        f.refuses(
+            "budget_item_repeat_day_check",
+            &format!("UPDATE budget_item SET repeat_day={day}"),
+        )
+        .await;
+    }
+    f.accepts("UPDATE budget_item SET repeat_day=31").await;
     f.refuses(
         "budget_item_version_check",
         "UPDATE budget_item SET version=0",
