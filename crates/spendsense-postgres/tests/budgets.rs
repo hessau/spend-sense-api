@@ -193,6 +193,7 @@ async fn a_category_with_planned_items_keeps_its_type(pool: PgPool) {
         .unwrap();
     assert_eq!(renamed.kind, CategoryType::Expense);
     // Without items, the type can still change.
+    f.accepts("DELETE FROM budget_item_past_month").await;
     f.accepts("DELETE FROM budget_item").await;
     let changed = categories.update(f.user, pets.id, None, to_income).await;
     assert_eq!(changed.unwrap().kind, CategoryType::Income);
