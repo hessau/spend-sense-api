@@ -798,7 +798,7 @@ async fn items_are_only_changed_by_their_user_in_their_month(pool: PgPool) {
 async fn a_new_month_starts_with_copies_of_the_repeating_items(pool: PgPool) {
     let f = Fixture::new(pool).await;
     let (user, food) = f.planner("alice").await;
-    f.planner("bob").await;
+    let (bob, bobs) = f.planner("bob").await;
     let monthly = |name: &str, day: &str| ItemFields {
         name: name.into(),
         expected_date: day.parse().unwrap(),
@@ -806,6 +806,9 @@ async fn a_new_month_starts_with_copies_of_the_repeating_items(pool: PgPool) {
         ..rent(food)
     };
     let once = f.add(user, "once", rent(food)).await.unwrap();
+    let mut other = monthly("Bob's", "2027-01-10");
+    other.category_id = bobs;
+    f.add(bob, "other", other).await.unwrap();
     f.add(user, "end", monthly("End", "2027-01-31"))
         .await
         .unwrap();
@@ -859,6 +862,18 @@ async fn a_new_month_starts_with_copies_of_the_repeating_items(pool: PgPool) {
         ["Excluded 2027-05-10", "End 2027-05-31"]
     );
     assert_eq!(may.repeating[1].planned.amount, money(55));
+    let stopped = SavedItem {
+        id: view.items[0].id,
+        version: 1,
+    };
+    let stop = ItemPatch {
+        repeats: Some(false),
+        ..Default::default()
+    };
+    let change = f.db.change_item(user, stopped, stop, time(now)).await;
+    change.unwrap();
+    let may = f.view(user, "2027-05-10").await;
+    assert_eq!(days(&may.repeating), ["End 2027-05-31"]);
     // Months already planned stay as they were.
     let january = f.view(user, "2027-01-10").await;
     assert_eq!(january.items.len(), 3);
@@ -913,6 +928,14 @@ async fn the_outlook_counts_repeating_items_and_each_installment_once(pool: PgPo
     // A month that has not started counts its copies once.
     let february = time("2025-02-01T18:00:00Z");
     let forecast = f.db.outlook(user, february).await.unwrap();
+    let gaps = |o: &Outlook| (o.closing_pending(), o.roles_missing());
+    // Whether a bill can be closed follows the real clock, so this one waits in every month here.
+    assert_eq!(gaps(&outlook), (true, false));
+    assert_eq!(gaps(&forecast), (true, false));
+    // February was not started, so March has no roles to copy.
+    let march = time("2025-03-01T18:00:00Z");
+    let later = f.db.outlook(user, march).await.unwrap();
+    assert_eq!(gaps(&later), (true, true));
     let march = &forecast.months(1)[0].figures[&2];
     assert_eq!(
         (&march.income, &march.card_payments),

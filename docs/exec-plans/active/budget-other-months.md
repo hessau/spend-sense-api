@@ -96,6 +96,7 @@ The owner asked for this plan to be written and built without waiting, so every 
 | 2026-12-28 | D5: three states and no threshold | "Less than 10% left" would be an invented number. Zero and the reserve already have a meaning | - |
 | 2026-12-28 | D15: an earlier month shows plan and payments, not balances | Those are facts that are saved. Old balances and projections would have to be rebuilt | - |
 | 2026-12-28 | D16: the future is an outlook, not a plan | Planning future months needs items, roles and versions for months that have not started | - |
+| 2026-12-28 | D24: the outlook says when a bill is waiting to be closed or an account has no role | A review showed that its figures are then too high or too low without a hint. The alternative was to guess the missing bill | - |
 
 ## Outcomes & Retrospective
 
