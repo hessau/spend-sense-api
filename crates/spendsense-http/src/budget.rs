@@ -481,7 +481,7 @@ impl From<MonthBudget> for MonthBudgetResponse {
     }
 }
 
-fn map_error(error: BudgetError, id: RequestId) -> ApiError {
+pub(crate) fn map_error(error: BudgetError, id: RequestId) -> ApiError {
     let conflict = |code, message| ApiError::new(StatusCode::CONFLICT, code, message, id.clone());
     let refusal = match error {
         BudgetError::Refused(refusal) => refusal,

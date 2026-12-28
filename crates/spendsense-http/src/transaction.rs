@@ -376,6 +376,7 @@ pub(crate) fn map_error(e: TransactionError, id: RequestId) -> ApiError {
     tracing::warn!(error = ?e, "financial request failed");
     let (status, code, message) = match e {
         TransactionError::Card(e) => return crate::credit_card::map_error(e, id),
+        TransactionError::Budget(e) => return crate::budget::map_error(e.into(), id),
         TransactionError::InvalidInput => return invalid(id),
         TransactionError::Storage => return ApiError::internal(id),
         TransactionError::NotFound => (
@@ -474,6 +475,7 @@ pub(crate) async fn create(
             profile.user.id,
             k,
             TransactionCreate {
+                budget_item: None,
                 fields: v,
                 installment_plan,
             },

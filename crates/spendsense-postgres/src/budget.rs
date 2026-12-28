@@ -8,13 +8,95 @@ use bigdecimal::BigDecimal;
 use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::{Value, json};
 use spendsense_app::{
-    budget::*, reference_data::is_available_timezone, transaction::validate_amount,
+    budget::*,
+    reference_data::is_available_timezone,
+    transaction::{
+        ForBudgetItem, Transaction, TransactionDraft, TransactionError, validate_amount,
+    },
 };
 use sqlx::{Postgres as Pg, Transaction as Tx};
 use std::collections::BTreeMap;
 
 fn storage<E>(_: E) -> BudgetError {
     BudgetError::Storage
+}
+
+/// For a transaction whose links do not allow what was asked.
+fn for_transaction(error: BudgetError) -> TransactionError {
+    match error {
+        BudgetError::Refused(refusal) => TransactionError::Budget(refusal),
+        BudgetError::InvalidInput => TransactionError::InvalidInput,
+        BudgetError::IdempotencyConflict => TransactionError::IdempotencyConflict,
+        BudgetError::Storage => TransactionError::Storage,
+    }
+}
+
+/// Every change to a transaction takes this before it locks an account. Otherwise two links could
+/// use the same money, or two requests could wait for each other forever.
+pub(crate) async fn lock_links(tx: &mut Tx<'_, Pg>, owner: i64) -> Result<(), TransactionError> {
+    lock_budget(tx, owner).await.map_err(for_transaction)
+}
+
+/// Links a new transaction to an item, for its whole amount.
+pub(crate) async fn link_new_transaction(
+    tx: &mut Tx<'_, Pg>,
+    owner: i64,
+    transaction: &Transaction,
+    item: ForBudgetItem,
+) -> Result<(), TransactionError> {
+    let link = Link {
+        item_id: item.item_id,
+        amount: transaction.fields.amount.clone(),
+    };
+    insert_link(tx, owner, transaction.id, &link, item.now)
+        .await
+        .map(|_| ())
+        .map_err(for_transaction)
+}
+
+/// Checks a change against the transaction's links, and changes the link that follows its amount.
+pub(crate) async fn change_links(
+    tx: &mut Tx<'_, Pg>,
+    owner: i64,
+    transaction_id: i64,
+    next: &TransactionDraft,
+) -> Result<(), TransactionError> {
+    let (saved, links) = link_source(tx, owner, transaction_id)
+        .await
+        .map_err(for_transaction)?;
+    let next = LinkSource {
+        kind: ItemKind::parse(next.kind.as_str()),
+        currency_id: next.currency_id,
+        amount: next.amount.clone(),
+    };
+    let follows = saved.allow_change(&next, &links);
+    let Some(amount) = follows.map_err(TransactionError::Budget)? else {
+        return Ok(());
+    };
+    sqlx::query(
+        "UPDATE budget_link SET amount=$2,updated_at=now() WHERE transaction_id=$1 AND removed_at IS NULL",
+    )
+    .bind(transaction_id)
+    .bind(amount)
+    .execute(&mut **tx)
+    .await
+    .map(|_| ())
+    .map_err(|_| TransactionError::Storage)
+}
+
+/// A deleted transaction pays for nothing.
+pub(crate) async fn remove_links(
+    tx: &mut Tx<'_, Pg>,
+    transaction_id: i64,
+) -> Result<(), TransactionError> {
+    sqlx::query(
+        "UPDATE budget_link SET removed_at=now(),updated_at=now() WHERE transaction_id=$1 AND removed_at IS NULL",
+    )
+    .bind(transaction_id)
+    .execute(&mut **tx)
+    .await
+    .map(|_| ())
+    .map_err(|_| TransactionError::Storage)
 }
 
 async fn current_month(
