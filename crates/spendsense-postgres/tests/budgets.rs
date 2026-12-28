@@ -248,3 +248,21 @@ async fn a_transaction_and_an_item_have_one_link_above_zero(pool: PgPool) {
     f.accepts("UPDATE budget_link SET removed_at=now()").await;
     f.accepts(&link("6")).await;
 }
+
+#[sqlx::test(migrations = false)]
+async fn an_item_leaves_a_month_once_with_something_left(pool: PgPool) {
+    let f = fixture(pool).await;
+    f.accepts(&item("'expense',:food,'Rent',10")).await;
+    let left = |amount: &str, linked: &str| {
+        format!(
+            "INSERT INTO budget_item_past_month(budget_item_id,budget_month_id,expected_date,amount,linked_amount)
+             SELECT id,budget_month_id,expected_date,{amount},{linked} FROM budget_item"
+        )
+    };
+    let nothing_left = "budget_item_past_month_linked_check";
+    f.refuses(nothing_left, &left("10", "10")).await;
+    f.refuses(nothing_left, &left("10", "-1")).await;
+    f.accepts(&left("10", "4")).await;
+    f.refuses("budget_item_past_month_pkey", &left("10", "4"))
+        .await;
+}
