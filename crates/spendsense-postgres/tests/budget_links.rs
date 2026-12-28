@@ -378,6 +378,12 @@ async fn a_linked_item_can_change_its_plan_or_be_removed(pool: PgPool) {
     // Linking does not change the item's version.
     let item = change(item, lower).await.unwrap();
     assert_eq!(f.shown(user).await.0, ItemStatus::Paid);
+    let raise = ItemPatch {
+        amount: Some(money("100")),
+        ..Default::default()
+    };
+    let item = change(item, raise).await.unwrap();
+    assert_eq!(f.shown(user).await.0, ItemStatus::PartiallyPaid);
     f.db.remove_item(user.id, item, time(JANUARY))
         .await
         .unwrap();
