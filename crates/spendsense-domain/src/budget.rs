@@ -72,6 +72,8 @@ pub enum BudgetRefusal {
     MonthNotStarted,
     /// Missing, another user's, or an account that cannot have a role.
     AccountNotFound,
+    /// The first payment must be in the current month or one of the next `Purchase::MAX_WAIT`.
+    PurchaseMonthOutOfRange,
     /// Not a month before the current one that was started.
     PastMonthNotFound,
     /// These accounts have no role yet, so the month cannot start.
@@ -484,7 +486,8 @@ impl MonthFigures {
 }
 
 /// Whether the money of a month covers its plan, in one currency.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// From best to worst.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Health {
     Covered,
     /// Only with money that was set aside.
@@ -582,6 +585,70 @@ pub fn months_ahead(
         months.push(MonthAhead { month, figures });
     }
     months
+}
+
+/// A purchase the user is thinking about, paid in monthly parts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Purchase {
+    pub currency_id: i64,
+    pub first_payment: BudgetMonth,
+    /// One for each month from the first.
+    pub payments: Vec<BigDecimal>,
+}
+
+impl Purchase {
+    pub const MAX_PAYMENTS: u16 = 24;
+    /// How long after the current month the first payment can be.
+    pub const MAX_WAIT: u32 = 12;
+
+    /// How many months after `current` its last payment is.
+    pub fn months_until_paid(&self, current: BudgetMonth) -> Result<usize, BudgetRefusal> {
+        let mut later = std::iter::successors(Some(current), |month| month.next());
+        let wait = later
+            .by_ref()
+            .take(Self::MAX_WAIT as usize + 1)
+            .position(|month| month == self.first_payment)
+            .ok_or(BudgetRefusal::PurchaseMonthOutOfRange)?;
+        Ok((wait + self.payments.len()).saturating_sub(1))
+    }
+
+    /// Each month with and without it. `months` are the money left in its currency without it, from
+    /// the current month on.
+    pub fn effect(&self, months: Vec<(BudgetMonth, BigDecimal)>) -> Vec<PurchaseMonth> {
+        let mut payments = self.payments.iter();
+        let mut paid = BigDecimal::zero();
+        let months = months.into_iter().map(|(month, without)| {
+            let payment = match month >= self.first_payment {
+                true => payments.next().cloned().unwrap_or_default(),
+                false => BigDecimal::zero(),
+            };
+            paid += &payment;
+            PurchaseMonth {
+                month,
+                payment,
+                left_with: &without - &paid,
+                left_without: without,
+            }
+        });
+        months.collect()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PurchaseMonth {
+    pub month: BudgetMonth,
+    pub payment: BigDecimal,
+    pub left_without: BigDecimal,
+    pub left_with: BigDecimal,
+}
+
+/// The health of the worst of these months.
+pub fn worst_health<'a>(
+    money_left: impl Iterator<Item = &'a BigDecimal>,
+    reserve: &BigDecimal,
+) -> Health {
+    let months = money_left.map(|left| Health::of(left, reserve));
+    months.max().unwrap_or(Health::Covered)
 }
 
 /// How an earlier month turned out in one currency.
@@ -830,6 +897,70 @@ mod tests {
         // A payment without a bill lowers the first ones.
         let paid = card(&[("2027-02-20", "300"), ("2027-03-20", "300")], "400");
         assert_eq!(ahead(&[], &[paid], 2), [[0, 0, 0, 1_000], [0, 0, 200, 800]]);
+    }
+
+    fn purchase(first: &str, payments: &[&str]) -> Purchase {
+        Purchase {
+            currency_id: MXN,
+            first_payment: BudgetMonth::containing(date(first)).unwrap(),
+            payments: payments.iter().map(|amount| money(amount)).collect(),
+        }
+    }
+
+    #[test]
+    fn a_purchase_lowers_each_month_from_its_first_payment() {
+        // 3,000 now and 1,000 more each month.
+        let months = || {
+            let months = std::iter::successors(Some(january()), |month| month.next());
+            months
+                .zip([3_000, 4_000, 5_000, 6_000].map(BigDecimal::from))
+                .collect::<Vec<_>>()
+        };
+        for (purchase, expected, worst) in [
+            (
+                purchase("2027-01-01", &["2500"]),
+                [500, 1_500, 2_500, 3_500],
+                Health::Covered,
+            ),
+            (
+                purchase("2027-02-01", &["2000", "2000", "2000"]),
+                [3_000, 2_000, 1_000, 0],
+                Health::Covered,
+            ),
+            // Later months are covered, but this one is not.
+            (
+                purchase("2027-01-01", &["3200"]),
+                [-200, 800, 1_800, 2_800],
+                Health::NeedsReserve,
+            ),
+            (
+                purchase("2027-02-01", &["4501"]),
+                [3_000, -501, 499, 1_499],
+                Health::Short,
+            ),
+        ] {
+            let effect = purchase.effect(months());
+            let left: Vec<_> = effect.iter().map(|m| m.left_with.clone()).collect();
+            assert_eq!(left, expected.map(BigDecimal::from));
+            assert_eq!(worst_health(left.iter(), &money("500")), worst);
+            let without: Vec<_> = effect
+                .into_iter()
+                .map(|m| (m.month, m.left_without))
+                .collect();
+            assert_eq!(without, months());
+        }
+    }
+
+    #[test]
+    fn a_purchase_starts_within_a_year() {
+        let months =
+            |first, payments: &[&str]| purchase(first, payments).months_until_paid(january());
+        assert_eq!(months("2027-01-31", &["1"]), Ok(0));
+        assert_eq!(months("2027-02-01", &["1", "1", "1"]), Ok(3));
+        assert_eq!(months("2028-01-01", &["1"]), Ok(12));
+        let refused = Err(BudgetRefusal::PurchaseMonthOutOfRange);
+        assert_eq!(months("2028-02-01", &["1"]), refused);
+        assert_eq!(months("2026-12-31", &["1"]), refused);
     }
 
     #[test]
