@@ -113,7 +113,7 @@ Run `./scripts/verify` at each step, and `./scripts/verify-full` at the end.
 - [x] Agree on the plan (December 28, 2026)
 - [x] Step 1 (December 28, 2026)
 - [x] Step 2 (December 28, 2026), in three PRs to stay under 800 lines: the table, then adding and removing links, then the lists
-- [ ] Step 3
+- [x] Step 3 (December 28, 2026)
 - [ ] Step 4
 - [ ] Step 5
 
@@ -128,6 +128,8 @@ The entries marked **Proposed** were agreed when the owner asked for the plan to
 
 | Date | Decision | Why | Replaces |
 | --- | --- | --- | --- |
+| 2026-12-28 | Recording a transaction without an item does not take the budget lock | It has no link to protect. Changes and deletions always take it | The plan's "transaction changes will take the budget lock", for new transactions only |
+| 2026-12-28 | Deleting a transaction removes its links | Every read can then trust that a link that is not removed counts | - |
 | 2026-12-28 | The list of linkable transactions repeats the link rule in SQL, in `linkable_transactions` of the PostgreSQL adapter | The database must filter to make pages. `LinkSource::allow_link` still decides when a link is saved, and one test checks both | - |
 | 2026-12-28 | Adding or removing a link leaves the item's version alone | The user's plan did not change, so an open edit form stays valid. The alternative, raising the version, would refuse that edit | - |
 | 2026-12-28 | Removed links keep their row | Removing a link twice can then succeed, as with items | - |
