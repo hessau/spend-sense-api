@@ -1837,7 +1837,7 @@ pub(crate) mod tests {
         }
         async fn currency_places(&self, currency_id: i64) -> Result<i16, BudgetError> {
             match currency_id {
-                1 => Ok(2),
+                1 | 2 => Ok(2),
                 _ => Err(BudgetError::InvalidInput),
             }
         }
@@ -2302,6 +2302,11 @@ pub(crate) mod tests {
             (json!({"amount": "0.02"}), "input"),
             (json!({"amount": "1.001", "payments": 1}), "input"),
             (json!({"currency_id": 9}), "input"),
+            // The card has another currency.
+            (
+                json!({"currency_id": 2, "first_month": null, "card": {"account_id": 8, "purchase_date": "2027-01-20"}}),
+                "input",
+            ),
         ] {
             let (status, answer) = request("POST", uri, body(change.clone())).await;
             assert_eq!(status, 400, "{change}");
