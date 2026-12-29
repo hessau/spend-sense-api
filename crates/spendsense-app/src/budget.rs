@@ -213,7 +213,11 @@ impl TemplateFields {
     /// Takes over what an edit of one of its items changed, and nothing else: the item could already
     /// be different for its month only. The type goes with the category, and the amount with the
     /// currency, because each pair must fit together.
-    pub fn after_change(mut self, before: &ItemFields, after: &ItemFields) -> Self {
+    pub fn after_change(
+        mut self,
+        before: &ItemFields,
+        after: &ItemFields,
+    ) -> Result<Self, BudgetError> {
         if before.name != after.name {
             self.name.clone_from(&after.name);
         }
@@ -226,8 +230,9 @@ impl TemplateFields {
         }
         self.schedule = self
             .schedule
-            .moved(before.expected_date, after.expected_date);
-        self
+            .moved(before.expected_date, after.expected_date)
+            .ok_or(BudgetError::InvalidInput)?;
+        Ok(self)
     }
 
     pub fn checked(mut self, decimal_places: i16) -> Result<Self, BudgetError> {

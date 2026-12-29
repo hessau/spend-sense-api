@@ -6,7 +6,7 @@ Changes a planned item in the current month. No balance changes.
 
 Body: `expected_version`, the item's version the change is based on, and at least one field from [adding an item](post__v1__budgets__param-month__items.md). Fields left out keep their value; null is refused. Changing `type` needs a category of the new type.
 
-With `from_now_on: true`, the item's template gets the same changes, for the months to come. Only what this request really changes: an amount that was already different in this month is not copied. `included` never reaches the template.
+With `from_now_on: true`, the item's template gets the same changes, for the months to come. Only what this request really changes: an amount that was already different in this month is not copied. `included` never reaches the template. A date that would put both days of an item that repeats twice a month on the same day returns 400.
 
 Returns 200 with `data.id` and the new `data.version`.
 
