@@ -91,6 +91,8 @@ pub struct TransactionCreate {
     pub installment_plan: Option<crate::credit_card::PlanInput>,
     /// Links the whole transaction to this item. If either part fails, nothing is saved.
     pub budget_item_id: Option<i64>,
+    /// Nothing more will be paid or received for that item.
+    pub final_payment: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Transaction {
@@ -364,6 +366,10 @@ impl Transactions {
     ) -> Result<Transaction, TransactionError> {
         validate_key(key)?;
         let fields = normalize_draft(command.fields)?;
+        // It finishes an item, so there must be one.
+        if command.final_payment && command.budget_item_id.is_none() {
+            return Err(TransactionError::InvalidInput);
+        }
         if command.installment_plan.as_ref().is_some_and(|plan| {
             fields.kind != TransactionType::Expense
                 || !(2..=120).contains(&plan.installment_count)
@@ -379,6 +385,7 @@ impl Transactions {
                     fields,
                     installment_plan: command.installment_plan,
                     budget_item_id: command.budget_item_id,
+                    final_payment: command.final_payment,
                 },
             )
             .await

@@ -145,7 +145,7 @@ async fn category(
     Ok(())
 }
 // All nullable inputs are explicit JSON null; normalized money/time compare semantically.
-const REQUEST: &str = "jsonb_build_object('account_id',$3::bigint,'currency_id',$4::bigint,'type',$5::text,'category_id',$6::bigint,'adjustment_direction',$7::text,'amount',$8::text,'transaction_date',$9::text,'description',$10::text,'notes',$11::text) || CASE WHEN $12::jsonb IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('installment_plan',$12::jsonb) END || CASE WHEN $13::bigint IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('budget_item_id',$13::bigint) END";
+const REQUEST: &str = "jsonb_build_object('account_id',$3::bigint,'currency_id',$4::bigint,'type',$5::text,'category_id',$6::bigint,'adjustment_direction',$7::text,'amount',$8::text,'transaction_date',$9::text,'description',$10::text,'notes',$11::text) || CASE WHEN $12::jsonb IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('installment_plan',$12::jsonb) END || CASE WHEN $13::bigint IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('budget_item_id',$13::bigint) END || CASE WHEN $14 THEN jsonb_build_object('final_payment',true) ELSE '{}'::jsonb END";
 async fn reserve(
     tx: &mut Tx<'_, Pg>,
     owner: i64,
@@ -153,13 +153,14 @@ async fn reserve(
     v: &TransactionDraft,
     plan: Option<&spendsense_app::credit_card::PlanInput>,
     budget_item: Option<i64>,
+    final_payment: bool,
 ) -> Result<Option<Transaction>, TransactionError> {
     let plan_json=plan.map(|p|serde_json::json!({"installment_count":p.installment_count,
         "first_billing_date":p.first_billing_date,"expected_settings_version":p.expected_settings_version}));
     let amount = v.amount.normalized().to_plain_string();
     let date = v.transaction_date.to_rfc3339();
     let inserted=sqlx::query(&format!("INSERT INTO transaction_create_receipt(user_id,key,request) VALUES($1,$2,{REQUEST}) ON CONFLICT(user_id,key) DO NOTHING"))
-        .bind(owner).bind(key).bind(v.account_id).bind(v.currency_id).bind(v.kind.as_str()).bind(v.category_id).bind(v.adjustment_direction.map(AdjustmentDirection::as_str)).bind(&amount).bind(&date).bind(&v.description).bind(&v.notes).bind(&plan_json).bind(budget_item)
+        .bind(owner).bind(key).bind(v.account_id).bind(v.currency_id).bind(v.kind.as_str()).bind(v.category_id).bind(v.adjustment_direction.map(AdjustmentDirection::as_str)).bind(&amount).bind(&date).bind(&v.description).bind(&v.notes).bind(&plan_json).bind(budget_item).bind(final_payment)
         .execute(&mut **tx).await.map_err(storage)?.rows_affected();
     if inserted == 1 {
         return Ok(None);
@@ -180,6 +181,7 @@ async fn reserve(
     .bind(&v.notes)
     .bind(&plan_json)
     .bind(budget_item)
+    .bind(final_payment)
     .fetch_one(&mut **tx)
     .await
     .map_err(storage)?;
@@ -253,6 +255,7 @@ impl TransactionStore for Postgres {
                 fields: v,
                 installment_plan: None,
                 budget_item_id: None,
+                final_payment: false,
             },
         )
         .await
@@ -271,7 +274,10 @@ impl TransactionStore for Postgres {
         }
         let mut tx = self.pool.begin().await.map_err(storage)?;
         let item = command.budget_item_id;
-        if let Some(replay) = reserve(&mut tx, owner, key, &v, plan.as_ref(), item).await? {
+        let is_final = command.final_payment;
+        if let Some(replay) =
+            reserve(&mut tx, owner, key, &v, plan.as_ref(), item, is_final).await?
+        {
             tx.commit().await.map_err(storage)?;
             return Ok(replay);
         }
@@ -356,7 +362,7 @@ impl TransactionStore for Postgres {
             });
         }
         if let Some(item) = item {
-            link_new_transaction(&mut tx, owner, &result, item).await?;
+            link_new_transaction(&mut tx, owner, &result, item, is_final).await?;
         }
         result.credit_impact = impact;
         if result.credit_impact.as_ref().is_some_and(|v| v.warns()) {

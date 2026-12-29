@@ -422,12 +422,14 @@ pub struct ItemProgress {
     pub planned: PlannedItem,
     /// Can be more than planned, so a higher real cost stays visible.
     pub linked: BigDecimal,
+    /// One of its payments was the final one, so nothing is left even if less than planned was paid.
+    pub settled: bool,
 }
 
 impl ItemProgress {
     pub fn status(&self) -> ItemStatus {
         // First, because nothing can be left of the part that one month has.
-        if self.linked >= self.planned.amount {
+        if self.left().is_zero() {
             ItemStatus::Paid
         } else if self.linked.is_zero() {
             ItemStatus::Unpaid
@@ -438,6 +440,9 @@ impl ItemProgress {
 
     /// What is still to be paid or received, never below zero.
     pub fn left(&self) -> BigDecimal {
+        if self.settled {
+            return BigDecimal::zero();
+        }
         (&self.planned.amount - &self.linked).max(BigDecimal::zero())
     }
 
@@ -447,19 +452,34 @@ impl ItemProgress {
         planned: PlannedItem,
         month: BudgetMonth,
         months: &[BudgetMonth],
-        payments: &[(NaiveDate, BigDecimal)],
+        payments: &[Payment],
     ) -> Self {
-        let (mut before, mut linked) = (BigDecimal::zero(), BigDecimal::zero());
-        for (date, amount) in payments {
-            let counted = month_of_payment(months, *date);
+        let mut before = Self {
+            planned,
+            linked: BigDecimal::zero(),
+            settled: false,
+        };
+        let mut linked = BigDecimal::zero();
+        let mut settled = false;
+        for payment in payments {
+            let counted = month_of_payment(months, payment.date);
             if counted.is_some_and(|counted| counted < month) {
-                before += amount;
-            }
-            if counted.is_some_and(|counted| counted <= month) {
-                linked += amount;
+                before.linked += &payment.amount;
+                before.settled |= payment.is_final;
+            } else if counted == Some(month) {
+                linked += &payment.amount;
+                settled |= payment.is_final;
             }
         }
-        Self { planned, linked }.since(&before)
+        let amount = before.left();
+        Self {
+            planned: PlannedItem {
+                amount,
+                ..before.planned
+            },
+            linked,
+            settled,
+        }
     }
 
     /// Whether something was planned or paid. A month that an item was carried over to has nothing of
@@ -468,18 +488,20 @@ impl ItemProgress {
         !(self.planned.amount.is_zero() && self.linked.is_zero())
     }
 
-    fn since(&self, paid_before: &BigDecimal) -> Self {
-        let rest = |amount: &BigDecimal| (amount - paid_before).max(BigDecimal::zero());
-        let mut part = self.clone();
-        part.planned.amount = rest(&self.planned.amount);
-        part.linked = rest(&self.linked);
-        part
-    }
-
     /// An excluded item is not waited for.
     pub fn is_unfinished(&self) -> bool {
         self.planned.included && !self.left().is_zero()
     }
+}
+
+/// What was paid or received for an item.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Payment {
+    /// Of the transaction, in the user's time zone.
+    pub date: NaiveDate,
+    /// The part that belongs to the item.
+    pub amount: BigDecimal,
+    pub is_final: bool,
 }
 
 /// The parts of a transaction that decide what it can be linked to.
@@ -929,6 +951,7 @@ mod tests {
                 included: true,
             },
             linked: money(linked),
+            settled: false,
         }
     }
     fn card(bills: &[(&str, &str)], unassigned: &str) -> CardBills {
@@ -1279,7 +1302,11 @@ mod tests {
         let part = |amount: &str, month, payments: &[(&str, &str)]| {
             let payments: Vec<_> = payments
                 .iter()
-                .map(|(day, amount)| (date(day), money(amount)))
+                .map(|(day, amount)| Payment {
+                    date: date(day),
+                    amount: money(amount.trim_end_matches(" final")),
+                    is_final: amount.ends_with(" final"),
+                })
                 .collect();
             let planned = item(ItemKind::Expense, amount).planned;
             ItemProgress::in_month(planned, month, &months, &payments)
@@ -1295,6 +1322,15 @@ mod tests {
         let nothing_left = part("4000", months[1], &[("2027-01-30", "5000")]);
         assert_eq!(nothing_left.status(), ItemStatus::Paid);
         assert_eq!(shown(&nothing_left), (money("0"), money("0")));
+        // The final payment was lower than planned, so nothing moved to February.
+        let settled = [("2027-01-30", "7900 final")];
+        let first = part("8000", months[0], &settled);
+        assert_eq!(shown(&first), (money("8000"), money("7900")));
+        assert_eq!(first.status(), ItemStatus::Paid);
+        let second = part("8000", months[1], &settled);
+        assert_eq!(shown(&second), (money("0"), money("0")));
+        assert!(!second.has_amounts());
+        let first = part("8000", months[0], &paid);
         assert!(!nothing_left.has_amounts());
         // Paid twice: nothing was planned any more, but the payment must stay visible.
         let twice = part(
@@ -1303,7 +1339,7 @@ mod tests {
             &[("2027-01-30", "8000"), ("2027-02-03", "10")],
         );
         assert_eq!(shown(&twice), (money("0"), money("10")));
-        assert!(twice.has_amounts() && first.has_amounts() && second.has_amounts());
+        assert!(twice.has_amounts() && first.has_amounts());
 
         let mut excluded = linked(ItemKind::Expense, "50", "10");
         excluded.planned.included = false;
@@ -1334,6 +1370,20 @@ mod tests {
             assert_eq!(counted, Some(expected), "{paid}");
         }
         assert_eq!(month_of_payment(&[], date("2027-01-01")), None);
+    }
+
+    #[test]
+    fn a_final_payment_leaves_nothing_to_pay() {
+        let mut item = linked(ItemKind::Expense, "500", "450");
+        assert_eq!((item.left(), item.is_unfinished()), (money("50"), true));
+        item.settled = true;
+        assert_eq!((item.left(), item.is_unfinished()), (money("0"), false));
+        assert_eq!(item.status(), ItemStatus::Paid);
+        // What was planned stays, next to what was really paid.
+        let figures = month_figures(january(), &[available("1000")], &[item], &[]);
+        let figures = &figures[&MXN];
+        assert_eq!(figures.planned_expenses, money("500"));
+        assert_eq!(figures.projected_money_left(), money("1000"));
     }
 
     #[test]

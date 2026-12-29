@@ -87,6 +87,7 @@ impl BudgetItem {
         ItemProgress {
             planned: self.fields.planned.clone(),
             linked: self.links.iter().map(|link| &link.amount).sum(),
+            settled: self.links.iter().any(|link| link.final_payment),
         }
     }
 
@@ -106,6 +107,8 @@ pub struct ItemLink {
     pub transaction_date: DateTime<Utc>,
     pub amount: BigDecimal,
     pub on_card: bool,
+    /// Nothing more will be paid or received for the item.
+    pub final_payment: bool,
 }
 
 /// The item behind one of a transaction's links. It can be in an earlier month, or removed.
@@ -333,6 +336,7 @@ impl MonthBudget {
         let repeating = self.repeating.iter().map(|fields| ItemProgress {
             planned: fields.planned.clone(),
             linked: 0.into(),
+            settled: false,
         });
         let items = self.items.iter().map(BudgetItem::progress);
         let items: Vec<_> = items.chain(repeating).collect();
@@ -632,6 +636,7 @@ pub trait BudgetStore: TemplateStore {
         key: &str,
         transaction_id: i64,
         link: Link,
+        final_payment: bool,
     ) -> Result<i64, BudgetError>;
     /// Works in any month. Removing a link again succeeds, so a lost answer can be retried.
     async fn remove_link(&self, owner: i64, link_id: i64) -> Result<(), BudgetError>;

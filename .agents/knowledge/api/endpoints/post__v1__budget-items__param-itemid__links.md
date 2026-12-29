@@ -1,10 +1,10 @@
 # POST /v1/budget-items/{itemId}/links
 
-Last verified: 2026-12-28
+Last verified: 2026-12-29
 
 Links part or all of an existing transaction to an item of any month. No balance changes. Needs one `Idempotency-Key`.
 
-Body: `transaction_id`, and `amount`, a decimal string above zero. Unknown fields are refused. Returns 201 with `data.id`, the link's ID. A retry returns the same, even if the link was removed since.
+Body: `transaction_id`, `amount`, a decimal string above zero, and optional `final_payment` (false when left out). With `true`, nothing more will be paid or received for the item: it is paid and has nothing left, also when less than planned was linked. Unknown fields are refused. Returns 201 with `data.id`, the link's ID. A retry returns the same, even if the link was removed since.
 
 | Error | When |
 | --- | --- |

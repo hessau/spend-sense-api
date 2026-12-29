@@ -101,6 +101,7 @@ async fn buy(
             key,
             TransactionCreate {
                 budget_item_id: None,
+                final_payment: false,
                 fields: v,
                 installment_plan: count.map(|installment_count| PlanInput {
                     installment_count,

@@ -43,12 +43,13 @@ pub(crate) async fn link_new_transaction(
     owner: i64,
     transaction: &Transaction,
     item_id: i64,
+    final_payment: bool,
 ) -> Result<(), TransactionError> {
     let link = Link {
         item_id,
         amount: transaction.fields.amount.clone(),
     };
-    insert_link(tx, owner, transaction.id, &link)
+    insert_link(tx, owner, transaction.id, &link, final_payment)
         .await
         .map(|_| ())
         .map_err(for_transaction)
@@ -392,9 +393,9 @@ async fn links_by_item(
     tx: &mut Tx<'_, Pg>,
     items: &[i64],
 ) -> Result<BTreeMap<i64, Vec<ItemLink>>, BudgetError> {
-    type Row = (i64, i64, i64, String, DateTime<Utc>, BigDecimal, bool);
+    type Row = (i64, i64, i64, String, DateTime<Utc>, BigDecimal, bool, bool);
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT l.budget_item_id,l.id,ft.id,ft.description,ft.transaction_date,l.amount,t.category='credit'
+        "SELECT l.budget_item_id,l.id,ft.id,ft.description,ft.transaction_date,l.amount,t.category='credit',l.final_payment
          FROM budget_link l JOIN financial_transaction ft ON ft.id=l.transaction_id
          JOIN account a ON a.id=ft.account_id JOIN account_type t ON t.id=a.account_type_id
          WHERE l.budget_item_id=ANY($1) AND l.removed_at IS NULL ORDER BY ft.transaction_date,l.id",
@@ -404,7 +405,9 @@ async fn links_by_item(
     .await
     .map_err(storage)?;
     let mut links: BTreeMap<i64, Vec<ItemLink>> = BTreeMap::new();
-    for (item, id, transaction_id, description, transaction_date, amount, on_card) in rows {
+    for (item, id, transaction_id, description, transaction_date, amount, on_card, final_payment) in
+        rows
+    {
         links.entry(item).or_default().push(ItemLink {
             id,
             transaction_id,
@@ -412,6 +415,7 @@ async fn links_by_item(
             transaction_date,
             amount,
             on_card,
+            final_payment,
         });
     }
     Ok(links)
@@ -605,6 +609,7 @@ async fn insert_link(
     owner: i64,
     transaction_id: i64,
     link: &Link,
+    final_payment: bool,
 ) -> Result<i64, BudgetError> {
     let (_, item) = planned_item(tx, owner, link.item_id).await?;
     let (source, links) = link_source(tx, owner, transaction_id).await?;
@@ -616,11 +621,12 @@ async fn insert_link(
         .map_err(storage)?;
     validate_amount(&link.amount, places).map_err(|_| BudgetError::InvalidInput)?;
     sqlx::query_scalar(
-        "INSERT INTO budget_link(transaction_id,budget_item_id,amount) VALUES($1,$2,$3) RETURNING id",
+        "INSERT INTO budget_link(transaction_id,budget_item_id,amount,final_payment) VALUES($1,$2,$3,$4) RETURNING id",
     )
     .bind(transaction_id)
     .bind(link.item_id)
     .bind(&link.amount)
+    .bind(final_payment)
     .fetch_one(&mut **tx)
     .await
     .map_err(storage)
@@ -834,6 +840,7 @@ async fn carried_items(
                 },
                 // Set from the dates of its payments, with those of the other items.
                 linked: BigDecimal::default(),
+                settled: false,
             },
             carried_over: true,
         })
@@ -864,14 +871,13 @@ async fn months_by_item(
     Ok(months)
 }
 
-/// The date of each payment, in the user's time zone, and how much of it belongs to the item.
 async fn payments_by_item(
     tx: &mut Tx<'_, Pg>,
     items: &[i64],
     timezone: &str,
-) -> Result<BTreeMap<i64, Vec<(NaiveDate, BigDecimal)>>, BudgetError> {
-    let rows: Vec<(i64, NaiveDate, BigDecimal)> = sqlx::query_as(
-        "SELECT l.budget_item_id,(ft.transaction_date AT TIME ZONE $2)::date,l.amount
+) -> Result<BTreeMap<i64, Vec<Payment>>, BudgetError> {
+    let rows: Vec<(i64, NaiveDate, BigDecimal, bool)> = sqlx::query_as(
+        "SELECT l.budget_item_id,(ft.transaction_date AT TIME ZONE $2)::date,l.amount,l.final_payment
          FROM budget_link l JOIN financial_transaction ft ON ft.id=l.transaction_id
          WHERE l.budget_item_id=ANY($1) AND l.removed_at IS NULL",
     )
@@ -880,9 +886,13 @@ async fn payments_by_item(
     .fetch_all(&mut **tx)
     .await
     .map_err(storage)?;
-    let mut payments: BTreeMap<i64, Vec<(NaiveDate, BigDecimal)>> = BTreeMap::new();
-    for (item, date, amount) in rows {
-        payments.entry(item).or_default().push((date, amount));
+    let mut payments: BTreeMap<i64, Vec<Payment>> = BTreeMap::new();
+    for (item, date, amount, is_final) in rows {
+        payments.entry(item).or_default().push(Payment {
+            date,
+            amount,
+            is_final,
+        });
     }
     Ok(payments)
 }
@@ -1323,17 +1333,22 @@ impl BudgetStore for Postgres {
         key: &str,
         transaction_id: i64,
         link: Link,
+        final_payment: bool,
     ) -> Result<i64, BudgetError> {
         let mut tx = self.pool.begin().await.map_err(storage)?;
         lock_budget(&mut tx, owner).await?;
-        let request = json!({
+        let mut request = json!({
             "transaction_id": transaction_id, "item_id": link.item_id,
             "amount": link.amount.normalized().to_plain_string(),
         });
+        // Only when true, so that a request saved before this field existed can still be retried.
+        if final_payment {
+            request["final_payment"] = json!(true);
+        }
         if let Some(first) = replay(&mut tx, owner, "link", key, &request).await? {
             return first["id"].as_i64().ok_or(BudgetError::Storage);
         }
-        let id = insert_link(&mut tx, owner, transaction_id, &link).await?;
+        let id = insert_link(&mut tx, owner, transaction_id, &link, final_payment).await?;
         save_receipt(&mut tx, owner, "link", key, request, json!({"id": id})).await?;
         tx.commit().await.map_err(storage)?;
         Ok(id)

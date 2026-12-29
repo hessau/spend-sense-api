@@ -52,7 +52,8 @@ Last verified: 2026-12-29
 - A linked item keeps its type and currency; everything else can change. Removing an item keeps its links, which still use up the transaction.
 - A transaction can be recorded together with a link for its whole amount. Both are saved or neither is.
 - A single link for the whole transaction follows its new amount. Otherwise the amount cannot go below what is linked. A linked transaction keeps its type and currency. Deleting it removes its links.
-- An item is unpaid with nothing linked, partially paid below the plan, and paid from the plan up. What is left never goes below zero.
+- A link can be marked as the final payment. The item is then paid with nothing left, so the rest of its plan returns to the money left, and it is not unfinished. Its plan stays, next to what was really paid. Removing that link takes the mark away.
+- Otherwise an item is unpaid with nothing linked, partially paid below the plan, and paid from the plan up. What is left never goes below zero.
 - The part linked to purchases on a credit card is known apart, because the card's bill asks for that money.
 
 ## What a month shows
@@ -83,7 +84,7 @@ Last verified: 2026-12-29
 
 - Any started month before the current one shows its items and totals: planned, and paid or received. Excluded items are listed and count in no total. Reading does not show balances or spending that was not planned.
 - For an item that was carried over, a payment counts in the month that its own date decides, whenever it was linked: see "Carrying over". The payments of any other item count in its only month. A link that is removed counts in no month.
-- An item that left the month counts with the plan it had then, also if it was removed later. An item that arrived counts with what the payments of its earlier months left. Each payment therefore counts in one month. When that leaves nothing planned and nothing paid, the month does not list the item.
+- An item that left the month counts with the plan it had then, also if it was removed later. An item that arrived counts with what the payments of its earlier months left, which is nothing after a final payment. Each payment therefore counts in one month. When that leaves nothing planned and nothing paid, the month does not list the item.
 - So linking a payment late, or correcting its date, can change a month that ended.
 
 ## Several requests at once

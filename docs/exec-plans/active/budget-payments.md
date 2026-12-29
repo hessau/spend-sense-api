@@ -96,6 +96,8 @@ Creating uses an `Idempotency-Key`. Requests without `budget_item_id` work as be
 | The same payment without a link | Projected is 4,000, as today |
 | Rent paid with 5,000, then 3,000 | Partially paid with 3,000 left, then paid |
 | Rent planned at 8,000 and 8,500 is paid | Paid, 0 left; projected drops by 500 |
+| Water planned at 500, 450 is paid as the final payment | Paid, 0 left, 500 planned and 450 paid; projected goes up by 50 |
+| That payment is unlinked | Unpaid, 500 left |
 | Planned income of 10,000 arrives in an available account and is linked | Income expected drops to 0; projected does not change |
 | A 1,000 expense linked as 600 and 400 to two items | Both count; linking 1 more is refused |
 | Two requests link the same 1,000 at the same time | One succeeds |
@@ -116,6 +118,7 @@ Run `./scripts/verify` at each step, and `./scripts/verify-full` at the end.
 - [x] Step 3 (December 28, 2026)
 - [x] Step 4 (December 28, 2026)
 - [ ] Step 5
+- [x] Final payment in the API (December 29, 2026), added after the audit
 
 ## Surprises & Discoveries
 
@@ -132,6 +135,8 @@ The entries marked **Proposed** were agreed when the owner asked for the plan to
 | 2026-12-28 | Deleting a transaction removes its links | Every read can then trust that a link that is not removed counts | - |
 | 2026-12-29 | What can be linked is decided only by `LinkSource::fits`, in Rust. The adapter reads transactions in groups, newest first, until a page is full | The owner chose one copy of the rule in the audit. It is slower only when it must go far back to find enough that fit | Repeating the rule in SQL, so that the database could make the pages |
 | 2026-12-29 | A transaction's links come with the items it can still be linked to | The page used its own copy of the rule for that list | A filter in the page |
+| 2026-12-29 | December 29, D16: `final_payment` without `budget_item_id` is refused | It means nothing without a planned item, and a silent answer would hide a mistake. The alternative was to ignore it | - |
+| 2026-12-29 | December 29, D7: the user can mark a payment as the final one. The mark is on the link | The owner wants the planned and the real amount side by side, and the rest back in the money left. On the link, it goes away when that payment is unlinked | Lowering the plan to what was paid, which loses the planned amount |
 | 2026-12-28 | Adding or removing a link leaves the item's version alone | The user's plan did not change, so an open edit form stays valid. The alternative, raising the version, would refuse that edit | - |
 | 2026-12-28 | Removed links keep their row | Removing a link twice can then succeed, as with items | - |
 | 2026-12-28 | **Proposed:** a link for a whole transaction follows its new amount | Fixing a typing mistake is the usual case, and would otherwise take three steps | - |
