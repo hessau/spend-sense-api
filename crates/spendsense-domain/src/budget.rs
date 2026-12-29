@@ -314,11 +314,16 @@ impl Schedule {
         match (every, second_day, month) {
             ("month", None, None) => Some(Self::Monthly(day)),
             ("half_month", Some(second), None) => {
-                Some(Self::TwiceMonthly(day, RepeatDay::from_day(second)?))
+                Self::twice_monthly(day, RepeatDay::from_day(second)?)
             }
             ("year", None, Some(month @ 1..=12)) => Some(Self::Yearly(month, day)),
             _ => None,
         }
+    }
+
+    /// `None` when both days are the same.
+    fn twice_monthly(first: RepeatDay, second: RepeatDay) -> Option<Self> {
+        (first != second).then_some(Self::TwiceMonthly(first, second))
     }
 
     pub fn every(self) -> &'static str {
@@ -359,19 +364,21 @@ impl Schedule {
     }
 
     /// The same rhythm after one of its items moved to another day of its month for good. With two
-    /// days, the one nearest to where the item was changes.
-    pub fn moved(self, before: NaiveDate, after: NaiveDate) -> Self {
+    /// days, the one nearest to where the item was changes. `None` when both would be the same.
+    pub fn moved(self, before: NaiveDate, after: NaiveDate) -> Option<Self> {
         let to = RepeatDay::of(after);
         match self {
-            _ if before == after => self,
-            Self::Monthly(_) => Self::Monthly(to),
-            Self::Yearly(month, _) => Self::Yearly(month, to),
+            _ if before == after => Some(self),
+            Self::Monthly(_) => Some(Self::Monthly(to)),
+            Self::Yearly(month, _) => Some(Self::Yearly(month, to)),
             Self::TwiceMonthly(first, second) => {
-                let distance = |day: RepeatDay| day.day().abs_diff(RepeatDay::of(before).day());
+                // Where each day falls in that month: day 31 can be the 28th.
+                let month = BudgetMonth::containing(before)?;
+                let distance = |day: RepeatDay| (day.date_in(month) - before).num_days().abs();
                 if distance(first) <= distance(second) {
-                    Self::TwiceMonthly(to, second)
+                    Self::twice_monthly(to, second)
                 } else {
-                    Self::TwiceMonthly(first, to)
+                    Self::twice_monthly(first, to)
                 }
             }
         }
@@ -883,6 +890,7 @@ mod tests {
             ("month", 1, None, Some(1)),
             ("half_month", 1, None, None),
             ("half_month", 1, Some(32), None),
+            ("half_month", 15, Some(15), None),
             ("half_month", 1, Some(15), Some(1)),
             ("year", 1, None, None),
             ("year", 1, None, Some(0)),
@@ -910,23 +918,30 @@ mod tests {
     #[test]
     fn moving_an_item_for_good_moves_its_day() {
         let monthly = schedule("month", 31, None, None);
-        let twice = schedule("half_month", 15, Some(31), None);
-        let (end, tenth) = (date("2027-02-28"), date("2027-02-10"));
-        // The same date keeps day 31 after a shorter month.
-        assert_eq!(monthly.moved(end, end), monthly);
-        assert_eq!(monthly.moved(end, tenth), schedule("month", 10, None, None));
-        assert_eq!(
-            twice.moved(end, tenth),
-            schedule("half_month", 15, Some(10), None)
-        );
-        assert_eq!(
-            twice.moved(date("2027-02-14"), tenth),
-            schedule("half_month", 10, Some(31), None)
-        );
-        assert_eq!(
-            schedule("year", 28, None, Some(2)).moved(end, tenth),
-            schedule("year", 10, None, Some(2))
-        );
+        let twice = |first, second| schedule("half_month", first, Some(second), None);
+        let yearly = |day| schedule("year", day, None, Some(2));
+        let (end, tenth) = ("2027-02-28", "2027-02-10");
+        for (schedule, before, after, expected) in [
+            // The same date keeps day 31 after a shorter month.
+            (monthly, end, end, Some(monthly)),
+            (monthly, end, tenth, Some(schedule("month", 10, None, None))),
+            (yearly(28), end, tenth, Some(yearly(10))),
+            (twice(15, 31), end, tenth, Some(twice(15, 10))),
+            (twice(15, 31), "2027-02-14", tenth, Some(twice(10, 31))),
+            // Day 31 is on the last day here, so that is the one that moves.
+            (twice(25, 31), end, "2027-02-27", Some(twice(25, 27))),
+            (
+                twice(29, 31),
+                "2027-04-30",
+                "2027-04-20",
+                Some(twice(29, 20)),
+            ),
+            // Two items on the same day are not twice a month.
+            (twice(10, 31), end, tenth, None),
+        ] {
+            let moved = schedule.moved(date(before), date(after));
+            assert_eq!(moved, expected, "{schedule:?} {before} {after}");
+        }
     }
 
     #[test]
