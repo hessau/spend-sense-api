@@ -1,6 +1,6 @@
 # GET /v1/budgets/{month}/results
 
-Last verified: 2026-12-28
+Last verified: 2026-12-29
 
 How an earlier month turned out. Saves nothing.
 
@@ -10,7 +10,7 @@ How an earlier month turned out. Saves nothing.
 | `totals` | For each currency: `planned_income`, `received_income`, `planned_expenses`, `paid_expenses`. Included items only |
 | `items` | `id`, `type`, `name`, `category_id`, currency, `expected_date`, `included`, `status`, `planned_amount`, `linked_amount`, `carried_over` |
 
-The amounts of an item that was carried over are only that month's part. Amounts are decimal strings.
+The amounts of an item that was carried over are only that month's part. It is not listed when both are zero. Amounts are decimal strings.
 
 | Error | When |
 | --- | --- |

@@ -75,7 +75,7 @@ Last verified: 2026-12-29
 
 ## Planning a purchase
 
-- A preview takes a price, 1 to 24 monthly payments and how they are paid. With cash or a debit card, the first one is this month or one of the next 12. With a credit card, the purchase is made from today to 12 months from now, and each payment is in the month its bill is due, by the card's closing and due dates. The first is in the next bill to close. The price is divided as card installments are. There is no interest.
+- A preview takes a price, 1 to 24 monthly payments and how they are paid. With cash or a debit card, the first one is this month or one of the next 24. With a credit card, the purchase is made from today to 24 months from now, and each payment is in the month its bill is due, by the card's closing and due dates. The first is in the next bill to close. The price is divided as card installments are. There is no interest.
 - Each month's money left goes down by every payment up to that month. The current month comes from its budget and the others from the outlook.
 - The health of a purchase is that of its worst month. The same is given without the purchase, so an existing problem is not blamed on it.
 - With a credit card, it warns when the whole price passes the credit limit with today's balance. A purchase of a later month is compared with today's balance too. Nothing is saved.
@@ -84,7 +84,7 @@ Last verified: 2026-12-29
 
 - Any started month before the current one shows its items and totals: planned, and paid or received. Excluded items are listed and count in no total. Reading does not show balances or spending that was not planned.
 - For an item that was carried over, a payment counts in the month that its own date decides, whenever it was linked: see "Carrying over". The payments of any other item count in its only month. A link that is removed counts in no month.
-- An item that left the month counts with the plan it had then, also if it was removed later. An item that arrived counts with what the payments of its earlier months left, which is nothing after a final payment. Each payment therefore counts in one month.
+- An item that left the month counts with the plan it had then, also if it was removed later. An item that arrived counts with what the payments of its earlier months left, which is nothing after a final payment. Each payment therefore counts in one month. When that leaves nothing planned and nothing paid, the month does not list the item.
 - So linking a payment late, or correcting its date, can change a month that ended.
 
 ## Several requests at once

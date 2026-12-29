@@ -482,6 +482,12 @@ impl ItemProgress {
         }
     }
 
+    /// Whether something was planned or paid. A month that an item was carried over to has nothing of
+    /// it once payments with an older date cover the whole plan.
+    pub fn has_amounts(&self) -> bool {
+        !(self.planned.amount.is_zero() && self.linked.is_zero())
+    }
+
     /// An excluded item is not waited for.
     pub fn is_unfinished(&self) -> bool {
         self.planned.included && !self.left().is_zero()
@@ -752,7 +758,7 @@ pub struct Purchase {
 impl Purchase {
     pub const MAX_PAYMENTS: u16 = 24;
     /// How many months after the current one the purchase can start.
-    pub const MAX_WAIT: u32 = 12;
+    pub const MAX_WAIT: u32 = 24;
 
     fn check_count(payments: usize) -> Result<(), BudgetRefusal> {
         if payments == 0 || payments > usize::from(Self::MAX_PAYMENTS) {
@@ -1234,16 +1240,16 @@ mod tests {
             |first, payments: &[&str]| purchase(first, payments).months_until_paid(january());
         assert_eq!(months("2027-01-31", &["1"]), 0);
         assert_eq!(months("2027-02-01", &["1", "1", "1"]), 3);
-        assert_eq!(months("2028-01-01", &["1"]), 12);
-        for first in ["2028-02-01", "2026-12-31"] {
+        assert_eq!(months("2029-01-01", &["1"]), 24);
+        for first in ["2029-02-01", "2026-12-31"] {
             let first = BudgetMonth::containing(date(first)).unwrap();
             let refused = Purchase::with_money(MXN, january(), first, vec![money("1")]);
             assert_eq!(refused, Err(BudgetRefusal::PurchaseMonthOutOfRange));
         }
         let today = date("2027-01-10");
         let bought = |day| Purchase::with_card(MXN, today, date(day), vec![(today, money("1"))]);
-        assert!(bought("2027-01-10").is_ok() && bought("2028-01-10").is_ok());
-        for day in ["2027-01-09", "2028-01-11"] {
+        assert!(bought("2027-01-10").is_ok() && bought("2029-01-10").is_ok());
+        for day in ["2027-01-09", "2029-01-11"] {
             assert_eq!(bought(day), Err(BudgetRefusal::PurchaseDateOutOfRange));
         }
     }
@@ -1323,7 +1329,17 @@ mod tests {
         assert_eq!(first.status(), ItemStatus::Paid);
         let second = part("8000", months[1], &settled);
         assert_eq!(shown(&second), (money("0"), money("0")));
+        assert!(!second.has_amounts());
         let first = part("8000", months[0], &paid);
+        assert!(!nothing_left.has_amounts());
+        // Paid twice: nothing was planned any more, but the payment must stay visible.
+        let twice = part(
+            "8000",
+            months[1],
+            &[("2027-01-30", "8000"), ("2027-02-03", "10")],
+        );
+        assert_eq!(shown(&twice), (money("0"), money("10")));
+        assert!(twice.has_amounts() && first.has_amounts());
 
         let mut excluded = linked(ItemKind::Expense, "50", "10");
         excluded.planned.included = false;

@@ -159,7 +159,7 @@ pub(crate) struct ChangeBudgetItem {
 pub(crate) struct PreviewCard {
     /// An active credit card in the same currency.
     account_id: i64,
-    /// From today to 12 months from now, as YYYY-MM-DD.
+    /// From today to 24 months from now, as YYYY-MM-DD.
     #[schema(example = "2027-01-15")]
     purchase_date: String,
 }
@@ -172,7 +172,7 @@ pub(crate) struct PreviewPurchase {
     #[schema(example = "12000")]
     amount: String,
     /// To pay with cash or a debit card: the month of the first payment, as YYYY-MM. The current one
-    /// or one of the next 12. Send this or card.
+    /// or one of the next 24. Send this or card.
     #[serde(default)]
     #[schema(example = "2027-01")]
     first_month: Option<String>,
@@ -1034,14 +1034,14 @@ pub(crate) fn map_error(error: BudgetError, id: RequestId) -> ApiError {
             id,
             vec![field(
                 "first_month",
-                "Must be the current month or one of the next 12",
+                "Must be the current month or one of the next 24",
             )],
         ),
         BudgetRefusal::PurchaseDateOutOfRange => ApiError::validation(
             id,
             vec![field(
                 "purchase_date",
-                "Must be from today to 12 months from now",
+                "Must be from today to 24 months from now",
             )],
         ),
         BudgetRefusal::PurchasePaymentsOutOfRange => {
@@ -2303,7 +2303,7 @@ pub(crate) mod tests {
         assert_eq!(answer["data"]["months"].as_array().unwrap().len(), 25);
         for (change, field) in [
             (on("2027-01-09"), "purchase_date"),
-            (on("2028-01-11"), "purchase_date"),
+            (on("2029-01-11"), "purchase_date"),
             (on("2027-1-20"), "purchase_date"),
             (json!({"first_month": null}), "first_month"),
             (
@@ -2314,7 +2314,7 @@ pub(crate) mod tests {
             (json!({"payments": 25}), "payments"),
             (json!({"first_month": "2027-2"}), "first_month"),
             (json!({"first_month": "2026-12"}), "first_month"),
-            (json!({"first_month": "2028-02"}), "first_month"),
+            (json!({"first_month": "2029-02"}), "first_month"),
             (json!({"amount": "1e3"}), "amount"),
             (json!({"amount": "0"}), "input"),
             (json!({"amount": "0.02"}), "input"),
