@@ -785,9 +785,9 @@ async fn an_unfinished_item_moves_to_the_new_month_with_its_payments(pool: PgPoo
     let late_items = [(rent.id, january()), (phone.id, january())];
     assert_eq!(offered, [&[(own, february)], &late_items[..]].concat());
     assert_eq!(before.unfinished[0].progress().left(), money("3000"));
-    // Only February's own rent counts so far: 14,890 in the bank less 8,000.
+    // Only February's own rent counts so far: 14,900 in the bank less 8,000.
     let left = |view: &MonthBudget| view.figures()[&PESOS].projected_money_left();
-    assert_eq!(left(&before), money("6890"));
+    assert_eq!(left(&before), money("6900"));
 
     assert_eq!(carry(user, paid).await, Err(Refused(NothingToCarryOver)));
     assert_eq!(
@@ -811,6 +811,7 @@ async fn an_unfinished_item_moves_to_the_new_month_with_its_payments(pool: PgPoo
     let moved = moved[0];
     assert!(results.contains(&Err(Refused(VersionConflict))));
 
+    // The late payment took 10 from the bank.
     let after = view().await;
     assert!(after.unfinished.is_empty());
     assert_eq!(left(&after), money("3860"));
