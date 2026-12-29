@@ -1336,10 +1336,14 @@ impl BudgetStore for Postgres {
     ) -> Result<i64, BudgetError> {
         let mut tx = self.pool.begin().await.map_err(storage)?;
         lock_budget(&mut tx, owner).await?;
-        let request = json!({
+        let mut request = json!({
             "transaction_id": transaction_id, "item_id": link.item_id,
-            "amount": link.amount.normalized().to_plain_string(), "final_payment": final_payment,
+            "amount": link.amount.normalized().to_plain_string(),
         });
+        // Only when true, so that a request saved before this field existed can still be retried.
+        if final_payment {
+            request["final_payment"] = json!(true);
+        }
         if let Some(first) = replay(&mut tx, owner, "link", key, &request).await? {
             return first["id"].as_i64().ok_or(BudgetError::Storage);
         }

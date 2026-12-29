@@ -275,9 +275,6 @@ impl TransactionStore for Postgres {
         let mut tx = self.pool.begin().await.map_err(storage)?;
         let item = command.budget_item_id;
         let is_final = command.final_payment;
-        if is_final && item.is_none() {
-            return Err(TransactionError::InvalidInput);
-        }
         if let Some(replay) =
             reserve(&mut tx, owner, key, &v, plan.as_ref(), item, is_final).await?
         {

@@ -123,7 +123,6 @@ impl ValidateInput for CreateTransaction {
     fn validate(&self) -> Vec<FieldError> {
         if self.draft().is_ok()
             && self.budget_item_id.is_none_or(|id| id > 0)
-            && (!self.final_payment || self.budget_item_id.is_some())
             && self
                 .installment_plan
                 .as_ref()

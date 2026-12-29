@@ -366,6 +366,10 @@ impl Transactions {
     ) -> Result<Transaction, TransactionError> {
         validate_key(key)?;
         let fields = normalize_draft(command.fields)?;
+        // It finishes an item, so there must be one.
+        if command.final_payment && command.budget_item_id.is_none() {
+            return Err(TransactionError::InvalidInput);
+        }
         if command.installment_plan.as_ref().is_some_and(|plan| {
             fields.kind != TransactionType::Expense
                 || !(2..=120).contains(&plan.installment_count)

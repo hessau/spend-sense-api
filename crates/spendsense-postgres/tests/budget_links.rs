@@ -990,7 +990,8 @@ async fn a_final_payment_finishes_its_item_until_it_is_unlinked(pool: PgPool) {
         budget_item_id: item,
         final_payment,
     };
-    let save = |create| f.db.create_with_plan(user.id, "k", create);
+    let transactions = Transactions::new(f.db.clone());
+    let save = |create| transactions.create_with_plan(user.id, "k", create);
     let alone = save(create(None, true)).await;
     assert_eq!(alone, Err(TransactionError::InvalidInput));
     let saved = save(create(Some(water.id), true)).await.unwrap();
@@ -1001,4 +1002,22 @@ async fn a_final_payment_finishes_its_item_until_it_is_unlinked(pool: PgPool) {
     let other = save(create(Some(water.id), false)).await;
     assert_eq!(other, Err(TransactionError::IdempotencyConflict));
     assert_eq!(left().await, paid);
+
+    // A request saved before this field existed did not have it, and can still be retried.
+    let other = f.pay(user, "10").await;
+    let link = || {
+        let link = Link {
+            item_id: water.id,
+            amount: money("10"),
+        };
+        f.db.add_link(user.id, "old", other, link, false)
+    };
+    let id = link().await.unwrap();
+    let request: serde_json::Value =
+        sqlx::query_scalar("SELECT request FROM budget_create_receipt WHERE key='old'")
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(request.get("final_payment"), None);
+    assert_eq!(link().await, Ok(id));
 }
