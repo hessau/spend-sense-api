@@ -950,6 +950,8 @@ async fn an_item_changes_for_its_month_or_from_now_on(pool: PgPool) {
 
     // Removed for January only, and then from now on.
     f.remove(user, item).await.unwrap();
+    let late = f.db.remove_item(user, item, FromNowOn, time(JANUARY)).await;
+    assert_eq!(late, Err(Refused(VersionConflict)));
     assert_eq!(february().await.len(), 1);
     f.repeat(user, template(food, "Gym", Schedule::Monthly(day(1))))
         .await;
