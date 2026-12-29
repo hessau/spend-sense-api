@@ -311,6 +311,7 @@ All budget routes require a completed authenticated profile and work on the curr
 | GET | `/v1/budgets/{month}` | 200 figures by currency, account roles, card payments due and items; a forecast with `saved: false` before the month starts |
 | PATCH | `/v1/budgets/{month}/accounts/{accountId}` | 200 changes an account's role; needs `expected_version` |
 | POST | `/v1/budgets/{month}/items` | 201 adds planned income or an expense |
+| POST | `/v1/budgets/{month}/carry-overs` | 200 moves unfinished items of earlier months to the current one, all or none; needs the version of each |
 | PATCH | `/v1/budget-items/{itemId}` | 200 changes, includes or excludes an item, for its month or `from_now_on`; needs `expected_version` |
 | DELETE | `/v1/budget-items/{itemId}` | 204 removes an item, for its month or `from_now_on`; needs `expected_version` in the query |
 | GET | `/v1/budget-templates` | 200 what repeats every month, twice a month or every year |

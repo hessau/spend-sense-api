@@ -26,6 +26,7 @@ pub type AccountRoles = BTreeMap<i64, AccountRole>;
 #[derive(Clone, Debug)]
 pub struct BudgetSettings {
     pub timezone: String,
+    pub today: NaiveDate,
     pub current_month: BudgetMonth,
 }
 
@@ -118,7 +119,8 @@ pub struct TransactionLink {
 pub struct TransactionLinks {
     pub links: Vec<TransactionLink>,
     pub unlinked: BigDecimal,
-    /// The items of the current month that more of it can be linked to.
+    /// The items that more of it can be linked to: of the current month, and what the last started
+    /// one left unfinished.
     pub linkable: Vec<LinkableItem>,
 }
 
@@ -300,6 +302,9 @@ pub struct MonthBudget {
     pub accounts: Vec<BudgetAccount>,
     pub cards: Vec<BudgetCard>,
     pub items: Vec<BudgetItem>,
+    /// What the last started month left to pay or receive. They count in no figure here, and there
+    /// are none until this month starts.
+    pub unfinished: Vec<BudgetItem>,
     /// What starting the month will add. Empty once it has started.
     pub repeating: Vec<ItemFields>,
     pub currency_codes: BTreeMap<i64, String>,
@@ -390,6 +395,14 @@ pub trait BudgetStore: TemplateStore {
         scope: Scope,
         now: DateTime<Utc>,
     ) -> Result<(), BudgetError>;
+    /// Moves unfinished items of earlier months to the current one, expected today: all or none.
+    async fn carry_over(
+        &self,
+        owner: i64,
+        month: BudgetMonth,
+        items: Vec<SavedItem>,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<SavedItem>, BudgetError>;
     /// Links part or all of a transaction to an item of any month. Repeating a request with
     /// its key returns the first answer: the link's ID.
     async fn add_link(

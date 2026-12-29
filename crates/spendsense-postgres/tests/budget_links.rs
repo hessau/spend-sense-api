@@ -716,3 +716,128 @@ async fn a_card_purchase_in_installments_is_counted_once(pool: PgPool) {
     assert_eq!(figures.card_payments_due, money("300"));
     assert_eq!(figures.projected_money_left(), money("19700"));
 }
+
+#[sqlx::test(migrations = false)]
+async fn an_unfinished_item_moves_to_the_new_month_with_its_payments(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let (user, other) = (f.planner("alice").await, f.planner("bob").await);
+    let rent = f.plan(user, ItemKind::Expense, PESOS, "8000").await;
+    let paid = f.plan(user, ItemKind::Expense, PESOS, "100").await;
+    let excluded = f.plan(user, ItemKind::Expense, PESOS, "70").await;
+    let phone = f.plan(user, ItemKind::Expense, PESOS, "30").await;
+    // As if the rent came from a template.
+    let schedule = Schedule::from_parts("month", 5, None, None).unwrap();
+    let repeats = TemplateFields {
+        name: "Rent".into(),
+        category_id: user.food,
+        currency_id: PESOS,
+        kind: ItemKind::Expense,
+        amount: money("8000"),
+        schedule,
+    };
+    let added =
+        f.db.add_template(user.id, "rent", repeats, None, time(JANUARY));
+    let template = added.await.unwrap();
+    sqlx::query("UPDATE budget_item SET template_id=$1 WHERE id=$2")
+        .bind(template.id)
+        .bind(rent.id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let change = |item, patch| {
+        f.db.change_item(user.id, item, patch, Scope::ThisMonth, time(JANUARY))
+    };
+    let exclude = ItemPatch {
+        included: Some(false),
+        ..Default::default()
+    };
+    let excluded = change(excluded, exclude).await.unwrap();
+    let payment = f.pay(user, "5100").await;
+    f.link(user, "a", payment, rent, "5000").await.unwrap();
+    f.link(user, "b", payment, paid, "100").await.unwrap();
+
+    let february = BudgetMonth::containing("2025-02-01".parse().unwrap()).unwrap();
+    let carry_all = |user: Planner, items: &[SavedItem]| {
+        f.db.carry_over(user.id, february, items.to_vec(), time(FEBRUARY))
+    };
+    let carry = async |user: Planner, item| carry_all(user, &[item]).await.map(|moved| moved[0]);
+    assert_eq!(carry(user, rent).await, Err(Refused(MonthNotStarted)));
+    let start = async |month: BudgetMonth, key: &str, now: &str| {
+        let start = StartMonth::Current(month);
+        let started =
+            f.db.start_month(user.id, key, start, AccountRoles::new(), time(now));
+        started.await.unwrap();
+    };
+    start(february, "february", FEBRUARY).await;
+    let view = async || {
+        let view = f.db.month_budget(user.id, february, time(FEBRUARY));
+        view.await.unwrap()
+    };
+    let names = |items: &[BudgetItem]| items.iter().map(|i| i.id).collect::<Vec<_>>();
+    let before = view().await;
+    assert_eq!(names(&before.unfinished), [rent.id, phone.id]);
+    // A late payment can still be linked to what January left.
+    let own = before.items[0].id;
+    let late = f.pay(user, "10").await;
+    let offered = f.db.transaction_links(user.id, late, time(FEBRUARY));
+    let offered = offered.await.unwrap().linkable;
+    let offered: Vec<_> = offered.iter().map(|i| (i.id, i.month)).collect();
+    let late_items = [(rent.id, january()), (phone.id, january())];
+    assert_eq!(offered, [&[(own, february)], &late_items[..]].concat());
+    assert_eq!(before.unfinished[0].progress().left(), money("3000"));
+    // Only February's own rent counts so far: 14,900 in the bank less 8,000.
+    let left = |view: &MonthBudget| view.figures()[&PESOS].projected_money_left();
+    assert_eq!(left(&before), money("6900"));
+
+    assert_eq!(carry(user, paid).await, Err(Refused(NothingToCarryOver)));
+    assert_eq!(
+        carry(user, excluded).await,
+        Err(Refused(NothingToCarryOver))
+    );
+    assert_eq!(carry(other, rent).await, Err(Refused(ItemNotFound)));
+    // One that cannot move keeps the others where they are.
+    assert_eq!(
+        carry_all(user, &[phone, rent, paid]).await,
+        Err(Refused(NothingToCarryOver))
+    );
+    assert_eq!(names(&view().await.unfinished), [rent.id, phone.id]);
+    let (one, two) = tokio::join!(
+        carry_all(user, &[rent, phone]),
+        carry_all(user, &[rent, phone])
+    );
+    let results = [one, two];
+    let moved = results.iter().find_map(|r| r.as_ref().ok()).unwrap();
+    assert_eq!([moved[0].id, moved[1].id], [rent.id, phone.id]);
+    let moved = moved[0];
+    assert!(results.contains(&Err(Refused(VersionConflict))));
+
+    // The late payment took 10 from the bank.
+    let after = view().await;
+    assert!(after.unfinished.is_empty());
+    assert_eq!(left(&after), money("3860"));
+    let item = after.items.iter().find(|i| i.id == rent.id).unwrap();
+    assert_eq!((item.version, item.links.len()), (moved.version, 1));
+    assert_eq!(item.fields.expected_date.to_string(), "2025-02-10");
+    assert_eq!(item.template, None);
+    assert_eq!(carry(user, moved).await, Err(Refused(NothingToCarryOver)));
+    // January keeps the item as it was.
+    let kept: (String, BigDecimal, String) = sqlx::query_as(
+        "SELECT p.name,p.amount,p.expected_date::text FROM budget_item_past_month p
+         JOIN budget_month m ON m.id=p.budget_month_id WHERE m.month='2025-01-01'",
+    )
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!((kept.1, kept.2), (money("8000"), "2025-01-05".into()));
+    assert_eq!(kept.0, item.fields.name);
+
+    // It repeats once, and what February leaves can move again.
+    let march = BudgetMonth::containing("2025-03-01".parse().unwrap()).unwrap();
+    let now = "2025-03-10T18:00:00Z";
+    start(march, "march", now).await;
+    let view = f.db.month_budget(user.id, march, time(now)).await.unwrap();
+    assert_eq!(view.items.len(), 1);
+    assert_eq!(view.unfinished.len(), 3);
+    let again = f.db.carry_over(user.id, march, vec![moved], time(now));
+    again.await.unwrap();
+}

@@ -35,6 +35,14 @@ Last verified: 2026-12-29
 - A change to a template itself counts from the next month that is started. Stopping it keeps its items, which then no longer repeat.
 - A template may keep a category that became inactive. Months that were never started do not matter.
 
+## Carrying over
+
+- An item is unfinished when it is included, not removed, and still has something to pay or receive. A started month lists what the last started month left unfinished; those items count in none of its figures.
+- Carrying one over moves the same item to the current month, with its plan and links. It is expected today, and it leaves its template, because the month already got its own item. Several move together: all or none.
+- The month it left keeps the name, category, currency, date and planned amount it had. An item can move again later.
+- A payment of a carried item counts in the month of the payment's own date, in the user's time zone. If the item was not in that month, it counts in the nearest one before it, or in the first.
+- Only an unfinished item of an earlier month can move, from its current version, once the current month has started.
+
 ## Links
 
 - A link says how much of one transaction belongs to one item. It never moves money.

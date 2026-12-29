@@ -17,7 +17,7 @@ use chrono::NaiveDate;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use spendsense_app::{account::parse_money, budget::*, reference_data::is_available_timezone};
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 pub(crate) type Store = Extension<Arc<dyn BudgetStore>>;
 pub(crate) type Reply<T> = Result<Json<DataEnvelope<T>>, ApiError>;
@@ -37,6 +37,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
             "/v1/budget-items/{itemId}",
             patch(change_item).delete(remove_item),
         )
+        .route("/v1/budgets/{month}/carry-overs", post(carry_over))
         .route("/v1/budget-items/{itemId}/links", post(add_link))
         .route(
             "/v1/budget-items/{itemId}/linkable-transactions",
@@ -148,6 +149,38 @@ pub(crate) struct ChangeBudgetItem {
     #[serde(default)]
     #[schema(default = false)]
     from_now_on: bool,
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CarryOverItem {
+    #[schema(minimum = 1)]
+    id: i64,
+    /// The item's version this change is based on.
+    #[schema(minimum = 1)]
+    expected_version: i64,
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CarryOver {
+    /// At least one, and each only once.
+    #[schema(min_items = 1)]
+    items: Vec<CarryOverItem>,
+}
+
+impl ValidateInput for CarryOver {
+    fn validate(&self) -> Vec<FieldError> {
+        let ids: BTreeSet<_> = self.items.iter().map(|item| item.id).collect();
+        let positive = |item: &CarryOverItem| item.id > 0 && item.expected_version > 0;
+        let valid =
+            !ids.is_empty() && ids.len() == self.items.len() && self.items.iter().all(positive);
+        let message = "Send at least one item, each once, with its id and expected_version";
+        (!valid)
+            .then(|| field("items", message))
+            .into_iter()
+            .collect()
+    }
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
@@ -549,6 +582,9 @@ pub(crate) struct MonthBudgetResponse {
     accounts: Vec<BudgetAccountResponse>,
     cards: Vec<BudgetCardResponse>,
     items: Vec<BudgetItemResponse>,
+    /// What the last started month left to pay or receive. They count in no figure until they are
+    /// carried over. Empty for a forecast.
+    unfinished_items: Vec<BudgetItemResponse>,
     /// What starting this month will add, already in the figures. Empty once it has started.
     repeating_items: Vec<RepeatingItemResponse>,
 }
@@ -560,6 +596,38 @@ pub(crate) fn money(amount: &BigDecimal) -> String {
 impl From<MonthBudget> for MonthBudgetResponse {
     fn from(budget: MonthBudget) -> Self {
         let code = |id: &i64| budget.currency_codes.get(id).cloned().unwrap_or_default();
+        let item = |item: &BudgetItem| {
+            let progress = item.progress();
+            BudgetItemResponse {
+                id: item.id,
+                version: item.version,
+                kind: item.fields.planned.kind.as_str(),
+                name: item.fields.name.clone(),
+                category_id: item.fields.category_id,
+                currency_id: item.fields.planned.currency_id,
+                currency_code: code(&item.fields.planned.currency_id),
+                amount: money(&item.fields.planned.amount),
+                expected_date: item.fields.expected_date.to_string(),
+                included: item.fields.planned.included,
+                repeats: item.template.map(RepeatsResponse::from),
+                status: progress.status().as_str(),
+                unpaid_amount: money(&progress.left()),
+                linked_amount: money(&progress.linked),
+                on_card_amount: money(&item.bought_on_card()),
+                links: item
+                    .links
+                    .iter()
+                    .map(|link| BudgetItemLink {
+                        id: link.id,
+                        transaction_id: link.transaction_id,
+                        description: link.description.clone(),
+                        transaction_date: link.transaction_date.to_rfc3339(),
+                        amount: money(&link.amount),
+                        on_card: link.on_card,
+                    })
+                    .collect(),
+            }
+        };
         Self {
             month: month_text(budget.month),
             saved: budget.version.is_some(),
@@ -610,40 +678,8 @@ impl From<MonthBudget> for MonthBudgetResponse {
                     closing_pending: card.closing_pending,
                 })
                 .collect(),
-            items: budget
-                .items
-                .iter()
-                .map(|item| (item, item.progress()))
-                .map(|(item, progress)| BudgetItemResponse {
-                    id: item.id,
-                    version: item.version,
-                    kind: item.fields.planned.kind.as_str(),
-                    name: item.fields.name.clone(),
-                    category_id: item.fields.category_id,
-                    currency_id: item.fields.planned.currency_id,
-                    currency_code: code(&item.fields.planned.currency_id),
-                    amount: money(&item.fields.planned.amount),
-                    expected_date: item.fields.expected_date.to_string(),
-                    included: item.fields.planned.included,
-                    repeats: item.template.map(RepeatsResponse::from),
-                    status: progress.status().as_str(),
-                    unpaid_amount: money(&progress.left()),
-                    linked_amount: money(&progress.linked),
-                    on_card_amount: money(&item.bought_on_card()),
-                    links: item
-                        .links
-                        .iter()
-                        .map(|link| BudgetItemLink {
-                            id: link.id,
-                            transaction_id: link.transaction_id,
-                            description: link.description.clone(),
-                            transaction_date: link.transaction_date.to_rfc3339(),
-                            amount: money(&link.amount),
-                            on_card: link.on_card,
-                        })
-                        .collect(),
-                })
-                .collect(),
+            items: budget.items.iter().map(item).collect(),
+            unfinished_items: budget.unfinished.iter().map(item).collect(),
             repeating_items: budget
                 .repeating
                 .iter()
@@ -1031,6 +1067,38 @@ pub(crate) async fn remove_item(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[utoipa::path(post, path = "/v1/budgets/{month}/carry-overs", tag = "Budgets", security(("bearer_auth" = [])),
+    params(("month" = String, Path, description = "The current month, as YYYY-MM")),
+    request_body = CarryOver,
+    responses(
+        (status = 200, description = "All the items are in the current month with their links, expected today, and no longer repeat. No balance changes.", body = DataEnvelope<Vec<SavedItemResponse>>),
+        (status = 400, description = "Invalid input", body = ErrorEnvelope),
+        (status = 401, description = "Bearer required", body = ErrorEnvelope),
+        (status = 403, description = "profile_required", body = ErrorEnvelope),
+        (status = 404, description = "An item was not found or is removed. None moved.", body = ErrorEnvelope),
+        (status = 409, description = "budget_setup_required, budget_month_not_current, budget_month_not_started, budget_version_conflict or budget_nothing_to_carry_over. None moved.", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope)))]
+pub(crate) async fn carry_over(
+    Extension(store): Store,
+    Extension(id): Extension<RequestId>,
+    Extension(profile): Extension<AuthenticatedProfile>,
+    Path(month): Path<String>,
+    ValidatedJson(input): ValidatedJson<CarryOver>,
+) -> Reply<Vec<SavedItemResponse>> {
+    let month = path_month(&month, &id)?;
+    let items = input.items.iter().map(|item| SavedItem {
+        id: item.id,
+        version: item.expected_version,
+    });
+    let items = store
+        .carry_over(profile.user.id, month, items.collect(), Utc::now())
+        .await
+        .map_err(|e| map_error(e, id))?;
+    Ok(Json(DataEnvelope {
+        data: items.into_iter().map(SavedItemResponse::from).collect(),
+    }))
+}
+
 #[utoipa::path(post, path = "/v1/budget-items/{itemId}/links", tag = "Budgets", security(("bearer_auth" = [])),
     params(("itemId" = i64, Path),
         ("Idempotency-Key" = String, Header, description = "Required, 1-128 characters. Reuse it only to retry the same request.")),
@@ -1265,7 +1333,25 @@ pub(crate) mod tests {
                     included: true,
                 },
             };
+            let phone = BudgetItem {
+                id: 6,
+                version: 2,
+                fields: ItemFields {
+                    name: "Phone".into(),
+                    category_id: 9,
+                    expected_date: day("2026-12-20"),
+                    planned: PlannedItem {
+                        currency_id: 1,
+                        kind: ItemKind::Expense,
+                        amount: 30.into(),
+                        included: true,
+                    },
+                },
+                template: None,
+                links: vec![],
+            };
             Ok(MonthBudget {
+                unfinished: (!forecast).then_some(phone).into_iter().collect(),
                 repeating: forecast.then_some(salary).into_iter().collect(),
                 month,
                 timezone: "America/Mexico_City".into(),
@@ -1416,6 +1502,25 @@ pub(crate) mod tests {
                 (5, _) => Err(BudgetRefusal::VersionConflict.into()),
                 _ => Err(BudgetRefusal::ItemNotFound.into()),
             }
+        }
+        async fn carry_over(
+            &self,
+            owner: i64,
+            month: BudgetMonth,
+            items: Vec<SavedItem>,
+            _: DateTime<Utc>,
+        ) -> Result<Vec<SavedItem>, BudgetError> {
+            assert_eq!(owner, 42);
+            if month != parse_month("2027-01").unwrap() {
+                return Err(BudgetRefusal::MonthNotCurrent.into());
+            }
+            let moved = items.into_iter().map(|item| match (item.id, item.version) {
+                (6 | 8, 2) => Ok(SavedItem { version: 3, ..item }),
+                (6, _) => Err(BudgetRefusal::VersionConflict.into()),
+                (5, _) => Err(BudgetRefusal::NothingToCarryOver.into()),
+                _ => Err(BudgetRefusal::ItemNotFound.into()),
+            });
+            moved.collect()
         }
         /// Transaction 11 has 25.5 left to link, and one link to item 5 with ID 21.
         async fn add_link(
@@ -1569,6 +1674,10 @@ pub(crate) mod tests {
                         {"id": 22, "transaction_id": 12, "description": "January rent",
                             "transaction_date": "2026-12-30T18:00:00+00:00", "amount": "5", "on_card": true}
                     ]}],
+                "unfinished_items": [{"id": 6, "version": 2, "type": "expense", "name": "Phone",
+                    "category_id": 9, "currency_id": 1, "currency_code": "MXN", "amount": "30",
+                    "expected_date": "2026-12-20", "included": true, "repeats": null, "status": "unpaid",
+                    "linked_amount": "0", "on_card_amount": "0", "unpaid_amount": "30", "links": []}],
                 "repeating_items": []
             })
         );
@@ -1591,6 +1700,39 @@ pub(crate) mod tests {
             json!([{"type": "income", "name": "Salary", "currency_id": 1, "currency_code": "MXN",
                 "amount": "700", "expected_date": "2027-03-31"}])
         );
+    }
+
+    #[tokio::test]
+    async fn unfinished_items_are_carried_over_from_their_versions() {
+        let one = |id: i64, version: i64| json!([{"id": id, "expected_version": version}]);
+        let two = json!([{"id": 6, "expected_version": 2}, {"id": 8, "expected_version": 2}]);
+        let twice = json!([{"id": 6, "expected_version": 2}, {"id": 6, "expected_version": 2}]);
+        let moved = json!([{"id": 6, "version": 3}, {"id": 8, "version": 3}]);
+        for (month, items, status, answer) in [
+            ("2027-01", two.clone(), 200, moved),
+            ("2027-02", two, 409, json!("budget_month_not_current")),
+            ("2027-1", one(6, 2), 400, json!("validation_error")),
+            ("2027-01", one(6, 1), 409, json!("budget_version_conflict")),
+            (
+                "2027-01",
+                one(5, 1),
+                409,
+                json!("budget_nothing_to_carry_over"),
+            ),
+            ("2027-01", one(7, 1), 404, json!("not_found")),
+            ("2027-01", one(6, 0), 400, json!("validation_error")),
+            ("2027-01", twice, 400, json!("validation_error")),
+            ("2027-01", json!([]), 400, json!("validation_error")),
+        ] {
+            let uri = format!("/v1/budgets/{month}/carry-overs");
+            let sent = json!({"items": items});
+            let (actual, body) = request("POST", &uri, sent.clone()).await;
+            let shown = match actual {
+                200 => &body["data"],
+                _ => &body["error"]["code"],
+            };
+            assert_eq!((actual, shown), (status, &answer), "{month} {sent}");
+        }
     }
 
     #[tokio::test]
