@@ -58,7 +58,7 @@ Each step is its own PR, under 800 changed lines, built on the one before.
 | More than the credit limit leaves | A warning with the amount over it |
 | Another user's card, or an account that is not a card | Not found |
 | A currency without money or plans | Starts from 0 |
-| The first payment last month or in 13 months, 0 or 25 payments, or more decimals than the currency has | Refused |
+| The first payment last month or in 25 months, 0 or 25 payments, or more decimals than the currency has | Refused |
 
 Run `./scripts/verify` at each step, and `./scripts/verify-full` at the end.
 
