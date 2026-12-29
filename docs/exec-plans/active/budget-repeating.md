@@ -98,7 +98,7 @@ The owner asked for this plan to be written and built without waiting, and audit
 | 2026-12-29 | What repeats is a template, with the choice "this month only" or "from now on" | The owner chose it: a different amount in one month must not carry on | The mark on the item |
 | 2026-12-29 | Every month, twice a month or every year | The owner is paid twice a month, and some things happen once a year. Every two weeks would give three paydays in some months | Only monthly repetition |
 | 2026-12-29 | From now on, the template gets only what the edit changed | Copying the whole item would also carry on what was meant for one month | - |
-| 2026-12-29 | An existing item cannot become a template | It can be added on the page of templates, and comes with the next month | The mark in the edit form |
+| 2026-12-29 | December 29, D4: an existing item cannot become a template | It can be added on the page of templates, and comes with the next month | The mark in the edit form |
 | 2026-12-28 | An added item is always included and unpaid | Excluding an item then means skipping it once | - |
 | 2026-12-28 | The forecast counts repeating items | Otherwise projected money left would drop as soon as the month starts | Slice 1's forecast without items |
 
