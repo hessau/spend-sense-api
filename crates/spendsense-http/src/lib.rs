@@ -1071,7 +1071,7 @@ mod tests {
             (
                 "/v1/budget-items/{itemId}/linkable-transactions",
                 "get",
-                vec!["200", "400", "401", "403", "404", "409", "500"],
+                vec!["200", "400", "401", "403", "404", "500"],
             ),
             (
                 "/v1/budget-links/{linkId}",

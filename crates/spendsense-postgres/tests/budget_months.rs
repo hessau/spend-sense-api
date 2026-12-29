@@ -343,7 +343,7 @@ impl Fixture {
             expected_settings_version: 1,
         });
         let create = TransactionCreate {
-            budget_item: None,
+            budget_item_id: None,
             fields,
             installment_plan,
         };

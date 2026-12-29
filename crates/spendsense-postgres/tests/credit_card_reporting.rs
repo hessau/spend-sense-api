@@ -100,7 +100,7 @@ async fn buy(
             user,
             key,
             TransactionCreate {
-                budget_item: None,
+                budget_item_id: None,
                 fields: v,
                 installment_plan: count.map(|installment_count| PlanInput {
                     installment_count,
@@ -579,7 +579,7 @@ async fn delayed_first_installment_keeps_full_debt_and_empty_earlier_bills(pool:
             u,
             "delayed",
             TransactionCreate {
-                budget_item: None,
+                budget_item_id: None,
                 fields: expense(card, c, 1200, "2025-01-15T12:00:00-06:00", "Delayed"),
                 installment_plan: Some(PlanInput {
                     installment_count: 3,
@@ -762,7 +762,7 @@ async fn forecast_matches_the_statements_that_follow_for_every_kind_of_schedule(
                         u,
                         &format!("{key}-{card}"),
                         TransactionCreate {
-                            budget_item: None,
+                            budget_item_id: None,
                             fields: expense(card, c, amount, "2025-01-11T12:00:00-06:00", key),
                             installment_plan: Some(PlanInput {
                                 installment_count: count,
