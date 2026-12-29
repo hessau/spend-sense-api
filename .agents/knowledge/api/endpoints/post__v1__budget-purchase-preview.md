@@ -8,8 +8,8 @@ What a purchase would do to each month. Saves nothing, so it needs no key.
 | --- | --- |
 | `currency_id` | An active currency |
 | `amount` | The whole price, as a decimal string |
-| `first_month` | To pay with cash or a debit card. `YYYY-MM`: the current month or one of the next 12 |
-| `card` | To pay with a credit card: `account_id` and `purchase_date`, from today to 12 months from now. Send this or `first_month` |
+| `first_month` | To pay with cash or a debit card. `YYYY-MM`: the current month or one of the next 24 |
+| `card` | To pay with a credit card: `account_id` and `purchase_date`, from today to 24 months from now. Send this or `first_month` |
 | `payments` | 1 to 24, one each month |
 
 `data` has the currency, `card` (null without one), `health` (the worst month with the purchase), `health_without` (the worst without it), `closing_pending` and `roles_missing` as in the [outlook](get__v1__budget-outlook.md), and `months`. Each month has `month`, `payment`, `money_left_without`, `money_left_with` and `health`. With a card, each payment is in the month its bill is due. They start this month and end with the last payment, or six months after this one if that is later.
