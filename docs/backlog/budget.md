@@ -1,0 +1,8 @@
+# Budget: features for later
+
+Features the owner wants, but not yet. Each one needs its own plan before it is built ([how to write a plan](../PLANS.md)). When its plan exists, link it here; when it is built, remove the row.
+
+| # | Feature | What it adds | Why it waited | Builds on | Agreed | Plan |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | Unplanned spending in past months | A past month also shows spending that was not linked to any planned item, such as a coffee | A past month first shows the plan against what was paid | [Other months](../exec-plans/active/budget-other-months.md), D15 | 2026-12-29 | - |
+| 2 | Items in future months | Plan a one-time expense or income in a month that has not started, such as car insurance in May. The six-month outlook counts it | It needs items, account roles and versions for months that have not started | [Other months](../exec-plans/active/budget-other-months.md), D16 | 2026-12-29 | - |
