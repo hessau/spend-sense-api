@@ -1,6 +1,7 @@
 use crate::{
     AppState,
     auth::AuthenticatedProfile,
+    budget_template::RepeatsResponse,
     error::{ApiError, DataEnvelope, ErrorEnvelope, FieldError, RequestId},
     transaction::{Input, Pagination, key, path_id},
     validation::{ValidateInput, ValidatedJson, first_day_of_month},
@@ -18,9 +19,9 @@ use serde::{Deserialize, Serialize};
 use spendsense_app::{account::parse_money, budget::*, reference_data::is_available_timezone};
 use std::sync::Arc;
 
-type Store = Extension<Arc<dyn BudgetStore>>;
-type Reply<T> = Result<Json<DataEnvelope<T>>, ApiError>;
-type Created<T> = Result<(StatusCode, Json<DataEnvelope<T>>), ApiError>;
+pub(crate) type Store = Extension<Arc<dyn BudgetStore>>;
+pub(crate) type Reply<T> = Result<Json<DataEnvelope<T>>, ApiError>;
+pub(crate) type Created<T> = Result<(StatusCode, Json<DataEnvelope<T>>), ApiError>;
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
@@ -46,6 +47,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
             "/v1/transactions/{transactionId}/budget-links",
             get(transaction_links),
         )
+        .merge(crate::budget_template::routes())
 }
 
 #[derive(Deserialize, utoipa::ToSchema)]
@@ -107,10 +109,6 @@ pub(crate) struct AddBudgetItem {
     #[serde(default = "included")]
     #[schema(default = true)]
     included: bool,
-    /// Each new month starts with a copy of it, on the same day.
-    #[serde(default)]
-    #[schema(default = false)]
-    repeats: bool,
 }
 
 fn included() -> bool {
@@ -145,9 +143,11 @@ pub(crate) struct ChangeBudgetItem {
     #[serde(default)]
     #[schema(value_type = bool, required = false)]
     included: Input<bool>,
+    /// Also change what it repeats from, with the fields that this request changes. included is
+    /// always for this month only.
     #[serde(default)]
-    #[schema(value_type = bool, required = false)]
-    repeats: Input<bool>,
+    #[schema(default = false)]
+    from_now_on: bool,
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
@@ -156,6 +156,17 @@ pub(crate) struct RemoveItemQuery {
     /// The item's version the removal is based on.
     #[param(minimum = 1)]
     expected_version: i64,
+    /// Also stop what it repeats from.
+    #[serde(default)]
+    #[param(required = false, default = false)]
+    from_now_on: bool,
+}
+
+fn scope(from_now_on: bool) -> Scope {
+    match from_now_on {
+        true => Scope::FromNowOn,
+        false => Scope::ThisMonth,
+    }
 }
 
 #[derive(Deserialize, utoipa::ToSchema)]
@@ -187,7 +198,7 @@ pub(crate) struct LinkableQuery {
     offset: Option<i64>,
 }
 
-fn field(field: &str, message: impl Into<String>) -> FieldError {
+pub(crate) fn field(field: &str, message: impl Into<String>) -> FieldError {
     FieldError {
         field: field.into(),
         message: message.into(),
@@ -211,7 +222,7 @@ fn roles(choices: &[RoleChoice]) -> Result<AccountRoles, FieldError> {
     Ok(roles)
 }
 
-fn parse_month(raw: &str) -> Option<BudgetMonth> {
+pub(crate) fn parse_month(raw: &str) -> Option<BudgetMonth> {
     BudgetMonth::containing(first_day_of_month(raw)?)
 }
 
@@ -258,11 +269,11 @@ impl ValidateInput for ChangeAccountRole {
     }
 }
 
-fn item_kind(raw: &str) -> Result<ItemKind, FieldError> {
+pub(crate) fn item_kind(raw: &str) -> Result<ItemKind, FieldError> {
     ItemKind::parse(raw).ok_or_else(|| field("type", "Must be income or expense"))
 }
 
-fn item_amount(raw: &str) -> Result<BigDecimal, FieldError> {
+pub(crate) fn item_amount(raw: &str) -> Result<BigDecimal, FieldError> {
     parse_money(raw).map_err(|_| field("amount", "Must be a plain decimal number"))
 }
 
@@ -275,12 +286,10 @@ fn item_date(raw: &str) -> Result<NaiveDate, FieldError> {
 
 impl AddBudgetItem {
     fn fields(self) -> Result<ItemFields, FieldError> {
-        let expected_date = item_date(&self.expected_date)?;
         Ok(ItemFields {
             name: self.name,
             category_id: self.category_id,
-            expected_date,
-            repeats_on: self.repeats.then(|| RepeatDay::of(expected_date)),
+            expected_date: item_date(&self.expected_date)?,
             planned: PlannedItem {
                 currency_id: self.currency_id,
                 kind: item_kind(&self.kind)?,
@@ -305,7 +314,6 @@ impl ChangeBudgetItem {
                 .map(item_date)
                 .transpose()?,
             included: self.included.optional(),
-            repeats: self.repeats.optional(),
         };
         if patch == ItemPatch::default() {
             return Err(field("input", "Send at least one change"));
@@ -320,7 +328,7 @@ impl ValidateInput for AddBudgetItem {
     }
 }
 
-fn positive_version(version: i64) -> Option<FieldError> {
+pub(crate) fn positive_version(version: i64) -> Option<FieldError> {
     (version <= 0).then(|| field("expected_version", "Must be positive"))
 }
 
@@ -449,8 +457,9 @@ struct BudgetItemResponse {
     amount: String,
     expected_date: String,
     included: bool,
-    /// The next month starts with a copy of it.
-    repeats: bool,
+    /// Null when it does not repeat.
+    #[schema(required)]
+    repeats: Option<RepeatsResponse>,
     /// unpaid, partially_paid or paid. For income, paid means received.
     status: &'static str,
     /// What its links add up to. Can be more than amount.
@@ -510,9 +519,20 @@ struct TransactionLinkResponse {
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
+struct LinkableItemResponse {
+    id: i64,
+    name: String,
+    #[schema(example = "2027-01")]
+    month: String,
+    expected_date: String,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
 pub(crate) struct TransactionLinksResponse {
     unlinked_amount: String,
     links: Vec<TransactionLinkResponse>,
+    /// The planned items that unlinked_amount can be linked to.
+    linkable_items: Vec<LinkableItemResponse>,
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -533,7 +553,7 @@ pub(crate) struct MonthBudgetResponse {
     repeating_items: Vec<RepeatingItemResponse>,
 }
 
-fn money(amount: &BigDecimal) -> String {
+pub(crate) fn money(amount: &BigDecimal) -> String {
     amount.normalized().to_plain_string()
 }
 
@@ -605,7 +625,7 @@ impl From<MonthBudget> for MonthBudgetResponse {
                     amount: money(&item.fields.planned.amount),
                     expected_date: item.fields.expected_date.to_string(),
                     included: item.fields.planned.included,
-                    repeats: item.fields.repeats_on.is_some(),
+                    repeats: item.template.map(RepeatsResponse::from),
                     status: progress.status().as_str(),
                     unpaid_amount: money(&progress.left()),
                     linked_amount: money(&progress.linked),
@@ -678,6 +698,16 @@ pub(crate) fn map_error(error: BudgetError, id: RequestId) -> ApiError {
         BudgetRefusal::NothingToCarryOver => conflict(
             "budget_nothing_to_carry_over",
             "Only an unfinished item of an earlier month can be carried over",
+        ),
+        BudgetRefusal::TemplateNotFound => ApiError::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "Repeating item not found",
+            id,
+        ),
+        BudgetRefusal::DoesNotRepeat => conflict(
+            "budget_item_does_not_repeat",
+            "This item does not repeat, so it can only change in its month",
         ),
         BudgetRefusal::DateOutsideMonth => ApiError::validation(
             id,
@@ -824,7 +854,7 @@ pub(crate) async fn set_up(
     params(("Idempotency-Key" = String, Header, description = "Required, 1-128 characters. Reuse it only to retry the same request.")),
     request_body = StartBudgetMonth,
     responses(
-        (status = 201, description = "The month has started with last month's roles and the ones sent. A retry returns the first answer.", body = DataEnvelope<SavedMonthResponse>),
+        (status = 201, description = "The month has started with last month's roles, the ones sent and the items that repeat. A retry returns the first answer.", body = DataEnvelope<SavedMonthResponse>),
         (status = 400, description = "Invalid input", body = ErrorEnvelope),
         (status = 401, description = "Bearer required", body = ErrorEnvelope),
         (status = 403, description = "profile_required", body = ErrorEnvelope),
@@ -942,7 +972,7 @@ pub(crate) async fn add_item(
         (status = 401, description = "Bearer required", body = ErrorEnvelope),
         (status = 403, description = "profile_required", body = ErrorEnvelope),
         (status = 404, description = "The item was not found or is removed", body = ErrorEnvelope),
-        (status = 409, description = "budget_month_not_current, budget_version_conflict or budget_has_links", body = ErrorEnvelope),
+        (status = 409, description = "budget_month_not_current, budget_version_conflict, budget_has_links or budget_item_does_not_repeat", body = ErrorEnvelope),
         (status = 500, description = "Internal error", body = ErrorEnvelope)))]
 pub(crate) async fn change_item(
     Extension(store): Store,
@@ -955,11 +985,12 @@ pub(crate) async fn change_item(
         id: path_id(&item, id.clone())?,
         version: input.expected_version,
     };
+    let scope = scope(input.from_now_on);
     let patch = input
         .patch()
         .map_err(|e| ApiError::validation(id.clone(), vec![e]))?;
     let item = store
-        .change_item(profile.user.id, item, patch, Utc::now())
+        .change_item(profile.user.id, item, patch, scope, Utc::now())
         .await
         .map_err(|e| map_error(e, id))?;
     Ok(Json(DataEnvelope { data: item.into() }))
@@ -973,7 +1004,7 @@ pub(crate) async fn change_item(
         (status = 401, description = "Bearer required", body = ErrorEnvelope),
         (status = 403, description = "profile_required", body = ErrorEnvelope),
         (status = 404, description = "The item was not found", body = ErrorEnvelope),
-        (status = 409, description = "budget_month_not_current or budget_version_conflict", body = ErrorEnvelope),
+        (status = 409, description = "budget_month_not_current, budget_version_conflict or budget_item_does_not_repeat", body = ErrorEnvelope),
         (status = 500, description = "Internal error", body = ErrorEnvelope)))]
 pub(crate) async fn remove_item(
     Extension(store): Store,
@@ -982,17 +1013,19 @@ pub(crate) async fn remove_item(
     Path(item): Path<String>,
     query: Result<Query<RemoveItemQuery>, QueryRejection>,
 ) -> Result<StatusCode, ApiError> {
-    let version = query.ok().map(|Query(query)| query.expected_version);
-    let version = version.filter(|version| *version > 0).ok_or_else(|| {
+    let query = query.ok().map(|Query(query)| query);
+    let query = query.filter(|query| query.expected_version > 0);
+    let query = query.ok_or_else(|| {
         let error = field("expected_version", "Send the item's version, once");
         ApiError::validation(id.clone(), vec![error])
     })?;
     let item = SavedItem {
         id: path_id(&item, id.clone())?,
-        version,
+        version: query.expected_version,
     };
+    let scope = scope(query.from_now_on);
     store
-        .remove_item(profile.user.id, item, Utc::now())
+        .remove_item(profile.user.id, item, scope, Utc::now())
         .await
         .map_err(|e| map_error(e, id))?;
     Ok(StatusCode::NO_CONTENT)
@@ -1128,7 +1161,7 @@ pub(crate) async fn transaction_links(
 ) -> Reply<TransactionLinksResponse> {
     let transaction = path_id(&transaction, id.clone())?;
     let found = store
-        .transaction_links(profile.user.id, transaction)
+        .transaction_links(profile.user.id, transaction, Utc::now())
         .await
         .map_err(|e| map_error(e, id))?;
     Ok(Json(DataEnvelope {
@@ -1144,6 +1177,16 @@ pub(crate) async fn transaction_links(
                     month: month_text(link.month),
                     item_removed: link.item_removed,
                     amount: money(&link.amount),
+                })
+                .collect(),
+            linkable_items: found
+                .linkable
+                .into_iter()
+                .map(|item| LinkableItemResponse {
+                    id: item.id,
+                    name: item.name,
+                    month: month_text(item.month),
+                    expected_date: item.expected_date.to_string(),
                 })
                 .collect(),
         },
@@ -1222,7 +1265,6 @@ pub(crate) mod tests {
                     amount: 700.into(),
                     included: true,
                 },
-                repeats_on: RepeatDay::from_day(31),
             };
             Ok(MonthBudget {
                 repeating: forecast.then_some(salary).into_iter().collect(),
@@ -1261,8 +1303,11 @@ pub(crate) mod tests {
                             amount: 40.into(),
                             included: true,
                         },
-                        repeats_on: RepeatDay::from_day(5),
                     },
+                    template: Some(ItemTemplate {
+                        id: 31,
+                        schedule: Schedule::from_parts("half_month", 5, Some(20), None).unwrap(),
+                    }),
                     links: vec![link(21, 11, "15.0000", false), link(22, 12, "5", true)],
                 }],
                 currency_codes: BTreeMap::from([(1, "MXN".into())]),
@@ -1317,9 +1362,6 @@ pub(crate) mod tests {
             assert_eq!((owner, key, month), (42, "k1", january()));
             // Included unless the request says otherwise.
             assert_eq!(fields.planned.included, fields.name != "Left out");
-            // It repeats only when the request says so.
-            let day = (fields.name == "Every month").then(|| RepeatDay::of(fields.expected_date));
-            assert_eq!(fields.repeats_on, day);
             assert_eq!(fields.planned.amount, "40.5".parse::<BigDecimal>().unwrap());
             if fields.category_id != 9 {
                 return Err(BudgetRefusal::CategoryUnavailable.into());
@@ -1334,6 +1376,7 @@ pub(crate) mod tests {
             owner: i64,
             item: SavedItem,
             patch: ItemPatch,
+            scope: Scope,
             _: DateTime<Utc>,
         ) -> Result<SavedItem, BudgetError> {
             assert_eq!(owner, 42);
@@ -1349,9 +1392,11 @@ pub(crate) mod tests {
                 amount: Some(700.into()),
                 expected_date: Some("2027-01-31".parse().unwrap()),
                 included: Some(true),
-                repeats: Some(true),
             };
             assert!(patch == only_excluded || patch == everything, "{patch:?}");
+            if scope == Scope::FromNowOn && patch == only_excluded {
+                return Err(BudgetRefusal::DoesNotRepeat.into());
+            }
             match (item.id, item.version) {
                 (5, 1) => Ok(SavedItem { id: 5, version: 2 }),
                 (5, _) => Err(BudgetRefusal::VersionConflict.into()),
@@ -1362,10 +1407,12 @@ pub(crate) mod tests {
             &self,
             owner: i64,
             item: SavedItem,
+            scope: Scope,
             _: DateTime<Utc>,
         ) -> Result<(), BudgetError> {
             assert_eq!(owner, 42);
             match (item.id, item.version) {
+                (5, 1) if scope == Scope::FromNowOn => Err(BudgetRefusal::DoesNotRepeat.into()),
                 (5, 1) => Ok(()),
                 (5, _) => Err(BudgetRefusal::VersionConflict.into()),
                 _ => Err(BudgetRefusal::ItemNotFound.into()),
@@ -1422,6 +1469,7 @@ pub(crate) mod tests {
             &self,
             owner: i64,
             transaction_id: i64,
+            _: DateTime<Utc>,
         ) -> Result<TransactionLinks, BudgetError> {
             assert_eq!(owner, 42);
             if transaction_id != 11 {
@@ -1437,11 +1485,17 @@ pub(crate) mod tests {
                     item_removed: false,
                     amount: 15.into(),
                 }],
+                linkable: vec![LinkableItem {
+                    id: 6,
+                    name: "Food".into(),
+                    month: january(),
+                    expected_date: "2027-01-31".parse().unwrap(),
+                }],
             })
         }
     }
 
-    async fn request(method: &str, uri: &str, body: Value) -> (u16, Value) {
+    pub(crate) async fn request(method: &str, uri: &str, body: Value) -> (u16, Value) {
         let state = Arc::new(AppState {
             readiness: Arc::new(Readiness::new(Arc::new(TestStore))),
             profiles: None,
@@ -1509,7 +1563,8 @@ pub(crate) mod tests {
                     "payment_due": "120", "closing_pending": true}],
                 "items": [{"id": 5, "version": 1, "type": "expense", "name": "Rent", "category_id": 9,
                     "currency_id": 1, "currency_code": "MXN", "amount": "40",
-                    "expected_date": "2027-01-05", "included": true, "repeats": true, "status": "partially_paid",
+                    "expected_date": "2027-01-05", "included": true, "status": "partially_paid",
+                    "repeats": {"template_id": 31, "every": "half_month", "day": 5, "second_day": 20, "month": null},
                     "linked_amount": "20", "on_card_amount": "5", "unpaid_amount": "20",
                     "links": [
                         {"id": 21, "transaction_id": 11, "description": "January rent",
@@ -1696,9 +1751,7 @@ pub(crate) mod tests {
             "name",
             json!("Left out"),
         );
-        let monthly = with(rent(), "name", json!("Every month"));
-        let monthly = with(monthly, "repeats", json!(true));
-        for body in [rent(), left_out, monthly] {
+        for body in [rent(), left_out] {
             let (status, body) = request("POST", items, body).await;
             assert_eq!(
                 (status, &body["data"]),
@@ -1707,7 +1760,7 @@ pub(crate) mod tests {
         }
         let exclude = json!({"included": false, "expected_version": 1});
         let everything = json!({"type": "income", "name": "Salary", "category_id": 3, "currency_id": 2,
-            "amount": "700", "expected_date": "2027-01-31", "included": true, "repeats": true, "expected_version": 1});
+            "amount": "700", "expected_date": "2027-01-31", "included": true, "from_now_on": true, "expected_version": 1});
         for body in [exclude, everything] {
             let (status, body) = request("PATCH", "/v1/budget-items/5", body).await;
             assert_eq!(
@@ -1869,6 +1922,22 @@ pub(crate) mod tests {
                 None,
             ),
             (
+                "PATCH",
+                item,
+                with(exclude(1), "from_now_on", json!(true)),
+                409,
+                "budget_item_does_not_repeat",
+                None,
+            ),
+            (
+                "DELETE",
+                "/v1/budget-items/5?expected_version=1&from_now_on=true",
+                Value::Null,
+                409,
+                "budget_item_does_not_repeat",
+                None,
+            ),
+            (
                 "DELETE",
                 "/v1/budget-items/6?expected_version=1",
                 Value::Null,
@@ -1897,7 +1966,8 @@ pub(crate) mod tests {
         assert_eq!(
             body["data"],
             json!({"unlinked_amount": "25.5", "links": [{"id": 21, "item_id": 5, "item_name": "Rent",
-                "month": "2027-01", "item_removed": false, "amount": "15"}]})
+                "month": "2027-01", "item_removed": false, "amount": "15"}],
+                "linkable_items": [{"id": 6, "name": "Food", "month": "2027-01", "expected_date": "2027-01-31"}]})
         );
         let uri = "/v1/budget-items/5/linkable-transactions";
         let (status, body) = request("GET", uri, Value::Null).await;

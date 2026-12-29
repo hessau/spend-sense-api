@@ -82,6 +82,14 @@ impl Fixture {
     }
 }
 
+/// Values in order: every, day, second day, month.
+fn template(rhythm: &str) -> String {
+    format!(
+        "INSERT INTO budget_template(user_id,currency_id,kind,category_id,name,amount,every,day,second_day,month)
+         VALUES(:user,1,'expense',:food,'Rent',1,{rhythm})"
+    )
+}
+
 /// Values in order: kind, category, name, amount.
 fn item(values: &str) -> String {
     format!(
@@ -147,19 +155,52 @@ async fn items_need_a_name_a_positive_amount_and_a_category_of_their_kind(pool: 
         )
         .await;
     }
-    for day in ["0", "32"] {
-        f.refuses(
-            "budget_item_repeat_day_check",
-            &format!("UPDATE budget_item SET repeat_day={day}"),
-        )
-        .await;
-    }
-    f.accepts("UPDATE budget_item SET repeat_day=31").await;
     f.refuses(
         "budget_item_version_check",
         "UPDATE budget_item SET version=0",
     )
     .await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_template_has_the_parts_of_its_rhythm(pool: PgPool) {
+    let f = fixture(pool).await;
+    for rhythm in [
+        "'month',31,NULL,NULL",
+        "'half_month',15,31,NULL",
+        "'year',29,NULL,2",
+    ] {
+        f.accepts(&template(rhythm)).await;
+    }
+    for rhythm in [
+        "'week',1,NULL,NULL",
+        "'month',1,15,NULL",
+        "'month',1,NULL,1",
+        "'half_month',1,NULL,NULL",
+        "'half_month',1,15,1",
+        "'year',1,NULL,NULL",
+        "'year',1,15,1",
+    ] {
+        f.refuses("budget_template_rhythm_check", &template(rhythm))
+            .await;
+    }
+    for (check, rhythm) in [
+        ("budget_template_day_check", "'month',0,NULL,NULL"),
+        ("budget_template_day_check", "'month',32,NULL,NULL"),
+        ("budget_template_second_day_check", "'half_month',1,32,NULL"),
+        ("budget_template_month_check", "'year',1,NULL,13"),
+    ] {
+        f.refuses(check, &template(rhythm)).await;
+    }
+    for (check, change) in [
+        ("budget_template_amount_check", "amount=0"),
+        ("budget_template_name_check", "name=' '"),
+        ("budget_template_category_kind_fkey", "kind='income'"),
+        ("budget_template_version_check", "version=0"),
+    ] {
+        let change = format!("UPDATE budget_template SET {change}");
+        f.refuses(check, &change).await;
+    }
 }
 
 #[sqlx::test(migrations = false)]
@@ -184,8 +225,16 @@ async fn a_category_with_planned_items_keeps_its_type(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(renamed.kind, CategoryType::Expense);
-    // Without items, the type can still change.
+    // So does something that repeats, before any month has an item of it.
     f.accepts("DELETE FROM budget_item").await;
+    let pets_repeat = template("'month',1,NULL,NULL").replace(":food", &pets.id.to_string());
+    f.accepts(&pets_repeat).await;
+    assert_eq!(
+        categories.update(f.user, pets.id, None, to_income).await,
+        Err(CategoryError::Referenced)
+    );
+    // Without items and templates, the type can still change.
+    f.accepts("DELETE FROM budget_template").await;
     let changed = categories.update(f.user, pets.id, None, to_income).await;
     assert_eq!(changed.unwrap().kind, CategoryType::Income);
 }
