@@ -1268,7 +1268,7 @@ async fn lock_payment_statement(tx: &mut Transaction<'_, Pg>, id: i64) -> Result
         .map_err(storage)?;
     Ok(())
 }
-async fn card_balance(
+pub(crate) async fn card_balance(
     tx: &mut Transaction<'_, Pg>,
     account: i64,
     currency: i64,
