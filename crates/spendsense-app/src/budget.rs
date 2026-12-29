@@ -110,6 +110,15 @@ pub struct TransactionLink {
 pub struct TransactionLinks {
     pub links: Vec<TransactionLink>,
     pub unlinked: BigDecimal,
+    /// The items of the current month that more of it can be linked to.
+    pub linkable: Vec<LinkableItem>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkableItem {
+    pub id: i64,
+    pub name: String,
+    pub expected_date: NaiveDate,
 }
 
 /// A transaction that fits an item and still has an amount to link.
@@ -304,5 +313,6 @@ pub trait BudgetStore: Send + Sync {
         &self,
         owner: i64,
         transaction_id: i64,
+        now: DateTime<Utc>,
     ) -> Result<TransactionLinks, BudgetError>;
 }

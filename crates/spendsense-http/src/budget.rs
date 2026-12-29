@@ -1361,6 +1361,7 @@ pub(crate) mod tests {
             &self,
             owner: i64,
             transaction_id: i64,
+            _: DateTime<Utc>,
         ) -> Result<TransactionLinks, BudgetError> {
             assert_eq!(owner, 42);
             if transaction_id != 11 {
@@ -1375,6 +1376,11 @@ pub(crate) mod tests {
                     month: january(),
                     item_removed: false,
                     amount: 15.into(),
+                }],
+                linkable: vec![LinkableItem {
+                    id: 6,
+                    name: "Food".into(),
+                    expected_date: "2027-01-31".parse().unwrap(),
                 }],
             })
         }
