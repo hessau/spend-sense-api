@@ -1,5 +1,6 @@
 //! What a month's budget adds up to: money available, money still to come and go, and what is left.
 //! Plans never move money. These figures come from balances, planned items and card bills.
+use crate::billing::closing_in_month;
 use bigdecimal::{BigDecimal, Zero};
 use chrono::{Datelike, Months, NaiveDate};
 use std::collections::BTreeMap;
@@ -234,6 +235,126 @@ impl PlannedItem {
             return Err(BudgetRefusal::HasLinks);
         }
         Ok(())
+    }
+}
+
+/// The day of the month something repeats on. It is kept apart from any item's date, so what is
+/// planned for day 31 returns to it after a shorter month.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RepeatDay(u8);
+
+impl RepeatDay {
+    pub fn of(date: NaiveDate) -> Self {
+        Self(date.day() as u8)
+    }
+
+    /// `None` when no month has that day.
+    pub fn from_day(day: u8) -> Option<Self> {
+        (1..=31).contains(&day).then_some(Self(day))
+    }
+
+    pub fn day(self) -> u8 {
+        self.0
+    }
+
+    /// That day, or the last one of a shorter month.
+    pub fn date_in(self, month: BudgetMonth) -> NaiveDate {
+        // A `RepeatDay` is always from 1 to 31, so the month has a day for it.
+        closing_in_month(month.first_day(), self.0).unwrap_or(month.first_day())
+    }
+}
+
+/// When something repeats.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Schedule {
+    Monthly(RepeatDay),
+    /// Two items in each month, such as a salary on day 15 and on the last one.
+    TwiceMonthly(RepeatDay, RepeatDay),
+    /// Only in this month of the year, from 1 to 12.
+    Yearly(u32, RepeatDay),
+}
+
+impl Schedule {
+    /// From how it is written in requests and in the database. `None` when a part is missing, is
+    /// not possible or does not belong to that rhythm.
+    pub fn from_parts(
+        every: &str,
+        day: u8,
+        second_day: Option<u8>,
+        month: Option<u32>,
+    ) -> Option<Self> {
+        let day = RepeatDay::from_day(day)?;
+        match (every, second_day, month) {
+            ("month", None, None) => Some(Self::Monthly(day)),
+            ("half_month", Some(second), None) => {
+                Self::twice_monthly(day, RepeatDay::from_day(second)?)
+            }
+            ("year", None, Some(month @ 1..=12)) => Some(Self::Yearly(month, day)),
+            _ => None,
+        }
+    }
+
+    /// `None` when both days are the same.
+    fn twice_monthly(first: RepeatDay, second: RepeatDay) -> Option<Self> {
+        (first != second).then_some(Self::TwiceMonthly(first, second))
+    }
+
+    pub fn every(self) -> &'static str {
+        match self {
+            Self::Monthly(_) => "month",
+            Self::TwiceMonthly(..) => "half_month",
+            Self::Yearly(..) => "year",
+        }
+    }
+
+    pub fn day(self) -> RepeatDay {
+        match self {
+            Self::Monthly(day) | Self::TwiceMonthly(day, _) | Self::Yearly(_, day) => day,
+        }
+    }
+
+    pub fn second_day(self) -> Option<RepeatDay> {
+        match self {
+            Self::TwiceMonthly(_, second) => Some(second),
+            Self::Monthly(_) | Self::Yearly(..) => None,
+        }
+    }
+
+    pub fn month(self) -> Option<u32> {
+        match self {
+            Self::Yearly(month, _) => Some(month),
+            Self::Monthly(_) | Self::TwiceMonthly(..) => None,
+        }
+    }
+
+    /// The dates of its items in a month: none, one or two.
+    pub fn dates_in(self, month: BudgetMonth) -> Vec<NaiveDate> {
+        if self.month().is_some_and(|m| m != month.first_day().month()) {
+            return Vec::new();
+        }
+        let days = std::iter::once(self.day()).chain(self.second_day());
+        days.map(|day| day.date_in(month)).collect()
+    }
+
+    /// The same rhythm after one of its items moved to another day of its month for good. With two
+    /// days, the one nearest to where the item was changes. `None` when both would be the same.
+    pub fn moved(self, before: NaiveDate, after: NaiveDate) -> Option<Self> {
+        let to = RepeatDay::of(after);
+        match self {
+            _ if before == after => Some(self),
+            Self::Monthly(_) => Some(Self::Monthly(to)),
+            Self::Yearly(month, _) => Some(Self::Yearly(month, to)),
+            Self::TwiceMonthly(first, second) => {
+                // Where each day falls in that month: day 31 can be the 28th.
+                let month = BudgetMonth::containing(before)?;
+                let distance = |day: RepeatDay| (day.date_in(month) - before).num_days().abs();
+                if distance(first) <= distance(second) {
+                    Self::twice_monthly(to, second)
+                } else {
+                    Self::twice_monthly(first, to)
+                }
+            }
+        }
     }
 }
 
@@ -518,6 +639,111 @@ mod tests {
         assert!(!january().contains(date("2026-01-15")));
         let december = BudgetMonth::containing(date("2026-12-31"));
         assert_eq!(january().previous(), december);
+    }
+
+    #[test]
+    fn a_repeating_day_returns_after_a_shorter_month() {
+        let month = |day| BudgetMonth::containing(date(day)).unwrap();
+        for (planned, next, expected) in [
+            ("2027-01-05", "2027-02-01", "2027-02-05"),
+            ("2027-01-28", "2027-02-01", "2027-02-28"),
+            ("2027-01-31", "2027-02-01", "2027-02-28"),
+            ("2027-01-30", "2028-02-01", "2028-02-29"),
+            ("2027-01-31", "2027-03-01", "2027-03-31"),
+            ("2027-01-31", "2027-04-01", "2027-04-30"),
+        ] {
+            let repeated = RepeatDay::of(date(planned)).date_in(month(next));
+            assert_eq!(repeated, date(expected), "{planned}");
+        }
+        assert_eq!(RepeatDay::from_day(31).map(RepeatDay::day), Some(31));
+        assert_eq!(RepeatDay::from_day(0), None);
+        assert_eq!(RepeatDay::from_day(32), None);
+    }
+
+    fn schedule(every: &str, day: u8, second: Option<u8>, month: Option<u32>) -> Schedule {
+        Schedule::from_parts(every, day, second, month).unwrap()
+    }
+
+    #[test]
+    fn each_rhythm_has_its_dates_in_a_month() {
+        let month = |day| BudgetMonth::containing(date(day)).unwrap();
+        let monthly = schedule("month", 31, None, None);
+        let twice = schedule("half_month", 15, Some(31), None);
+        let yearly = schedule("year", 29, None, Some(2));
+        for (schedule, asked, expected) in [
+            (monthly, "2027-02-01", vec!["2027-02-28"]),
+            (twice, "2027-02-01", vec!["2027-02-15", "2027-02-28"]),
+            (twice, "2027-03-01", vec!["2027-03-15", "2027-03-31"]),
+            (yearly, "2027-02-01", vec!["2027-02-28"]),
+            (yearly, "2028-02-01", vec!["2028-02-29"]),
+            (yearly, "2027-03-01", vec![]),
+        ] {
+            let expected: Vec<_> = expected.into_iter().map(date).collect();
+            assert_eq!(schedule.dates_in(month(asked)), expected, "{schedule:?}");
+        }
+    }
+
+    #[test]
+    fn a_schedule_needs_exactly_the_parts_of_its_rhythm() {
+        for (every, day, second, month) in [
+            ("month", 0, None, None),
+            ("month", 32, None, None),
+            ("month", 1, Some(15), None),
+            ("month", 1, None, Some(1)),
+            ("half_month", 1, None, None),
+            ("half_month", 1, Some(32), None),
+            ("half_month", 15, Some(15), None),
+            ("half_month", 1, Some(15), Some(1)),
+            ("year", 1, None, None),
+            ("year", 1, None, Some(0)),
+            ("year", 1, None, Some(13)),
+            ("year", 1, Some(15), Some(1)),
+            ("week", 1, None, None),
+        ] {
+            let parts = Schedule::from_parts(every, day, second, month);
+            assert_eq!(parts, None, "{every} {day} {second:?} {month:?}");
+        }
+        for (every, second, month) in [
+            ("month", None, None),
+            ("half_month", Some(15), None),
+            ("year", None, Some(12)),
+        ] {
+            let saved = schedule(every, 31, second, month);
+            let day = saved.second_day().map(RepeatDay::day);
+            assert_eq!(
+                (saved.every(), saved.day().day(), day, saved.month()),
+                (every, 31, second, month)
+            );
+        }
+    }
+
+    #[test]
+    fn moving_an_item_for_good_moves_its_day() {
+        let monthly = schedule("month", 31, None, None);
+        let twice = |first, second| schedule("half_month", first, Some(second), None);
+        let yearly = |day| schedule("year", day, None, Some(2));
+        let (end, tenth) = ("2027-02-28", "2027-02-10");
+        for (schedule, before, after, expected) in [
+            // The same date keeps day 31 after a shorter month.
+            (monthly, end, end, Some(monthly)),
+            (monthly, end, tenth, Some(schedule("month", 10, None, None))),
+            (yearly(28), end, tenth, Some(yearly(10))),
+            (twice(15, 31), end, tenth, Some(twice(15, 10))),
+            (twice(15, 31), "2027-02-14", tenth, Some(twice(10, 31))),
+            // Day 31 is on the last day here, so that is the one that moves.
+            (twice(25, 31), end, "2027-02-27", Some(twice(25, 27))),
+            (
+                twice(29, 31),
+                "2027-04-30",
+                "2027-04-20",
+                Some(twice(29, 20)),
+            ),
+            // Two items on the same day are not twice a month.
+            (twice(10, 31), end, tenth, None),
+        ] {
+            let moved = schedule.moved(date(before), date(after));
+            assert_eq!(moved, expected, "{schedule:?} {before} {after}");
+        }
     }
 
     #[test]
