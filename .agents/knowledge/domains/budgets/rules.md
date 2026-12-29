@@ -1,13 +1,14 @@
 # Budget rules
 
-Last verified: 2026-12-28
+Last verified: 2026-12-29
 
 ## The current month
 
 - The user's saved time zone decides which month it is. 23:30 on January 31 in Mexico City is still January, although it is February in UTC.
 - Only the current month can be started, changed or read.
 - **Setup** saves the time zone and starts the current month, together or not at all. It happens once; the time zone cannot be changed afterwards yet.
-- **Starting a later month** copies the roles of the month right before it. Choices sent with the request replace or complete them. If the previous month was never started, there is nothing to copy.
+- **Starting a later month** copies the roles of the month right before it. Choices sent with the request replace or complete them. If the previous month was never started, there are no roles to copy.
+- It also adds the items of every template that falls in the month.
 
 ## Account roles
 
@@ -24,6 +25,15 @@ Last verified: 2026-12-28
 - The currency is any the API supports, also one the user has no account in. The amount is above zero, with no more decimals than the currency has.
 - An item has its own version. Changing or removing it needs that version, and changing it does not affect the month's.
 - Removing an item keeps its row. Removing it again succeeds; changing it answers "not found".
+
+## What repeats
+
+- A template repeats every month, twice a month or every year. Twice a month is one template that adds two items. Day 31 is the last day of a shorter month.
+- An added item is included and has no links. Excluding or removing it changes only its month, unless the removal is from now on.
+- An item can change for its month only, or from now on. From now on, its template gets only what that change really changed. The type goes with the category, and the amount with the currency. Another date moves the template's day; with two days, the one nearest to where the item was.
+- With twice a month, the other item of the month stays as it is.
+- A change to a template itself counts from the next month that is started. Stopping it keeps its items, which then no longer repeat.
+- A template may keep a category that became inactive. Months that were never started do not matter.
 
 ## Links
 
@@ -43,7 +53,7 @@ Last verified: 2026-12-28
 - Balances are the current ones, counted as on the dashboard: active accounts and active currencies only.
 - **Card payments due** counts closed bills that are not fully paid and the open bill, when due this month or earlier. Payments not assigned to a bill are taken off, never below zero. Inactive cards count, because their bills must still be paid; closed cards do not.
 - A bill can be past its closing date and still open. The next bill does not exist until the user closes it, so newer purchases are missing from what is due. `closing_pending` marks this.
-- Before the month starts, the same view is a forecast: last month's roles, no items, no version. Reading never saves anything.
+- Before the month starts, the same view is a forecast: last month's roles, no items, no version. It lists and counts what the templates will add. Reading never saves anything.
 - Everything is read at one point in time, so the figures always match the lists below them.
 
 ## Several requests at once
