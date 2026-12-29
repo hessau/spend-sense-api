@@ -1145,6 +1145,19 @@ async fn the_outlook_counts_repeating_items_and_each_installment_once(pool: PgPo
         let refused = preview(with_card(foreign)).await;
         assert_eq!(refused.unwrap_err(), Refused(AccountNotFound));
     }
+    // Nor with a card that is no longer active.
+    let set = async |status: &str| {
+        sqlx::query("UPDATE account SET status=$2 WHERE id=$1")
+            .bind(card)
+            .bind(status)
+            .execute(&f.pool)
+            .await
+            .unwrap();
+    };
+    set("inactive").await;
+    let refused = preview(with_card(card)).await;
+    assert_eq!(refused.unwrap_err(), Refused(AccountNotFound));
+    set("active").await;
     let preview = preview(plan).await.unwrap();
     let left: Vec<_> = preview.months.iter().map(|m| m.left_with.clone()).collect();
     assert_eq!(left[..3], [4_100, 2_240, 1_280].map(money));
