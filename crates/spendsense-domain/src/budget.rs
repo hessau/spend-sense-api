@@ -76,6 +76,8 @@ pub enum BudgetRefusal {
     PurchaseMonthOutOfRange,
     /// A card purchase must be made from today to `Purchase::MAX_WAIT` months from now.
     PurchaseDateOutOfRange,
+    /// A purchase has 1 to `Purchase::MAX_PAYMENTS` payments.
+    PurchasePaymentsOutOfRange,
     /// Not a month before the current one that was started.
     PastMonthNotFound,
     /// These accounts have no role yet, so the month cannot start.
@@ -752,6 +754,13 @@ impl Purchase {
     /// How many months after the current one the purchase can start.
     pub const MAX_WAIT: u32 = 12;
 
+    fn check_count(payments: usize) -> Result<(), BudgetRefusal> {
+        if payments == 0 || payments > usize::from(Self::MAX_PAYMENTS) {
+            return Err(BudgetRefusal::PurchasePaymentsOutOfRange);
+        }
+        Ok(())
+    }
+
     /// Paid with money: one payment each month from `first`.
     pub fn with_money(
         currency_id: i64,
@@ -759,6 +768,7 @@ impl Purchase {
         first: BudgetMonth,
         payments: Vec<BigDecimal>,
     ) -> Result<Self, BudgetRefusal> {
+        Self::check_count(payments.len())?;
         let last = current.0.checked_add_months(Months::new(Self::MAX_WAIT));
         if first < current || last.is_none_or(|last| first.0 > last) {
             return Err(BudgetRefusal::PurchaseMonthOutOfRange);
@@ -777,6 +787,7 @@ impl Purchase {
         bought: NaiveDate,
         payments: Vec<(NaiveDate, BigDecimal)>,
     ) -> Result<Self, BudgetRefusal> {
+        Self::check_count(payments.len())?;
         let last = today.checked_add_months(Months::new(Self::MAX_WAIT));
         if bought < today || last.is_none_or(|last| bought > last) {
             return Err(BudgetRefusal::PurchaseDateOutOfRange);
@@ -1230,10 +1241,24 @@ mod tests {
             assert_eq!(refused, Err(BudgetRefusal::PurchaseMonthOutOfRange));
         }
         let today = date("2027-01-10");
-        let bought = |day| Purchase::with_card(MXN, today, date(day), vec![]);
+        let bought = |day| Purchase::with_card(MXN, today, date(day), vec![(today, money("1"))]);
         assert!(bought("2027-01-10").is_ok() && bought("2028-01-10").is_ok());
         for day in ["2027-01-09", "2028-01-11"] {
             assert_eq!(bought(day), Err(BudgetRefusal::PurchaseDateOutOfRange));
+        }
+    }
+
+    #[test]
+    fn a_purchase_has_1_to_24_payments() {
+        let today = date("2027-01-10");
+        for (count, allowed) in [(0, false), (1, true), (24, true), (25, false)] {
+            let cash = Purchase::with_money(MXN, january(), january(), vec![money("1"); count]);
+            let card = Purchase::with_card(MXN, today, today, vec![(today, money("1")); count]);
+            for result in [cash, card] {
+                let refused = result.err();
+                let expected = (!allowed).then_some(BudgetRefusal::PurchasePaymentsOutOfRange);
+                assert_eq!(refused, expected, "{count}");
+            }
         }
     }
 
