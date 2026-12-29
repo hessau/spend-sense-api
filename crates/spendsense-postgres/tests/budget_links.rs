@@ -943,6 +943,18 @@ async fn an_unfinished_item_moves_to_the_new_month_with_its_payments(pool: PgPoo
     let view = f.db.month_budget(user.id, march, time(now)).await.unwrap();
     assert_eq!(names(&view.unfinished), [phone.id]);
 
+    // Nothing of the phone belongs to February once a payment of January covers all of it.
+    let phone_in = async |month| {
+        let past = f.db.past_month(user.id, month, time(now)).await.unwrap();
+        past.items.iter().any(|item| item.id == phone.id)
+    };
+    assert!(phone_in(january()).await && phone_in(february).await);
+    let mut draft = f.draft(user, TransactionType::Expense, "30");
+    draft.transaction_date = time("2025-01-30T18:00:00Z");
+    let late = f.record(user, draft).await;
+    f.link(user, "phone", late, phone, "30").await.unwrap();
+    assert!(phone_in(january()).await && !phone_in(february).await);
+
     let months = f.db.past_months(user.id, time(now)).await.unwrap();
     assert_eq!(months, [february, january()]);
     for (who, month) in [(user, march), (other, february)] {

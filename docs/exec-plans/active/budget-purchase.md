@@ -22,8 +22,8 @@ It builds on [slice 5](budget-other-months.md) and is the last of the six slices
 ## Rules this slice uses
 
 - There can be 1 to 24 payments, one each month.
-- With cash or a debit card, the first payment is this month or one of the next 12.
-- With a credit card, the purchase is made today or up to 12 months later. It is billed as a card purchase in installments is: each part goes in the next bill to close. A part leaves the bank in the month its bill is due, by the card's own closing and due dates.
+- With cash or a debit card, the first payment is this month or one of the next 24.
+- With a credit card, the purchase is made today or up to 24 months later. It is billed as a card purchase in installments is: each part goes in the next bill to close. A part leaves the bank in the month its bill is due, by the card's own closing and due dates.
 - The currency must be the card's. The credit limit is compared with the card's balance of today, by the rule of the credit preview.
 - The amount is divided as card installments are: equal parts in the currency's smallest unit, with what is left over added to the first ones.
 - Each month's money left is that of this month's budget or of the outlook, minus all the payments up to and including that month.
@@ -78,6 +78,7 @@ The owner asked for this plan to be written and built without waiting, and audit
 
 | Date | Decision | Why | Replaces |
 | --- | --- | --- | --- |
+| 2026-12-29 | December 29, D17 and D29: a purchase can start up to 24 months ahead, with a card or with cash | The owner's choice in the audit for cards. One limit for both is simpler to remember | 12 months |
 | 2026-12-29 | D17: the user says whether they pay with money or with a card | The owner found it clearer where the debt is. The card's own dates decide the months, and there is still no interest | Only a first month and a number of payments |
 | 2026-12-28 | D6: nothing is saved | The user asks "can I?" before deciding. Afterwards a planned item does the rest. The alternative was a table of wishes or goals | - |
 | 2026-12-28 | D17: an amount, a first month and a number of payments | They describe any way of paying. The alternative was to choose a card and calculate its bill dates | - |

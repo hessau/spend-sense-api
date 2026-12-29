@@ -43,7 +43,7 @@ It builds on [slice 4](budget-carryover.md).
 - Any started month before the current one can be read. It cannot be changed here.
 - For each item: what was planned, and what was paid or received. For each currency, the totals of the included items.
 - A payment counts in the month of its own date. If the item was not in that month, it counts in the nearest one before it, or in the first.
-- An item that was carried over counts in the month it left with the plan of that moment, and is marked. In the month it reached, only what the payments of the months before left counts as planned. So two months never count the same payment.
+- An item that was carried over counts in the month it left with the plan of that moment, and is marked. In the month it reached, only what the payments of the months before left counts as planned. So two months never count the same payment. A month does not list an item with nothing planned and nothing paid in it.
 
 ## Steps
 
@@ -73,7 +73,7 @@ Each step is its own PR, under 800 changed lines, built on the one before.
 | Repeating items before the current month starts | Counted once for each month |
 | Salary twice a month; a bonus each December | Two each month; only in December |
 | Rent of 8,000 with 5,000 paid, carried over and paid in February | January: 8,000 planned, 5,000 paid, carried over. February: 3,000 planned, 3,000 paid |
-| The February payment is dated January 30 | January: 8,000 planned and paid. February: nothing left to plan |
+| The February payment is dated January 30 | January: 8,000 planned and paid. February does not list it |
 | MXN and USD | Separate results |
 | The current month, a month never started, or another user's | Not found as an earlier month |
 
@@ -99,6 +99,7 @@ The owner asked for this plan to be written and built without waiting, and audit
 | 2026-12-28 | D5: three states and no threshold | "Less than 10% left" would be an invented number. Zero and the reserve already have a meaning | - |
 | 2026-12-28 | D15: an earlier month shows plan and payments, not balances | Those are facts that are saved. Old balances and projections would have to be rebuilt | - |
 | 2026-12-29 | D23: the payment's date decides its month | The owner chose it, as in [slice 4](budget-carryover.md) | The time when the link was made |
+| 2026-12-29 | December 29, D11: a month leaves out a carried item with nothing planned and nothing paid | The owner chose it in the audit: a row with two zeros says nothing | Listing it as paid |
 | 2026-12-28 | D16: the future is an outlook, not a plan | Planning future months needs items, roles and versions for months that have not started | - |
 | 2026-12-28 | D24: the outlook says when a bill is waiting to be closed or an account has no role | A review showed that its figures are then too high or too low without a hint. The alternative was to guess the missing bill | - |
 

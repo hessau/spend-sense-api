@@ -1035,6 +1035,7 @@ impl BudgetStore for Postgres {
                 &payments.remove(&item.id).unwrap_or_default(),
             );
         }
+        past.retain(|item| item.progress.has_amounts());
         past.sort_by_key(|item| (item.expected_date, item.id));
         Ok(PastMonth {
             month,

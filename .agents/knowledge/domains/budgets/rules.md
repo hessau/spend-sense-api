@@ -83,7 +83,7 @@ Last verified: 2026-12-29
 
 - Any started month before the current one shows its items and totals: planned, and paid or received. Excluded items are listed and count in no total. Reading does not show balances or spending that was not planned.
 - For an item that was carried over, a payment counts in the month that its own date decides, whenever it was linked: see "Carrying over". The payments of any other item count in its only month. A link that is removed counts in no month.
-- An item that left the month counts with the plan it had then, also if it was removed later. An item that arrived counts with what the payments of its earlier months left. Each payment therefore counts in one month.
+- An item that left the month counts with the plan it had then, also if it was removed later. An item that arrived counts with what the payments of its earlier months left. Each payment therefore counts in one month. When that leaves nothing planned and nothing paid, the month does not list the item.
 - So linking a payment late, or correcting its date, can change a month that ended.
 
 ## Several requests at once

@@ -1026,14 +1026,14 @@ pub(crate) fn map_error(error: BudgetError, id: RequestId) -> ApiError {
             id,
             vec![field(
                 "first_month",
-                "Must be the current month or one of the next 12",
+                "Must be the current month or one of the next 24",
             )],
         ),
         BudgetRefusal::PurchaseDateOutOfRange => ApiError::validation(
             id,
             vec![field(
                 "purchase_date",
-                "Must be from today to 12 months from now",
+                "Must be from today to 24 months from now",
             )],
         ),
         BudgetRefusal::PurchasePaymentsOutOfRange => {
