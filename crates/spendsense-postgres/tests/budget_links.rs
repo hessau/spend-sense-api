@@ -3,7 +3,7 @@ use bigdecimal::BigDecimal;
 use chrono::{DateTime, Utc};
 use spendsense_app::{
     account::{Accounts, CurrencySetup},
-    budget::{AccountRole::Available, BudgetError::Refused, BudgetRefusal::*, *},
+    budget::{AccountRole::Available, BudgetError::Refused, BudgetRefusal::*, Scope::*, *},
     credit_card::PlanInput,
     identity::{CompleteFields, Identity, IdentityStore},
     transaction::*,
@@ -105,7 +105,6 @@ impl Fixture {
                 amount: money(amount),
                 included: true,
             },
-            repeats_on: None,
         };
         let key = self.free_key("budget_item").await;
         let saved = self
@@ -195,6 +194,22 @@ impl Fixture {
         let transactions = page.unwrap().transactions.into_iter();
         transactions.map(|t| (t.id, t.unlinked)).collect()
     }
+
+    async fn offered(
+        &self,
+        user: Planner,
+        transaction: i64,
+    ) -> Result<TransactionLinks, BudgetError> {
+        self.db
+            .transaction_links(user.id, transaction, time(JANUARY))
+            .await
+    }
+
+    /// The IDs of the items a transaction can still be linked to.
+    async fn items_for(&self, user: Planner, transaction: i64) -> Vec<i64> {
+        let links = self.offered(user, transaction).await.unwrap();
+        links.linkable.iter().map(|item| item.id).collect()
+    }
 }
 
 #[sqlx::test(migrations = false)]
@@ -247,6 +262,8 @@ async fn a_transaction_is_shared_up_to_its_amount(pool: PgPool) {
     let third = f.plan(user, ItemKind::Expense, PESOS, "50").await;
     let paid = f.pay(user, "1000").await;
     assert_eq!(f.linkable(user, one).await, [(paid, money("1000"))]);
+    let all = [one.id, other.id, third.id];
+    assert_eq!(f.items_for(user, paid).await, all);
     f.link(user, "a", paid, one, "600").await.unwrap();
     assert_eq!(
         f.link(user, "b", paid, one, "1").await,
@@ -254,6 +271,7 @@ async fn a_transaction_is_shared_up_to_its_amount(pool: PgPool) {
     );
     assert!(f.linkable(user, one).await.is_empty());
     assert_eq!(f.linkable(user, other).await, [(paid, money("400"))]);
+    assert_eq!(f.items_for(user, paid).await, [other.id, third.id]);
     let more_decimals = f.link(user, "b", paid, other, "1.005").await;
     assert_eq!(more_decimals, Err(BudgetError::InvalidInput));
     assert_eq!(
@@ -266,8 +284,9 @@ async fn a_transaction_is_shared_up_to_its_amount(pool: PgPool) {
         Err(Refused(LinkTooLarge))
     );
     assert!(f.linkable(user, third).await.is_empty());
-    let links = f.db.transaction_links(user.id, paid).await.unwrap();
+    let links = f.offered(user, paid).await.unwrap();
     assert_eq!(links.unlinked, money("0"));
+    assert!(links.linkable.is_empty());
     let items: Vec<_> = links
         .links
         .iter()
@@ -339,6 +358,21 @@ async fn only_matching_transactions_are_offered_and_linked(pool: PgPool) {
     assert_eq!(f.linkable(user, pesos).await, expenses);
     assert!(f.linkable(user, dollars).await.is_empty());
     assert_eq!(f.linkable(user, income).await, [(received, money("30"))]);
+    assert_eq!(f.items_for(user, older).await, [pesos.id]);
+    assert_eq!(f.items_for(user, received).await, [income.id]);
+    assert!(f.items_for(user, adjusted).await.is_empty());
+    // More than one group of transactions that do not fit is read to find the older ones.
+    sqlx::query(
+        "INSERT INTO financial_transaction(account_id,currency_id,category_id,type,amount,transaction_date,description)
+         SELECT $1,$2,$3,'income',1,'2027-01-05T12:00:00Z','Many' FROM generate_series(1,450)",
+    )
+    .bind(user.bank)
+    .bind(PESOS)
+    .bind(user.salary)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(f.linkable(user, pesos).await, expenses);
     let page = |limit, offset| {
         let page = Page { limit, offset };
         f.db.linkable_transactions(user.id, pesos.id, page)
@@ -387,7 +421,7 @@ async fn users_never_reach_each_others_links(pool: PgPool) {
         f.db.remove_link(bob.id, link).await,
         Err(Refused(LinkNotFound))
     );
-    let links = f.db.transaction_links(bob.id, paid).await;
+    let links = f.offered(bob, paid).await;
     assert_eq!(links.unwrap_err(), Refused(TransactionNotFound));
     let page = Page {
         limit: 1,
@@ -406,7 +440,9 @@ async fn a_linked_item_can_change_its_plan_or_be_removed(pool: PgPool) {
     let other = f.plan(user, ItemKind::Expense, PESOS, "100").await;
     let paid = f.pay(user, "80").await;
     let link = f.link(user, "a", paid, item, "80").await.unwrap();
-    let change = |item, patch| f.db.change_item(user.id, item, patch, time(JANUARY));
+    let change = |item, patch| {
+        f.db.change_item(user.id, item, patch, ThisMonth, time(JANUARY))
+    };
     let to_dollars = ItemPatch {
         currency_id: Some(DOLLARS),
         ..Default::default()
@@ -432,7 +468,7 @@ async fn a_linked_item_can_change_its_plan_or_be_removed(pool: PgPool) {
     };
     let item = change(item, raise).await.unwrap();
     assert_eq!(f.shown(user).await.0, ItemStatus::PartiallyPaid);
-    f.db.remove_item(user.id, item, time(JANUARY))
+    f.db.remove_item(user.id, item, ThisMonth, time(JANUARY))
         .await
         .unwrap();
     // The link of a removed item still uses the transaction, until it is removed there.
@@ -440,7 +476,7 @@ async fn a_linked_item_can_change_its_plan_or_be_removed(pool: PgPool) {
         f.link(user, "b", paid, other, "1").await,
         Err(Refused(LinkTooLarge))
     );
-    let links = f.db.transaction_links(user.id, paid).await.unwrap();
+    let links = f.offered(user, paid).await.unwrap();
     assert_eq!(
         (links.links[0].id, links.links[0].item_removed),
         (link, true)
@@ -474,11 +510,16 @@ async fn a_late_payment_is_linked_to_an_item_of_an_earlier_month(pool: PgPool) {
     // The view is January's, where the item is.
     assert_eq!(f.shown(user).await.0, ItemStatus::Paid);
     // Its plan can no longer change.
-    let change =
-        f.db.change_item(user.id, item, ItemPatch::default(), time(FEBRUARY));
+    let change = f.db.change_item(
+        user.id,
+        item,
+        ItemPatch::default(),
+        Scope::ThisMonth,
+        time(FEBRUARY),
+    );
     assert_eq!(change.await, Err(Refused(MonthNotCurrent)));
     f.db.remove_link(user.id, link).await.unwrap();
-    let links = f.db.transaction_links(user.id, late).await.unwrap();
+    let links = f.offered(user, late).await.unwrap();
     assert_eq!((links.links.len(), links.unlinked), (0, money("60")));
 }
 
@@ -541,7 +582,7 @@ async fn a_payment_that_cannot_be_linked_is_not_saved(pool: PgPool) {
     let item = f.plan(user, ItemKind::Expense, PESOS, "500").await;
     let income = f.plan(user, ItemKind::Income, PESOS, "500").await;
     let removed = f.plan(user, ItemKind::Expense, PESOS, "500").await;
-    f.db.remove_item(user.id, removed, time(JANUARY))
+    f.db.remove_item(user.id, removed, ThisMonth, time(JANUARY))
         .await
         .unwrap();
     let foreign = f.plan(other, ItemKind::Expense, PESOS, "500").await;
@@ -604,7 +645,7 @@ async fn links_follow_changes_to_their_transaction(pool: PgPool) {
     assert_eq!(refused, TransactionError::Budget(AmountBelowLinks));
     change(amount("300")).await.unwrap();
     change(amount("800")).await.unwrap();
-    let links = f.db.transaction_links(user.id, paid).await.unwrap();
+    let links = f.offered(user, paid).await.unwrap();
     assert_eq!(links.unlinked, money("500"));
     f.db.delete(user.id, paid).await.unwrap();
     let month = f.month(user).await;
