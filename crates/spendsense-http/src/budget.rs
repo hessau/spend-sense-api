@@ -486,9 +486,20 @@ struct TransactionLinkResponse {
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
+struct LinkableItemResponse {
+    id: i64,
+    name: String,
+    #[schema(example = "2027-01")]
+    month: String,
+    expected_date: String,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
 pub(crate) struct TransactionLinksResponse {
     unlinked_amount: String,
     links: Vec<TransactionLinkResponse>,
+    /// The planned items that unlinked_amount can be linked to.
+    linkable_items: Vec<LinkableItemResponse>,
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -1085,7 +1096,7 @@ pub(crate) async fn transaction_links(
 ) -> Reply<TransactionLinksResponse> {
     let transaction = path_id(&transaction, id.clone())?;
     let found = store
-        .transaction_links(profile.user.id, transaction)
+        .transaction_links(profile.user.id, transaction, Utc::now())
         .await
         .map_err(|e| map_error(e, id))?;
     Ok(Json(DataEnvelope {
@@ -1101,6 +1112,16 @@ pub(crate) async fn transaction_links(
                     month: month_text(link.month),
                     item_removed: link.item_removed,
                     amount: money(&link.amount),
+                })
+                .collect(),
+            linkable_items: found
+                .linkable
+                .into_iter()
+                .map(|item| LinkableItemResponse {
+                    id: item.id,
+                    name: item.name,
+                    month: month_text(item.month),
+                    expected_date: item.expected_date.to_string(),
                 })
                 .collect(),
         },
@@ -1361,6 +1382,7 @@ pub(crate) mod tests {
             &self,
             owner: i64,
             transaction_id: i64,
+            _: DateTime<Utc>,
         ) -> Result<TransactionLinks, BudgetError> {
             assert_eq!(owner, 42);
             if transaction_id != 11 {
@@ -1375,6 +1397,12 @@ pub(crate) mod tests {
                     month: january(),
                     item_removed: false,
                     amount: 15.into(),
+                }],
+                linkable: vec![LinkableItem {
+                    id: 6,
+                    name: "Food".into(),
+                    month: january(),
+                    expected_date: "2027-01-31".parse().unwrap(),
                 }],
             })
         }
@@ -1827,7 +1855,8 @@ pub(crate) mod tests {
         assert_eq!(
             body["data"],
             json!({"unlinked_amount": "25.5", "links": [{"id": 21, "item_id": 5, "item_name": "Rent",
-                "month": "2027-01", "item_removed": false, "amount": "15"}]})
+                "month": "2027-01", "item_removed": false, "amount": "15"}],
+                "linkable_items": [{"id": 6, "name": "Food", "month": "2027-01", "expected_date": "2027-01-31"}]})
         );
         let uri = "/v1/budget-items/5/linkable-transactions";
         let (status, body) = request("GET", uri, Value::Null).await;

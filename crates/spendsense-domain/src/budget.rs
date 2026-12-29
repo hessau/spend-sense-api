@@ -238,8 +238,8 @@ impl PlannedItem {
     }
 }
 
-/// The day of the month a repeating item is planned for. It is kept apart from the item's date, so
-/// an item for day 31 returns to it after a shorter month.
+/// The day of the month something repeats on. It is kept apart from any item's date, so what is
+/// planned for day 31 returns to it after a shorter month.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RepeatDay(u8);
 
@@ -262,16 +262,92 @@ impl RepeatDay {
         // A `RepeatDay` is always from 1 to 31, so the month has a day for it.
         closing_in_month(month.first_day(), self.0).unwrap_or(month.first_day())
     }
+}
 
-    /// What an item repeats on after an edit. Only another date changes the day.
-    pub fn after_change(
-        saved: Option<Self>,
-        repeats: bool,
-        before: NaiveDate,
-        after: NaiveDate,
+/// When something repeats.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Schedule {
+    Monthly(RepeatDay),
+    /// Two items in each month, such as a salary on day 15 and on the last one.
+    TwiceMonthly(RepeatDay, RepeatDay),
+    /// Only in this month of the year, from 1 to 12.
+    Yearly(u32, RepeatDay),
+}
+
+impl Schedule {
+    /// From how it is written in requests and in the database. `None` when a part is missing, is
+    /// not possible or does not belong to that rhythm.
+    pub fn from_parts(
+        every: &str,
+        day: u8,
+        second_day: Option<u8>,
+        month: Option<u32>,
     ) -> Option<Self> {
-        let kept = saved.filter(|_| before == after);
-        repeats.then(|| kept.unwrap_or(Self::of(after)))
+        let day = RepeatDay::from_day(day)?;
+        match (every, second_day, month) {
+            ("month", None, None) => Some(Self::Monthly(day)),
+            ("half_month", Some(second), None) => {
+                Some(Self::TwiceMonthly(day, RepeatDay::from_day(second)?))
+            }
+            ("year", None, Some(month @ 1..=12)) => Some(Self::Yearly(month, day)),
+            _ => None,
+        }
+    }
+
+    pub fn every(self) -> &'static str {
+        match self {
+            Self::Monthly(_) => "month",
+            Self::TwiceMonthly(..) => "half_month",
+            Self::Yearly(..) => "year",
+        }
+    }
+
+    pub fn day(self) -> RepeatDay {
+        match self {
+            Self::Monthly(day) | Self::TwiceMonthly(day, _) | Self::Yearly(_, day) => day,
+        }
+    }
+
+    pub fn second_day(self) -> Option<RepeatDay> {
+        match self {
+            Self::TwiceMonthly(_, second) => Some(second),
+            Self::Monthly(_) | Self::Yearly(..) => None,
+        }
+    }
+
+    pub fn month(self) -> Option<u32> {
+        match self {
+            Self::Yearly(month, _) => Some(month),
+            Self::Monthly(_) | Self::TwiceMonthly(..) => None,
+        }
+    }
+
+    /// The dates of its items in a month: none, one or two.
+    pub fn dates_in(self, month: BudgetMonth) -> Vec<NaiveDate> {
+        if self.month().is_some_and(|m| m != month.first_day().month()) {
+            return Vec::new();
+        }
+        let days = std::iter::once(self.day()).chain(self.second_day());
+        days.map(|day| day.date_in(month)).collect()
+    }
+
+    /// The same rhythm after one of its items moved to another day of its month for good. With two
+    /// days, the one nearest to where the item was changes.
+    pub fn moved(self, before: NaiveDate, after: NaiveDate) -> Self {
+        let to = RepeatDay::of(after);
+        match self {
+            _ if before == after => self,
+            Self::Monthly(_) => Self::Monthly(to),
+            Self::Yearly(month, _) => Self::Yearly(month, to),
+            Self::TwiceMonthly(first, second) => {
+                let distance = |day: RepeatDay| day.day().abs_diff(RepeatDay::of(before).day());
+                if distance(first) <= distance(second) {
+                    Self::TwiceMonthly(to, second)
+                } else {
+                    Self::TwiceMonthly(first, to)
+                }
+            }
+        }
     }
 }
 
@@ -340,7 +416,26 @@ impl LinkSource {
         &self.amount - links.iter().map(|link| &link.amount).sum::<BigDecimal>()
     }
 
-    /// `links` are the ones the transaction already has. The categories may differ.
+    /// Whether some part of it can be linked to this item. `links` are the ones it already has. The
+    /// categories may differ.
+    pub fn fits(
+        &self,
+        links: &[Link],
+        item_id: i64,
+        item: &PlannedItem,
+    ) -> Result<(), BudgetRefusal> {
+        if (self.kind, self.currency_id) != (Some(item.kind), item.currency_id) {
+            return Err(BudgetRefusal::LinkMismatch);
+        }
+        if links.iter().any(|link| link.item_id == item_id) {
+            return Err(BudgetRefusal::AlreadyLinked);
+        }
+        if self.unlinked(links) <= BigDecimal::zero() {
+            return Err(BudgetRefusal::LinkTooLarge);
+        }
+        Ok(())
+    }
+
     pub fn allow_link(
         &self,
         links: &[Link],
@@ -350,12 +445,7 @@ impl LinkSource {
         if new.amount <= BigDecimal::zero() {
             return Err(BudgetRefusal::LinkNotPositive);
         }
-        if (self.kind, self.currency_id) != (Some(item.kind), item.currency_id) {
-            return Err(BudgetRefusal::LinkMismatch);
-        }
-        if links.iter().any(|link| link.item_id == new.item_id) {
-            return Err(BudgetRefusal::AlreadyLinked);
-        }
+        self.fits(links, new.item_id, item)?;
         if new.amount > self.unlinked(links) {
             return Err(BudgetRefusal::LinkTooLarge);
         }
@@ -563,16 +653,82 @@ mod tests {
         assert_eq!(RepeatDay::from_day(32), None);
     }
 
+    fn schedule(every: &str, day: u8, second: Option<u8>, month: Option<u32>) -> Schedule {
+        Schedule::from_parts(every, day, second, month).unwrap()
+    }
+
     #[test]
-    fn only_another_date_changes_the_repeating_day() {
+    fn each_rhythm_has_its_dates_in_a_month() {
+        let month = |day| BudgetMonth::containing(date(day)).unwrap();
+        let monthly = schedule("month", 31, None, None);
+        let twice = schedule("half_month", 15, Some(31), None);
+        let yearly = schedule("year", 29, None, Some(2));
+        for (schedule, asked, expected) in [
+            (monthly, "2027-02-01", vec!["2027-02-28"]),
+            (twice, "2027-02-01", vec!["2027-02-15", "2027-02-28"]),
+            (twice, "2027-03-01", vec!["2027-03-15", "2027-03-31"]),
+            (yearly, "2027-02-01", vec!["2027-02-28"]),
+            (yearly, "2028-02-01", vec!["2028-02-29"]),
+            (yearly, "2027-03-01", vec![]),
+        ] {
+            let expected: Vec<_> = expected.into_iter().map(date).collect();
+            assert_eq!(schedule.dates_in(month(asked)), expected, "{schedule:?}");
+        }
+    }
+
+    #[test]
+    fn a_schedule_needs_exactly_the_parts_of_its_rhythm() {
+        for (every, day, second, month) in [
+            ("month", 0, None, None),
+            ("month", 32, None, None),
+            ("month", 1, Some(15), None),
+            ("month", 1, None, Some(1)),
+            ("half_month", 1, None, None),
+            ("half_month", 1, Some(32), None),
+            ("half_month", 1, Some(15), Some(1)),
+            ("year", 1, None, None),
+            ("year", 1, None, Some(0)),
+            ("year", 1, None, Some(13)),
+            ("year", 1, Some(15), Some(1)),
+            ("week", 1, None, None),
+        ] {
+            let parts = Schedule::from_parts(every, day, second, month);
+            assert_eq!(parts, None, "{every} {day} {second:?} {month:?}");
+        }
+        for (every, second, month) in [
+            ("month", None, None),
+            ("half_month", Some(15), None),
+            ("year", None, Some(12)),
+        ] {
+            let saved = schedule(every, 31, second, month);
+            let day = saved.second_day().map(RepeatDay::day);
+            assert_eq!(
+                (saved.every(), saved.day().day(), day, saved.month()),
+                (every, 31, second, month)
+            );
+        }
+    }
+
+    #[test]
+    fn moving_an_item_for_good_moves_its_day() {
+        let monthly = schedule("month", 31, None, None);
+        let twice = schedule("half_month", 15, Some(31), None);
         let (end, tenth) = (date("2027-02-28"), date("2027-02-10"));
-        let day = RepeatDay::from_day;
-        let change = |saved, repeats, after| RepeatDay::after_change(saved, repeats, end, after);
-        assert_eq!(change(day(31), true, end), day(31));
-        assert_eq!(change(day(31), true, tenth), day(10));
-        assert_eq!(change(day(31), false, end), None);
-        assert_eq!(change(None, true, end), day(28));
-        assert_eq!(change(None, false, tenth), None);
+        // The same date keeps day 31 after a shorter month.
+        assert_eq!(monthly.moved(end, end), monthly);
+        assert_eq!(monthly.moved(end, tenth), schedule("month", 10, None, None));
+        assert_eq!(
+            twice.moved(end, tenth),
+            schedule("half_month", 15, Some(10), None)
+        );
+        assert_eq!(
+            twice.moved(date("2027-02-14"), tenth),
+            schedule("half_month", 10, Some(31), None)
+        );
+        assert_eq!(
+            schedule("year", 28, None, Some(2)).moved(end, tenth),
+            schedule("year", 10, None, Some(2))
+        );
     }
 
     #[test]
