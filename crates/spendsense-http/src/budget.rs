@@ -1380,6 +1380,7 @@ pub(crate) mod tests {
                 linkable: vec![LinkableItem {
                     id: 6,
                     name: "Food".into(),
+                    month: january(),
                     expected_date: "2027-01-31".parse().unwrap(),
                 }],
             })
