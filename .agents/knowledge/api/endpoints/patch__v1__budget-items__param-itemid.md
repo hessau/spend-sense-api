@@ -1,6 +1,6 @@
 # PATCH /v1/budget-items/{itemId}
 
-Last verified: 2026-12-27
+Last verified: 2026-12-28
 
 Changes a planned item in the current month. No balance changes.
 
@@ -14,6 +14,7 @@ Returns 200 with `data.id` and the new `data.version`.
 | 404 `not_found` | The item is missing, someone else's or removed |
 | 409 `budget_month_not_current` | The item belongs to another month |
 | 409 `budget_version_conflict` | The item changed since that version |
+| 409 `budget_has_links` | The type or currency would change while the item has links |
 
 Needs a bearer token and a complete profile. Uses the standard envelopes: 400 invalid input, 401, 403 `profile_required`, 500.
 
