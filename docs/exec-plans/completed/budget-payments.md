@@ -1,7 +1,7 @@
 # Budget slice 2: payments
 
-**Status:** Building; agreed on December 28, 2026
-**Updated:** December 28, 2026
+**Status:** Done; agreed on December 28, 2026
+**Updated:** December 29, 2026
 
 ## Purpose
 
@@ -117,7 +117,7 @@ Run `./scripts/verify` at each step, and `./scripts/verify-full` at the end.
 - [x] Step 2 (December 28, 2026), in three PRs to stay under 800 lines: the table, then adding and removing links, then the lists
 - [x] Step 3 (December 28, 2026)
 - [x] Step 4 (December 28, 2026)
-- [ ] Step 5
+- [x] Step 5 (December 29, 2026): built and merged in the frontend project
 - [x] Final payment in the API (December 29, 2026), added after the audit
 
 ## Surprises & Discoveries
@@ -147,4 +147,4 @@ The entries marked **Proposed** were agreed when the owner asked for the plan to
 
 ## Outcomes & Retrospective
 
-To fill in when finished.
+Built as planned, and a payment can also be marked as the final one, added after the owner's audit. A transaction can be linked to a planned item when it is recorded or afterwards, from either side, and the item shows unpaid, partially paid or paid. The frontend part is in that project (`docs/exec-plans/active/budget-payments.md` there). Not delivered: the month's income received, money paid out, purchases made and unplanned activity, which never had a slice and are row 5 of the [backlog](../../backlog/budget.md). The database tests pass. Not tried with a real sign-in or real data.

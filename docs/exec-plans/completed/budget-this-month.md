@@ -1,7 +1,7 @@
 # Budget slice 1: this month's plan
 
-**Status:** Building; agreed on December 26, 2026
-**Updated:** December 26, 2026
+**Status:** Done; agreed on December 26, 2026
+**Updated:** December 29, 2026
 
 ## Purpose
 
@@ -92,7 +92,7 @@ Run `./scripts/verify` at each step, and `./scripts/verify-full` at the end.
 - [x] Step 2 (December 26, 2026): the tables only; steps 3 and 4 add the code that uses them
 - [x] Step 3 (December 27, 2026), in four PRs to stay under 800 lines each: starting a month, changing roles and reading a month, the setup, start and role routes, and the month route
 - [x] Step 4 (December 27, 2026), in two PRs: the rules and storage for items, and the routes
-- [ ] Step 5
+- [x] Step 5 (December 29, 2026): built and merged in the frontend project
 
 ## Surprises & Discoveries
 
@@ -122,4 +122,4 @@ Run `./scripts/verify` at each step, and `./scripts/verify-full` at the end.
 
 ## Outcomes & Retrospective
 
-To fill in when finished.
+Built as planned: setup with a time zone and account roles, **Start this month**, one-time items, card payments due and the four figures per currency. The API part took seven PRs to stay under 800 lines each. The page is in the frontend project (`docs/exec-plans/active/budget-page.md` there). Not delivered, as the scope says: starting in an earlier month, and changing the time zone after setup, which is row 7 of the [backlog](../../backlog/budget.md). The database tests pass. Not tried with a real sign-in or real data.

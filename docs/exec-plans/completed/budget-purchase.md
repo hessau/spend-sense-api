@@ -1,6 +1,6 @@
 # Budget slice 6: purchase planning
 
-**Status:** Building; changed on December 29, 2026 after the owner's audit
+**Status:** Done; changed on December 29, 2026 after the owner's audit
 **Updated:** December 29, 2026
 
 ## Purpose

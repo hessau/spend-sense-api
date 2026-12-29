@@ -1,6 +1,6 @@
 # Budget slice 3: repeating items
 
-**Status:** Building; changed on December 29, 2026 after the owner's audit
+**Status:** Done; changed on December 29, 2026 after the owner's audit
 **Updated:** December 29, 2026
 
 ## Purpose
@@ -82,7 +82,7 @@ Run `./scripts/verify` at each step, and `./scripts/verify-full` at the end.
 - [x] Step 2 (December 29, 2026)
 - [x] Step 3 (December 29, 2026)
 - [x] Step 4 (December 29, 2026)
-- [ ] Step 5
+- [x] Step 5 (December 29, 2026): built and merged in the frontend project
 
 ## Surprises & Discoveries
 
