@@ -456,6 +456,12 @@ impl ItemProgress {
         Self { planned, linked }.since(&before)
     }
 
+    /// Whether something was planned or paid. A month that an item was carried over to has nothing of
+    /// it once payments with an older date cover the whole plan.
+    pub fn has_amounts(&self) -> bool {
+        !(self.planned.amount.is_zero() && self.linked.is_zero())
+    }
+
     fn since(&self, paid_before: &BigDecimal) -> Self {
         let rest = |amount: &BigDecimal| (amount - paid_before).max(BigDecimal::zero());
         let mut part = self.clone();
@@ -1068,6 +1074,15 @@ mod tests {
         let nothing_left = part("4000", months[1], &[("2027-01-30", "5000")]);
         assert_eq!(nothing_left.status(), ItemStatus::Paid);
         assert_eq!(shown(&nothing_left), (money("0"), money("0")));
+        assert!(!nothing_left.has_amounts());
+        // Paid twice: nothing was planned any more, but the payment must stay visible.
+        let twice = part(
+            "8000",
+            months[1],
+            &[("2027-01-30", "8000"), ("2027-02-03", "10")],
+        );
+        assert_eq!(shown(&twice), (money("0"), money("10")));
+        assert!(twice.has_amounts() && first.has_amounts() && second.has_amounts());
 
         let mut excluded = linked(ItemKind::Expense, "50", "10");
         excluded.planned.included = false;
