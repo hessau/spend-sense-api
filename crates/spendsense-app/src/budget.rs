@@ -329,7 +329,7 @@ impl MonthBudget {
 
 /// `now` decides which month is current, in the user's saved time zone.
 #[async_trait]
-pub trait BudgetStore: Send + Sync {
+pub trait BudgetStore: TemplateStore {
     /// `None` until the user sets up budgets.
     async fn budget_settings(
         &self,

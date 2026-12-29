@@ -19,9 +19,9 @@ use serde::{Deserialize, Serialize};
 use spendsense_app::{account::parse_money, budget::*, reference_data::is_available_timezone};
 use std::sync::Arc;
 
-type Store = Extension<Arc<dyn BudgetStore>>;
-type Reply<T> = Result<Json<DataEnvelope<T>>, ApiError>;
-type Created<T> = Result<(StatusCode, Json<DataEnvelope<T>>), ApiError>;
+pub(crate) type Store = Extension<Arc<dyn BudgetStore>>;
+pub(crate) type Reply<T> = Result<Json<DataEnvelope<T>>, ApiError>;
+pub(crate) type Created<T> = Result<(StatusCode, Json<DataEnvelope<T>>), ApiError>;
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
@@ -47,6 +47,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
             "/v1/transactions/{transactionId}/budget-links",
             get(transaction_links),
         )
+        .merge(crate::budget_template::routes())
 }
 
 #[derive(Deserialize, utoipa::ToSchema)]
@@ -197,7 +198,7 @@ pub(crate) struct LinkableQuery {
     offset: Option<i64>,
 }
 
-fn field(field: &str, message: impl Into<String>) -> FieldError {
+pub(crate) fn field(field: &str, message: impl Into<String>) -> FieldError {
     FieldError {
         field: field.into(),
         message: message.into(),
@@ -221,7 +222,7 @@ fn roles(choices: &[RoleChoice]) -> Result<AccountRoles, FieldError> {
     Ok(roles)
 }
 
-fn parse_month(raw: &str) -> Option<BudgetMonth> {
+pub(crate) fn parse_month(raw: &str) -> Option<BudgetMonth> {
     BudgetMonth::containing(first_day_of_month(raw)?)
 }
 
@@ -268,11 +269,11 @@ impl ValidateInput for ChangeAccountRole {
     }
 }
 
-fn item_kind(raw: &str) -> Result<ItemKind, FieldError> {
+pub(crate) fn item_kind(raw: &str) -> Result<ItemKind, FieldError> {
     ItemKind::parse(raw).ok_or_else(|| field("type", "Must be income or expense"))
 }
 
-fn item_amount(raw: &str) -> Result<BigDecimal, FieldError> {
+pub(crate) fn item_amount(raw: &str) -> Result<BigDecimal, FieldError> {
     parse_money(raw).map_err(|_| field("amount", "Must be a plain decimal number"))
 }
 
@@ -327,7 +328,7 @@ impl ValidateInput for AddBudgetItem {
     }
 }
 
-fn positive_version(version: i64) -> Option<FieldError> {
+pub(crate) fn positive_version(version: i64) -> Option<FieldError> {
     (version <= 0).then(|| field("expected_version", "Must be positive"))
 }
 
@@ -552,7 +553,7 @@ pub(crate) struct MonthBudgetResponse {
     repeating_items: Vec<RepeatingItemResponse>,
 }
 
-fn money(amount: &BigDecimal) -> String {
+pub(crate) fn money(amount: &BigDecimal) -> String {
     amount.normalized().to_plain_string()
 }
 
@@ -1490,7 +1491,7 @@ pub(crate) mod tests {
         }
     }
 
-    async fn request(method: &str, uri: &str, body: Value) -> (u16, Value) {
+    pub(crate) async fn request(method: &str, uri: &str, body: Value) -> (u16, Value) {
         let state = Arc::new(AppState {
             readiness: Arc::new(Readiness::new(Arc::new(TestStore))),
             profiles: None,
