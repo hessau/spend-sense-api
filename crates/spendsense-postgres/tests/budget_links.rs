@@ -165,7 +165,9 @@ impl Fixture {
             item_id: item.id,
             amount: money(amount),
         };
-        self.db.add_link(user.id, key, transaction, link).await
+        self.db
+            .add_link(user.id, key, transaction, link, false)
+            .await
     }
 
     async fn month(&self, user: Planner) -> MonthBudget {
@@ -536,6 +538,7 @@ impl Fixture {
             fields: draft,
             installment_plan: None,
             budget_item_id: item_id,
+            final_payment: false,
         };
         self.db.create_with_plan(user.id, key, create).await
     }
@@ -705,6 +708,7 @@ async fn a_card_purchase_in_installments_is_counted_once(pool: PgPool) {
             expected_settings_version: 1,
         }),
         budget_item_id: Some(phone.id),
+        final_payment: false,
     };
     f.db.create_with_plan(user.id, "phone", purchase)
         .await
@@ -949,4 +953,52 @@ async fn an_unfinished_item_moves_to_the_new_month_with_its_payments(pool: PgPoo
         let refused = f.db.past_month(who.id, month, time(now)).await;
         assert_eq!(refused.unwrap_err(), Refused(PastMonthNotFound));
     }
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_final_payment_finishes_its_item_until_it_is_unlinked(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let user = f.planner("alice").await;
+    let water = f.plan(user, ItemKind::Expense, PESOS, "500").await;
+    let left = async || {
+        let item = f.month(user).await.items.remove(0);
+        let progress = item.progress();
+        (progress.status(), progress.left(), progress.linked)
+    };
+    let bill = f.pay(user, "450").await;
+    let link = |final_payment| {
+        let link = Link {
+            item_id: water.id,
+            amount: money("450"),
+        };
+        f.db.add_link(user.id, "a", bill, link, final_payment)
+    };
+    let id = link(true).await.unwrap();
+    assert_eq!(link(true).await, Ok(id));
+    // It is part of the request.
+    assert_eq!(link(false).await, Err(BudgetError::IdempotencyConflict));
+    let paid = (ItemStatus::Paid, money("0"), money("450"));
+    assert_eq!(left().await, paid);
+    f.db.remove_link(user.id, id).await.unwrap();
+    let unpaid = (ItemStatus::Unpaid, money("500"), money("0"));
+    assert_eq!(left().await, unpaid);
+
+    // The same, in one save with a new transaction.
+    let create = |item, final_payment| TransactionCreate {
+        fields: f.draft(user, TransactionType::Expense, "450"),
+        installment_plan: None,
+        budget_item_id: item,
+        final_payment,
+    };
+    let save = |create| f.db.create_with_plan(user.id, "k", create);
+    let alone = save(create(None, true)).await;
+    assert_eq!(alone, Err(TransactionError::InvalidInput));
+    let saved = save(create(Some(water.id), true)).await.unwrap();
+    assert_eq!(
+        save(create(Some(water.id), true)).await.unwrap().id,
+        saved.id
+    );
+    let other = save(create(Some(water.id), false)).await;
+    assert_eq!(other, Err(TransactionError::IdempotencyConflict));
+    assert_eq!(left().await, paid);
 }

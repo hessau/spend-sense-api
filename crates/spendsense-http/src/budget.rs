@@ -279,6 +279,11 @@ pub(crate) struct AddBudgetLink {
     /// Above zero, and at most what the transaction's other links leave free.
     #[schema(example = "123.45")]
     amount: String,
+    /// Nothing more will be paid or received for the item: it becomes paid, also when this is less
+    /// than was left.
+    #[serde(default)]
+    #[schema(default = false)]
+    final_payment: bool,
 }
 
 impl ValidateInput for AddBudgetLink {
@@ -579,6 +584,8 @@ struct BudgetItemLink {
     amount: String,
     /// Bought with a credit card, so the card's bill asks for this money.
     on_card: bool,
+    /// The user said that nothing more will be paid or received for the item.
+    final_payment: bool,
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -914,6 +921,7 @@ impl From<MonthBudget> for MonthBudgetResponse {
                         transaction_date: link.transaction_date.to_rfc3339(),
                         amount: money(&link.amount),
                         on_card: link.on_card,
+                        final_payment: link.final_payment,
                     })
                     .collect(),
             }
@@ -1536,7 +1544,13 @@ pub(crate) async fn add_link(
     };
     let key = key(&headers, id.clone())?;
     let link = store
-        .add_link(profile.user.id, key, input.transaction_id, link)
+        .add_link(
+            profile.user.id,
+            key,
+            input.transaction_id,
+            link,
+            input.final_payment,
+        )
         .await
         .map_err(|e| map_error(e, id))?;
     Ok((
@@ -1700,6 +1714,7 @@ pub(crate) mod tests {
             transaction_date: "2026-12-30T18:00:00Z".parse().unwrap(),
             amount: amount.parse().unwrap(),
             on_card,
+            final_payment: false,
         }
     }
 
@@ -1874,6 +1889,7 @@ pub(crate) mod tests {
                             included: true,
                         },
                         linked: "12.5000".parse().unwrap(),
+                        settled: false,
                     },
                     carried_over: true,
                 }],
@@ -2033,9 +2049,11 @@ pub(crate) mod tests {
             key: &str,
             transaction_id: i64,
             link: Link,
+            final_payment: bool,
         ) -> Result<i64, BudgetError> {
             assert_eq!((owner, key), (42, "k1"));
             match (link.item_id, transaction_id) {
+                (5, 11) if final_payment => Ok(23),
                 (5, 11) if link.amount > "25.5".parse::<BigDecimal>().unwrap() => {
                     Err(BudgetRefusal::LinkTooLarge.into())
                 }
@@ -2174,9 +2192,9 @@ pub(crate) mod tests {
                     "linked_amount": "20", "on_card_amount": "5", "unpaid_amount": "20",
                     "links": [
                         {"id": 21, "transaction_id": 11, "description": "January rent",
-                            "transaction_date": "2026-12-30T18:00:00+00:00", "amount": "15", "on_card": false},
+                            "transaction_date": "2026-12-30T18:00:00+00:00", "amount": "15", "on_card": false, "final_payment": false},
                         {"id": 22, "transaction_id": 12, "description": "January rent",
-                            "transaction_date": "2026-12-30T18:00:00+00:00", "amount": "5", "on_card": true}
+                            "transaction_date": "2026-12-30T18:00:00+00:00", "amount": "5", "on_card": true, "final_payment": false}
                     ]}],
                 "unfinished_items": [{"id": 6, "version": 2, "type": "expense", "name": "Phone",
                     "category_id": 9, "currency_id": 1, "currency_code": "MXN", "amount": "30",
@@ -2726,6 +2744,9 @@ pub(crate) mod tests {
         let body = json!({"transaction_id": 11, "amount": "25.50"});
         let (status, body) = request("POST", links, body).await;
         assert_eq!((status, &body["data"]), (201, &json!({"id": 21})));
+        let last = json!({"transaction_id": 11, "amount": "25.50", "final_payment": true});
+        let (status, body) = request("POST", links, last).await;
+        assert_eq!((status, &body["data"]), (201, &json!({"id": 23})));
         let uri = "/v1/transactions/11/budget-links";
         let (status, body) = request("GET", uri, Value::Null).await;
         assert_eq!(status, 200);

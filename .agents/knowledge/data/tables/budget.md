@@ -11,7 +11,7 @@ The [budget rules](../../domains/budgets/rules.md) say how the tables are used.
 | `budget_item` | Planned income or expense: name, category, amount, currency, expected date, included, the template it came from (empty when it does not repeat), version | Item; its ID never changes |
 | `budget_template` | What repeats: the same fields as an item without a date, and its rhythm: `month`, `half_month` with a second day, or `year` with a month | Template |
 | `budget_item_past_month` | The name, category, currency, expected date and planned amount an item had when it was carried over from that month. Which payments count in that month is decided by their own dates | Item and month it left |
-| `budget_link` | How much of a transaction belongs to an item | Link; at most one that is not removed for each transaction and item |
+| `budget_link` | How much of a transaction belongs to an item, and whether it was the final payment | Link; at most one that is not removed for each transaction and item |
 | `budget_create_receipt` | The first request and response of each create | User, operation and `Idempotency-Key` |
 
 `app_user.reporting_timezone` is the user's time zone for budgets. It is empty until they set up budgets.

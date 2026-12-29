@@ -83,6 +83,11 @@ pub(crate) struct CreateTransaction {
     /// Links the whole transaction to this item, in any month. If either fails, nothing is saved.
     #[schema(minimum = 1)]
     budget_item_id: Option<i64>,
+    /// Only with budget_item_id: nothing more will be paid or received for that item. It becomes paid,
+    /// also when this is less than was left.
+    #[serde(default)]
+    #[schema(default = false)]
+    final_payment: bool,
 }
 pub(crate) fn date(s: &str) -> Result<DateTime<Utc>, TransactionError> {
     DateTime::parse_from_rfc3339(s)
@@ -118,6 +123,7 @@ impl ValidateInput for CreateTransaction {
     fn validate(&self) -> Vec<FieldError> {
         if self.draft().is_ok()
             && self.budget_item_id.is_none_or(|id| id > 0)
+            && (!self.final_payment || self.budget_item_id.is_some())
             && self
                 .installment_plan
                 .as_ref()
@@ -480,6 +486,7 @@ pub(crate) async fn create(
             k,
             TransactionCreate {
                 budget_item_id: body.budget_item_id,
+                final_payment: body.final_payment,
                 fields: v,
                 installment_plan,
             },
@@ -565,6 +572,7 @@ mod tests {
             notes: None,
             installment_plan: None,
             budget_item_id: None,
+            final_payment: false,
         }
         .draft()
         .unwrap();
@@ -832,6 +840,11 @@ mod tests {
         ] {
             let (actual, _) = request("POST", "/v1/transactions", &with_item(id), true).await;
             assert_eq!(actual, status, "{id}");
+        }
+        let last = |body: &str| body.replacen('{', r#"{"final_payment":true,"#, 1);
+        for (body, status) in [(last(&with_item("5")), 201), (last(CREATE), 400)] {
+            let (actual, _) = request("POST", "/v1/transactions", &body, true).await;
+            assert_eq!(actual, status, "{body}");
         }
     }
     #[tokio::test]

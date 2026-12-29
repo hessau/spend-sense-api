@@ -344,6 +344,7 @@ impl Fixture {
         });
         let create = TransactionCreate {
             budget_item_id: None,
+            final_payment: false,
             fields,
             installment_plan,
         };
