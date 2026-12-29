@@ -332,10 +332,12 @@ struct BudgetFigures {
     available_now: String,
     /// Shown separately; never part of projected_money_left.
     reserve: String,
+    /// What is left to receive of the planned income.
     income_expected: String,
+    /// The full plan, also what is already paid.
     planned_expenses: String,
     card_payments_due: String,
-    /// planned_expenses + card_payments_due
+    /// What is left to pay of the planned expenses, + card_payments_due
     remaining_commitments: String,
     /// available_now + income_expected - remaining_commitments. Can be negative.
     projected_money_left: String,
@@ -550,6 +552,38 @@ fn map_error(error: BudgetError, id: RequestId) -> ApiError {
         BudgetRefusal::VersionConflict => conflict(
             "budget_version_conflict",
             "The budget changed; refresh and review",
+        ),
+        BudgetRefusal::TransactionNotFound => ApiError::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "Transaction not found",
+            id,
+        ),
+        BudgetRefusal::LinkNotFound => {
+            ApiError::new(StatusCode::NOT_FOUND, "not_found", "Link not found", id)
+        }
+        BudgetRefusal::LinkNotPositive => {
+            ApiError::validation(id, vec![field("amount", "Must be above zero")])
+        }
+        BudgetRefusal::LinkMismatch => conflict(
+            "budget_link_mismatch",
+            "The transaction and the item need the same type and currency",
+        ),
+        BudgetRefusal::AlreadyLinked => conflict(
+            "budget_already_linked",
+            "The transaction is already linked to this item",
+        ),
+        BudgetRefusal::LinkTooLarge => conflict(
+            "budget_link_too_large",
+            "The transaction does not have that much left to link",
+        ),
+        BudgetRefusal::HasLinks => conflict(
+            "budget_has_links",
+            "Remove its budget links before changing the type or currency",
+        ),
+        BudgetRefusal::AmountBelowLinks => conflict(
+            "budget_amount_below_links",
+            "The amount is lower than what is linked; remove a link first",
         ),
     }
 }

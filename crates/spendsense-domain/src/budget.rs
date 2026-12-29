@@ -76,6 +76,22 @@ pub enum BudgetRefusal {
     /// Hidden, of the other kind, or no longer active.
     CategoryUnavailable,
     VersionConflict,
+    /// Missing, deleted or another user's.
+    TransactionNotFound,
+    /// Missing or another user's.
+    LinkNotFound,
+    /// A link is always above zero.
+    LinkNotPositive,
+    /// Not income for planned income or an expense for a planned expense, or another currency.
+    LinkMismatch,
+    /// This transaction and this item already have a link.
+    AlreadyLinked,
+    /// The transaction does not have that much left to link.
+    LinkTooLarge,
+    /// The type or currency of a transaction or an item cannot change while it has links.
+    HasLinks,
+    /// A transaction's amount cannot go below what its links use.
+    AmountBelowLinks,
 }
 
 /// The month it is now for a user who has set up budgets.
@@ -211,6 +227,126 @@ pub struct PlannedItem {
     pub included: bool,
 }
 
+impl PlannedItem {
+    /// Its links were made for this type and currency, so they must go before either changes.
+    pub fn allow_change(&self, next: &Self, has_links: bool) -> Result<(), BudgetRefusal> {
+        if has_links && (self.kind, self.currency_id) != (next.kind, next.currency_id) {
+            return Err(BudgetRefusal::HasLinks);
+        }
+        Ok(())
+    }
+}
+
+/// For income, "paid" means received.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemStatus {
+    Unpaid,
+    PartiallyPaid,
+    Paid,
+}
+
+impl ItemStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unpaid => "unpaid",
+            Self::PartiallyPaid => "partially_paid",
+            Self::Paid => "paid",
+        }
+    }
+}
+
+/// An item and how much of its transactions belongs to it.
+#[derive(Clone, Debug)]
+pub struct ItemProgress {
+    pub planned: PlannedItem,
+    /// Can be more than planned, so a higher real cost stays visible.
+    pub linked: BigDecimal,
+}
+
+impl ItemProgress {
+    pub fn status(&self) -> ItemStatus {
+        if self.linked.is_zero() {
+            ItemStatus::Unpaid
+        } else if self.linked < self.planned.amount {
+            ItemStatus::PartiallyPaid
+        } else {
+            ItemStatus::Paid
+        }
+    }
+
+    /// What is still to be paid or received, never below zero.
+    pub fn left(&self) -> BigDecimal {
+        (&self.planned.amount - &self.linked).max(BigDecimal::zero())
+    }
+}
+
+/// The parts of a transaction that decide what it can be linked to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkSource {
+    /// `None` for transfers and adjustments, which cannot be linked.
+    pub kind: Option<ItemKind>,
+    pub currency_id: i64,
+    pub amount: BigDecimal,
+}
+
+/// How much of a transaction belongs to an item. It never moves money.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Link {
+    pub item_id: i64,
+    pub amount: BigDecimal,
+}
+
+impl LinkSource {
+    /// What its links leave free.
+    pub fn unlinked(&self, links: &[Link]) -> BigDecimal {
+        &self.amount - links.iter().map(|link| &link.amount).sum::<BigDecimal>()
+    }
+
+    /// `links` are the ones the transaction already has. The categories may differ.
+    pub fn allow_link(
+        &self,
+        links: &[Link],
+        new: &Link,
+        item: &PlannedItem,
+    ) -> Result<(), BudgetRefusal> {
+        if new.amount <= BigDecimal::zero() {
+            return Err(BudgetRefusal::LinkNotPositive);
+        }
+        if (self.kind, self.currency_id) != (Some(item.kind), item.currency_id) {
+            return Err(BudgetRefusal::LinkMismatch);
+        }
+        if links.iter().any(|link| link.item_id == new.item_id) {
+            return Err(BudgetRefusal::AlreadyLinked);
+        }
+        if new.amount > self.unlinked(links) {
+            return Err(BudgetRefusal::LinkTooLarge);
+        }
+        Ok(())
+    }
+
+    /// Whether the transaction can become `next`. Returns the new amount of its link when that must
+    /// change too: one link for the whole transaction follows its amount.
+    pub fn allow_change(
+        &self,
+        next: &Self,
+        links: &[Link],
+    ) -> Result<Option<BigDecimal>, BudgetRefusal> {
+        if links.is_empty() {
+            return Ok(None);
+        }
+        if (self.kind, self.currency_id) != (next.kind, next.currency_id) {
+            return Err(BudgetRefusal::HasLinks);
+        }
+        if links.len() == 1 && self.unlinked(links).is_zero() {
+            return Ok((self.amount != next.amount).then(|| next.amount.clone()));
+        }
+        if next.unlinked(links) < BigDecimal::zero() {
+            return Err(BudgetRefusal::AmountBelowLinks);
+        }
+        Ok(None)
+    }
+}
+
 /// A bill and what it still asks for: the unpaid part once closed, or the estimate while open.
 #[derive(Clone, Debug)]
 pub struct CardBill {
@@ -247,14 +383,18 @@ pub struct MonthFigures {
     pub available_now: BigDecimal,
     /// Shown on its own and never part of `projected_money_left`.
     pub reserve: BigDecimal,
+    /// What is left to receive of the planned income.
     pub income_expected: BigDecimal,
+    /// The full plan, also what is already paid.
     pub planned_expenses: BigDecimal,
+    /// What is left to pay of the planned expenses.
+    pub unpaid_expenses: BigDecimal,
     pub card_payments_due: BigDecimal,
 }
 
 impl MonthFigures {
     pub fn remaining_commitments(&self) -> BigDecimal {
-        &self.planned_expenses + &self.card_payments_due
+        &self.unpaid_expenses + &self.card_payments_due
     }
 
     /// Negative when the plan needs more money than there will be.
@@ -267,7 +407,7 @@ impl MonthFigures {
 pub fn month_figures(
     month: BudgetMonth,
     accounts: &[AccountBalance],
-    items: &[PlannedItem],
+    items: &[ItemProgress],
     cards: &[CardBills],
 ) -> BTreeMap<i64, MonthFigures> {
     let mut figures: BTreeMap<i64, MonthFigures> = BTreeMap::new();
@@ -280,10 +420,14 @@ pub fn month_figures(
         }
     }
     for item in items {
-        let currency = figures.entry(item.currency_id).or_default();
-        match (item.included, item.kind) {
-            (true, ItemKind::Income) => currency.income_expected += &item.amount,
-            (true, ItemKind::Expense) => currency.planned_expenses += &item.amount,
+        let planned = &item.planned;
+        let currency = figures.entry(planned.currency_id).or_default();
+        match (planned.included, planned.kind) {
+            (true, ItemKind::Income) => currency.income_expected += item.left(),
+            (true, ItemKind::Expense) => {
+                currency.planned_expenses += &planned.amount;
+                currency.unpaid_expenses += item.left();
+            }
             (false, _) => {}
         }
     }
@@ -322,12 +466,18 @@ mod tests {
     fn available(balance: &str) -> AccountBalance {
         account(MXN, balance, Some(AccountRole::Available))
     }
-    fn item(kind: ItemKind, amount: &str) -> PlannedItem {
-        PlannedItem {
-            currency_id: MXN,
-            kind,
-            amount: money(amount),
-            included: true,
+    fn item(kind: ItemKind, amount: &str) -> ItemProgress {
+        linked(kind, amount, "0")
+    }
+    fn linked(kind: ItemKind, amount: &str, linked: &str) -> ItemProgress {
+        ItemProgress {
+            planned: PlannedItem {
+                currency_id: MXN,
+                kind,
+                amount: money(amount),
+                included: true,
+            },
+            linked: money(linked),
         }
     }
     fn card(bills: &[(&str, &str)], unassigned: &str) -> CardBills {
@@ -410,8 +560,8 @@ mod tests {
     fn excluded_items_count_nowhere() {
         let mut expense = item(ItemKind::Expense, "300");
         let mut income = item(ItemKind::Income, "200");
-        expense.included = false;
-        income.included = false;
+        expense.planned.included = false;
+        income.planned.included = false;
         let figures = month_figures(january(), &[available("1000")], &[expense, income], &[]);
         assert_eq!(figures[&MXN].remaining_commitments(), money("0"));
         assert_eq!(figures[&MXN].income_expected, money("0"));
@@ -462,7 +612,7 @@ mod tests {
     #[test]
     fn currencies_stay_separate() {
         let mut dollars = item(ItemKind::Expense, "30");
-        dollars.currency_id = USD;
+        dollars.planned.currency_id = USD;
         let mut dollar_card = card(&[("2027-01-10", "5")], "0");
         dollar_card.currency_id = USD;
         let figures = month_figures(
@@ -539,5 +689,166 @@ mod tests {
         assert_eq!(add(Some(1), "2026-12-31"), outside);
         assert!(can_have_role(true, false));
         assert!(!can_have_role(false, false) && !can_have_role(true, true));
+    }
+
+    #[test]
+    fn an_item_is_paid_when_its_links_reach_the_plan() {
+        use ItemStatus::*;
+        let rent = |paid| {
+            let item = linked(ItemKind::Expense, "8000", paid);
+            (item.status(), item.left())
+        };
+        assert_eq!(rent("0"), (Unpaid, money("8000")));
+        assert_eq!(rent("5000"), (PartiallyPaid, money("3000")));
+        assert_eq!(rent("7999.99"), (PartiallyPaid, money("0.01")));
+        assert_eq!(rent("8000.00"), (Paid, money("0")));
+        assert_eq!(rent("8500"), (Paid, money("0")));
+    }
+
+    /// One currency's projection from the available balance and one item.
+    fn projected(balance: &str, item: ItemProgress) -> BigDecimal {
+        month_figures(january(), &[available(balance)], &[item], &[])[&MXN].projected_money_left()
+    }
+
+    #[test]
+    fn a_linked_payment_counts_once() {
+        use ItemKind::*;
+        assert_eq!(
+            projected("20000", item(Expense, "8000")),
+            money("12000"),
+            "before paying"
+        );
+        assert_eq!(
+            projected("12000", linked(Expense, "8000", "8000")),
+            money("12000")
+        );
+        assert_eq!(
+            projected("12000", item(Expense, "8000")),
+            money("4000"),
+            "without a link"
+        );
+        assert_eq!(
+            projected("11500", linked(Expense, "8000", "8500")),
+            money("11500")
+        );
+        assert_eq!(projected("20000", item(Income, "10000")), money("30000"));
+        assert_eq!(
+            projected("30000", linked(Income, "10000", "10000")),
+            money("30000")
+        );
+    }
+
+    #[test]
+    fn the_figures_keep_the_full_plan_apart_from_what_is_left() {
+        let items = [
+            linked(ItemKind::Expense, "8000", "5000"),
+            linked(ItemKind::Expense, "100", "300"),
+            linked(ItemKind::Income, "1000", "400"),
+        ];
+        let figures = &month_figures(january(), &[], &items, &[])[&MXN];
+        assert_eq!(figures.planned_expenses, money("8100"));
+        assert_eq!(figures.unpaid_expenses, money("3000"));
+        assert_eq!(figures.remaining_commitments(), money("3000"));
+        assert_eq!(figures.income_expected, money("600"));
+    }
+
+    #[test]
+    fn a_purchase_on_a_card_counts_only_in_its_bill() {
+        let phone = [linked(ItemKind::Expense, "900", "900")];
+        let bill = [card(&[("2027-01-20", "300")], "0")];
+        let figures = &month_figures(january(), &[available("1000")], &phone, &bill)[&MXN];
+        assert_eq!(figures.remaining_commitments(), money("300"));
+        assert_eq!(figures.projected_money_left(), money("700"));
+    }
+
+    fn source(kind: Option<ItemKind>, amount: &str) -> LinkSource {
+        LinkSource {
+            kind,
+            currency_id: MXN,
+            amount: money(amount),
+        }
+    }
+    fn expense(amount: &str) -> LinkSource {
+        source(Some(ItemKind::Expense), amount)
+    }
+    fn links(amounts: &[&str]) -> Vec<Link> {
+        (1..)
+            .zip(amounts)
+            .map(|(item_id, amount)| Link {
+                item_id,
+                amount: money(amount),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn links_share_a_transaction_up_to_its_amount() {
+        let plan = item(ItemKind::Expense, "50").planned;
+        let add = |existing: &[&str], item_id, amount| {
+            let new = Link {
+                item_id,
+                amount: money(amount),
+            };
+            expense("1000").allow_link(&links(existing), &new, &plan)
+        };
+        assert_eq!(add(&[], 9, "1000"), Ok(()));
+        assert_eq!(add(&[], 9, "1000.01"), Err(BudgetRefusal::LinkTooLarge));
+        assert_eq!(add(&["600"], 9, "400"), Ok(()));
+        assert_eq!(
+            add(&["600", "400"], 9, "1"),
+            Err(BudgetRefusal::LinkTooLarge)
+        );
+        assert_eq!(add(&["600"], 1, "400"), Err(BudgetRefusal::AlreadyLinked));
+        for amount in ["0", "-500"] {
+            assert_eq!(add(&[], 9, amount), Err(BudgetRefusal::LinkNotPositive));
+        }
+    }
+
+    #[test]
+    fn only_income_and_expenses_of_the_items_type_and_currency_are_linked() {
+        let plan = item(ItemKind::Income, "50").planned;
+        let new = &links(&["10"])[0];
+        let link = |source: LinkSource| source.allow_link(&[], new, &plan);
+        assert_eq!(link(source(Some(ItemKind::Income), "10")), Ok(()));
+        assert_eq!(link(expense("10")), Err(BudgetRefusal::LinkMismatch));
+        assert_eq!(link(source(None, "10")), Err(BudgetRefusal::LinkMismatch));
+        let mut dollars = source(Some(ItemKind::Income), "10");
+        dollars.currency_id = USD;
+        assert_eq!(link(dollars), Err(BudgetRefusal::LinkMismatch));
+    }
+
+    #[test]
+    fn a_linked_transaction_changes_only_as_far_as_its_links_allow() {
+        let change = |existing: &[&str], next: LinkSource| {
+            expense("500").allow_change(&next, &links(existing))
+        };
+        assert_eq!(change(&["500"], expense("450")), Ok(Some(money("450"))));
+        assert_eq!(change(&["500"], expense("700")), Ok(Some(money("700"))));
+        assert_eq!(change(&["500"], expense("500.00")), Ok(None));
+        assert_eq!(change(&["300"], expense("300")), Ok(None));
+        let below = Err(BudgetRefusal::AmountBelowLinks);
+        assert_eq!(change(&["300"], expense("299")), below);
+        assert_eq!(change(&["300", "200"], expense("499")), below);
+        assert_eq!(change(&["300", "200"], expense("600")), Ok(None));
+        let has_links = Err(BudgetRefusal::HasLinks);
+        assert_eq!(change(&["500"], source(None, "500")), has_links);
+        let mut dollars = expense("500");
+        dollars.currency_id = USD;
+        assert_eq!(change(&["1"], dollars.clone()), has_links);
+        assert_eq!(change(&[], dollars), Ok(None));
+    }
+
+    #[test]
+    fn a_linked_item_keeps_its_type_and_currency_but_not_its_amount() {
+        let plan = item(ItemKind::Expense, "500").planned;
+        let mut dollars = plan.clone();
+        dollars.currency_id = USD;
+        let income = item(ItemKind::Income, "500").planned;
+        for next in [&dollars, &income] {
+            assert_eq!(plan.allow_change(next, true), Err(BudgetRefusal::HasLinks));
+            assert_eq!(plan.allow_change(next, false), Ok(()));
+        }
+        let lower = item(ItemKind::Expense, "1").planned;
+        assert_eq!(plan.allow_change(&lower, true), Ok(()));
     }
 }

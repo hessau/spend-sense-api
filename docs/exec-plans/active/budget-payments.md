@@ -1,6 +1,6 @@
 # Budget slice 2: payments
 
-**Status:** Waiting for agreement
+**Status:** Building; agreed on December 28, 2026
 **Updated:** December 28, 2026
 
 ## Purpose
@@ -110,8 +110,8 @@ Run `./scripts/verify` at each step, and `./scripts/verify-full` at the end.
 
 ## Progress
 
-- [ ] Agree on the plan
-- [ ] Step 1
+- [x] Agree on the plan (December 28, 2026)
+- [x] Step 1 (December 28, 2026)
 - [ ] Step 2
 - [ ] Step 3
 - [ ] Step 4
@@ -124,7 +124,7 @@ Run `./scripts/verify` at each step, and `./scripts/verify-full` at the end.
 
 ## Decision Log
 
-The entries marked **Proposed** need the owner's agreement.
+The entries marked **Proposed** were agreed when the owner asked for the plan to be built.
 
 | Date | Decision | Why | Replaces |
 | --- | --- | --- | --- |
