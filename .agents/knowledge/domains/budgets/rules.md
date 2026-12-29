@@ -32,6 +32,8 @@ Last verified: 2026-12-28
 - A link is above zero. A transaction's links never add up to more than its amount, and it has at most one with each item. An item can receive more than planned.
 - Links are added only to items of the current month, and removed in any month. Removing one again succeeds.
 - A linked item keeps its type and currency; everything else can change. Removing an item keeps its links, which still use up the transaction.
+- A transaction can be recorded together with a link for its whole amount. Both are saved or neither is.
+- A single link for the whole transaction follows its new amount. Otherwise the amount cannot go below what is linked. A linked transaction keeps its type and currency. Deleting it removes its links.
 - An item is unpaid with nothing linked, partially paid below the plan, and paid from the plan up. What is left never goes below zero.
 - The part linked to purchases on a credit card is known apart, because the card's bill asks for that money.
 
@@ -46,7 +48,7 @@ Last verified: 2026-12-28
 
 ## Several requests at once
 
-- One user's budget changes wait for each other, by locking their `app_user` row.
+- One user's budget changes wait for each other, by locking their `app_user` row. Changing or deleting a transaction, and recording one for an item, take the same lock before any account lock.
 - Changing a role needs the month's current version, and adds one to it. Of two changes from the same version, the second is refused.
 - Of two links that need the same money, the second is refused.
 - Sending the same setup, start, new item or new link again with its key returns the first answer, also after later changes. The same key with other content is refused. A refused request leaves its key free.

@@ -4,17 +4,18 @@ use chrono::{DateTime, Utc};
 use spendsense_app::{
     account::{Accounts, CurrencySetup},
     budget::{AccountRole::Available, BudgetError::Refused, BudgetRefusal::*, *},
+    credit_card::PlanInput,
     identity::{CompleteFields, Identity, IdentityStore},
     transaction::*,
 };
-use spendsense_postgres::Postgres;
+use spendsense_postgres::{Postgres, open_first_statement};
 use sqlx::PgPool;
 use std::sync::Arc;
 
 const PESOS: i64 = 1;
 const DOLLARS: i64 = 2;
-const JANUARY: &str = "2027-01-10T18:00:00Z";
-const FEBRUARY: &str = "2027-02-10T18:00:00Z";
+const JANUARY: &str = "2025-01-10T18:00:00Z";
+const FEBRUARY: &str = "2025-02-10T18:00:00Z";
 
 fn time(text: &str) -> DateTime<Utc> {
     text.parse().unwrap()
@@ -23,7 +24,7 @@ fn money(text: &str) -> BigDecimal {
     text.parse().unwrap()
 }
 fn january() -> BudgetMonth {
-    BudgetMonth::containing("2027-01-01".parse().unwrap()).unwrap()
+    BudgetMonth::containing("2025-01-01".parse().unwrap()).unwrap()
 }
 
 struct Fixture {
@@ -62,7 +63,7 @@ impl Fixture {
         self.db.complete(&identity, &names).await.unwrap();
         let mut pesos = CurrencySetup::zero(PESOS, true);
         pesos.opening_balance = 20_000.into();
-        pesos.opening_balance_at = Some(time("2025-01-01T12:00:00Z"));
+        pesos.opening_balance_at = Some(time("2024-01-01T12:00:00Z"));
         let currencies = [pesos, CurrencySetup::zero(DOLLARS, false)];
         let accounts = Accounts::new(self.db.clone());
         let account = accounts.create(user.id, "Bank", None, 1, &currencies).await;
@@ -97,7 +98,7 @@ impl Fixture {
                 ItemKind::Income => user.salary,
                 ItemKind::Expense => user.food,
             },
-            expected_date: "2027-01-05".parse().unwrap(),
+            expected_date: "2025-01-05".parse().unwrap(),
             planned: PlannedItem {
                 currency_id: currency,
                 kind,
@@ -135,7 +136,7 @@ impl Fixture {
                 .then_some(AdjustmentDirection::Decrease),
             amount: money(amount),
             // Before the month: links do not look at the date.
-            transaction_date: time("2026-12-30T18:00:00Z"),
+            transaction_date: time("2024-12-30T18:00:00Z"),
             description: "Payment".into(),
             notes: None,
         }
@@ -520,4 +521,207 @@ async fn links_are_added_in_the_current_month_and_removed_in_any(pool: PgPool) {
     f.db.remove_link(user.id, link).await.unwrap();
     let links = f.offered(user, paid).await.unwrap();
     assert_eq!((links.links.len(), links.unlinked), (0, money("100")));
+}
+
+impl Fixture {
+    /// Records an expense and links it to an item in one request.
+    async fn pay_item(
+        &self,
+        user: Planner,
+        key: &str,
+        draft: TransactionDraft,
+        item_id: Option<i64>,
+        now: &str,
+    ) -> Result<Transaction, TransactionError> {
+        let budget_item = item_id.map(|item_id| ForBudgetItem {
+            item_id,
+            now: time(now),
+        });
+        let create = TransactionCreate {
+            fields: draft,
+            installment_plan: None,
+            budget_item,
+        };
+        self.db.create_with_plan(user.id, key, create).await
+    }
+
+    async fn transactions(&self, user: Planner) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM financial_transaction WHERE account_id=$1")
+            .bind(user.bank)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_payment_and_its_link_are_saved_together_and_once(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let user = f.planner("alice").await;
+    let item = f.plan(user, ItemKind::Expense, PESOS, "500").await;
+    let before = f.transactions(user).await;
+    let draft = || f.draft(user, TransactionType::Expense, "500");
+    let pay = |item| f.pay_item(user, "k", draft(), item, JANUARY);
+    let (one, other) = tokio::join!(pay(Some(item.id)), pay(Some(item.id)));
+    let paid = one.unwrap();
+    assert_eq!(other.unwrap().id, paid.id);
+    assert_eq!(f.transactions(user).await, before + 1);
+    let links = f.month(user).await.items[0].links.clone();
+    assert_eq!((links.len(), links[0].transaction_id), (1, paid.id));
+    assert_eq!(links[0].amount, money("500"));
+    // The item is part of the request.
+    assert_eq!(
+        pay(None).await.unwrap_err(),
+        TransactionError::IdempotencyConflict
+    );
+    // A retry after the link was removed does not add it again.
+    f.db.remove_link(user.id, links[0].id).await.unwrap();
+    assert_eq!(pay(Some(item.id)).await.unwrap().id, paid.id);
+    assert!(f.month(user).await.items[0].links.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_payment_that_cannot_be_linked_is_not_saved(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let (user, other) = (f.planner("alice").await, f.planner("bob").await);
+    let item = f.plan(user, ItemKind::Expense, PESOS, "500").await;
+    let income = f.plan(user, ItemKind::Income, PESOS, "500").await;
+    let removed = f.plan(user, ItemKind::Expense, PESOS, "500").await;
+    f.db.remove_item(user.id, removed, time(JANUARY))
+        .await
+        .unwrap();
+    let foreign = f.plan(other, ItemKind::Expense, PESOS, "500").await;
+    let before = f.transactions(user).await;
+    let draft = || f.draft(user, TransactionType::Expense, "500");
+    for (item, now, refusal) in [
+        (removed, JANUARY, ItemNotFound),
+        (foreign, JANUARY, ItemNotFound),
+        (income, JANUARY, LinkMismatch),
+        (item, FEBRUARY, MonthNotCurrent),
+    ] {
+        let refused = f.pay_item(user, "k", draft(), Some(item.id), now).await;
+        assert_eq!(refused.unwrap_err(), TransactionError::Budget(refusal));
+    }
+    assert_eq!(f.transactions(user).await, before);
+    // The key is still free.
+    let paid = f.pay_item(user, "k", draft(), Some(item.id), JANUARY).await;
+    paid.unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn links_follow_changes_to_their_transaction(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let user = f.planner("alice").await;
+    let rent = f.plan(user, ItemKind::Expense, PESOS, "500").await;
+    let other = f.plan(user, ItemKind::Expense, PESOS, "500").await;
+    let paid = f.pay(user, "500").await;
+    let linked = f.link(user, "a", paid, rent, "500").await.unwrap();
+    let change = |patch: TransactionPatch| f.db.update(user.id, paid, patch);
+    let amount = |amount: &str| TransactionPatch {
+        amount: Some(money(amount)),
+        ..Default::default()
+    };
+    change(amount("450")).await.unwrap();
+    let (status, left, ..) = f.shown(user).await;
+    assert_eq!((status, left), (ItemStatus::PartiallyPaid, money("50")));
+    let to_dollars = TransactionPatch {
+        currency_id: Some(DOLLARS),
+        ..Default::default()
+    };
+    let to_income = TransactionPatch {
+        kind: Some(TransactionType::Income),
+        category_id: NullablePatch::Set(Some(user.salary)),
+        ..Default::default()
+    };
+    let to_adjustment = TransactionPatch {
+        kind: Some(TransactionType::Adjustment),
+        category_id: NullablePatch::Set(None),
+        adjustment_direction: NullablePatch::Set(Some(AdjustmentDirection::Decrease)),
+        ..Default::default()
+    };
+    for patch in [to_dollars.clone(), to_income, to_adjustment] {
+        let refused = change(patch).await.unwrap_err();
+        assert_eq!(refused, TransactionError::Budget(HasLinks));
+    }
+    // Partly linked, or shared: the links stay as they are.
+    f.db.remove_link(user.id, linked).await.unwrap();
+    f.link(user, "b", paid, rent, "200").await.unwrap();
+    f.link(user, "c", paid, other, "100").await.unwrap();
+    let refused = change(amount("299")).await.unwrap_err();
+    assert_eq!(refused, TransactionError::Budget(AmountBelowLinks));
+    change(amount("300")).await.unwrap();
+    change(amount("800")).await.unwrap();
+    let links = f.offered(user, paid).await.unwrap();
+    assert_eq!(links.unlinked, money("500"));
+    f.db.delete(user.id, paid).await.unwrap();
+    let month = f.month(user).await;
+    assert!(month.items.iter().all(|item| item.links.is_empty()));
+    assert_eq!(f.shown(user).await.0, ItemStatus::Unpaid);
+    // Without links, everything can change.
+    let free = f.pay(user, "10").await;
+    f.db.update(user.id, free, to_dollars).await.unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_link_and_a_lower_amount_cannot_both_be_saved(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let user = f.planner("alice").await;
+    let item = f.plan(user, ItemKind::Expense, PESOS, "500").await;
+    let paid = f.pay(user, "100").await;
+    let lower = TransactionPatch {
+        amount: Some(money("50")),
+        ..Default::default()
+    };
+    let (link, change) = tokio::join!(
+        f.link(user, "a", paid, item, "60"),
+        f.db.update(user.id, paid, lower)
+    );
+    match (link, change) {
+        (Ok(_), Err(refused)) => assert_eq!(refused, TransactionError::Budget(AmountBelowLinks)),
+        (Err(refused), Ok(_)) => assert_eq!(refused, Refused(LinkTooLarge)),
+        both => panic!("one of the two must be refused: {both:?}"),
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_card_purchase_in_installments_is_counted_once(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let user = f.planner("alice").await;
+    let phone = f.plan(user, ItemKind::Expense, PESOS, "900").await;
+    // Its first bill closes on January 20 and is due on January 30.
+    let mut tx = f.pool.begin().await.unwrap();
+    let card: i64 = sqlx::query_scalar("INSERT INTO account(name,account_type_id,person_id) SELECT 'Card',t.id,p.id FROM account_type t CROSS JOIN person p WHERE t.category='credit' AND p.user_id=$1 AND p.is_self RETURNING account.id")
+        .bind(user.id).fetch_one(&mut *tx).await.unwrap();
+    for sql in [
+        "INSERT INTO account_currency(account_id,currency_id,is_primary) VALUES($1,1,true)",
+        "INSERT INTO credit_card_settings(account_id,credit_limit,closing_day,due_days_after_close,billing_timezone,created_at) VALUES($1,20000,20,10,'America/Mexico_City','2025-01-10T18:00:00Z')",
+    ] {
+        sqlx::query(sql).bind(card).execute(&mut *tx).await.unwrap();
+    }
+    open_first_statement(&mut tx, user.id, card).await.unwrap();
+    tx.commit().await.unwrap();
+    let mut fields = f.draft(user, TransactionType::Expense, "900");
+    fields.account_id = card;
+    fields.transaction_date = time("2025-01-15T18:00:00Z");
+    let purchase = TransactionCreate {
+        fields,
+        installment_plan: Some(PlanInput {
+            installment_count: 3,
+            first_billing_date: None,
+            expected_settings_version: 1,
+        }),
+        budget_item: Some(ForBudgetItem {
+            item_id: phone.id,
+            now: time(JANUARY),
+        }),
+    };
+    f.db.create_with_plan(user.id, "phone", purchase)
+        .await
+        .unwrap();
+    let month = f.month(user).await;
+    assert_eq!(month.items[0].bought_on_card(), money("900"));
+    assert_eq!(f.shown(user).await.1, money("0"));
+    let figures = month.figures().remove(&PESOS).unwrap();
+    assert_eq!(figures.card_payments_due, money("300"));
+    assert_eq!(figures.projected_money_left(), money("19700"));
 }
