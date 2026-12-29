@@ -32,6 +32,7 @@ fn map_error(error: sqlx::Error) -> CategoryError {
             Some(
                 "category_type_referenced"
                     | "budget_item_category_kind_fkey"
+                    | "budget_item_past_month_category_kind_fkey"
                     | "budget_template_category_kind_fkey"
             )
         )

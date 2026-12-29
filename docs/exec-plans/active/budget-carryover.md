@@ -27,7 +27,7 @@ It builds on [slice 3](budget-repeating.md).
 - Carrying over moves the same item. It keeps its ID, name, category, plan and payments, so only what is left counts in the new month.
 - It is expected today, and the user can edit that afterwards.
 - It no longer belongs to its template. The new month already got its own item when it started, so both are there.
-- The earlier month keeps a record of the item as it was, with its date and planned amount.
+- The earlier month keeps a record of the item as it was, with its name, category, currency, date and planned amount.
 - A payment of a carried item counts in the month of the payment's own date. If the item was not in that month, it counts in the nearest one before it, or in the first.
 - Any item that is not removed can be linked to a transaction, in the current or an earlier month. Adding, editing and removing items still needs the current month.
 - An unfinished item that is not carried over counts in no figure of the current month.
@@ -72,7 +72,7 @@ Run `./scripts/verify` at each step, and `./scripts/verify-full` at the end.
 
 - [x] Step 1 (December 28, 2026)
 - [x] Step 2 (December 28, 2026)
-- [ ] Step 3
+- [x] Step 3 (December 28, 2026)
 - [ ] Step 4
 - [ ] Step 5
 
@@ -92,6 +92,7 @@ The owner asked for this plan to be written and built without waiting, and audit
 | 2026-12-28 | The item moves instead of being copied | Its payments stay with it, as slice 1 intended with permanent IDs | - |
 | 2026-12-28 | A carried item is expected today | A question about the date would make a one-click action a form | - |
 | 2026-12-28 | Links are accepted for items of any earlier month | It is the late entry that slice 2 left for this slice, and changes no plan | Slice 2's limit to the current month |
+| 2026-12-28 | D23: the record keeps no linked amount; the time of a link says which month it belongs to | A review showed that a saved sum goes wrong when a link is removed later: the same payment could count in two months. The alternative was a month on each link | A saved sum |
 | 2026-12-28 | The earlier month's record is a table of its own | An item is in one month at a time; a second month on the item could hold only one move | - |
 | 2026-12-28 | Unfinished items cannot be dismissed | The list shows only the last started month, so it empties by itself | - |
 

@@ -220,11 +220,20 @@ async fn a_category_with_planned_items_keeps_its_type(pool: PgPool) {
         categories.update(f.user, pets.id, None, to_income).await,
         Err(CategoryError::Referenced)
     );
+    // So does one that only an earlier month still has.
+    f.accepts("INSERT INTO budget_item_past_month(budget_item_id,budget_month_id,name,kind,category_id,currency_id,expected_date,amount)
+         SELECT id,budget_month_id,name,kind,category_id,currency_id,expected_date,amount FROM budget_item").await;
+    f.accepts("UPDATE budget_item SET category_id=:food").await;
+    assert_eq!(
+        categories.update(f.user, pets.id, None, to_income).await,
+        Err(CategoryError::Referenced)
+    );
     let renamed = categories
         .update(f.user, pets.id, Some("Animals"), None)
         .await
         .unwrap();
     assert_eq!(renamed.kind, CategoryType::Expense);
+    f.accepts("DELETE FROM budget_item_past_month").await;
     // So does something that repeats, before any month has an item of it.
     f.accepts("DELETE FROM budget_item").await;
     let pets_repeat = template("'month',1,NULL,NULL").replace(":food", &pets.id.to_string());
@@ -296,4 +305,20 @@ async fn a_transaction_and_an_item_have_one_link_above_zero(pool: PgPool) {
     // After removing it, the two can be linked again.
     f.accepts("UPDATE budget_link SET removed_at=now()").await;
     f.accepts(&link("6")).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_item_leaves_a_month_once(pool: PgPool) {
+    let f = fixture(pool).await;
+    f.accepts(&item("'expense',:food,'Rent',10")).await;
+    let left = |amount: &str| {
+        format!(
+            "INSERT INTO budget_item_past_month(budget_item_id,budget_month_id,name,kind,category_id,currency_id,expected_date,amount)
+             SELECT id,budget_month_id,name,kind,category_id,currency_id,expected_date,{amount} FROM budget_item"
+        )
+    };
+    f.refuses("budget_item_past_month_amount_check", &left("0"))
+        .await;
+    f.accepts(&left("10")).await;
+    f.refuses("budget_item_past_month_pkey", &left("10")).await;
 }
