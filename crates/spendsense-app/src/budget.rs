@@ -66,7 +66,15 @@ pub struct BudgetItem {
     pub id: i64,
     pub version: i64,
     pub fields: ItemFields,
+    /// What it repeats from. `None` when it does not repeat, or no longer does.
+    pub template: Option<ItemTemplate>,
     pub links: Vec<ItemLink>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ItemTemplate {
+    pub id: i64,
+    pub schedule: Schedule,
 }
 
 impl BudgetItem {
@@ -154,14 +162,97 @@ pub struct ItemFields {
     pub planned: PlannedItem,
 }
 
+/// Trims the name. The amount must be positive, with no more decimals than its currency has.
+fn checked_name(
+    name: &str,
+    amount: &BigDecimal,
+    decimal_places: i16,
+) -> Result<String, BudgetError> {
+    validate_amount(amount, decimal_places).map_err(|_| BudgetError::InvalidInput)?;
+    normalize_text(name, 100).map_err(|_| BudgetError::InvalidInput)
+}
+
 impl ItemFields {
-    /// Trims the name. The amount must be positive, with no more decimals than its currency has.
     pub fn checked(mut self, decimal_places: i16) -> Result<Self, BudgetError> {
-        self.name = normalize_text(&self.name, 100).map_err(|_| BudgetError::InvalidInput)?;
-        validate_amount(&self.planned.amount, decimal_places)
-            .map_err(|_| BudgetError::InvalidInput)?;
+        self.name = checked_name(&self.name, &self.planned.amount, decimal_places)?;
         Ok(self)
     }
+}
+
+/// What the user decides about something that repeats.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TemplateFields {
+    pub name: String,
+    pub category_id: i64,
+    pub currency_id: i64,
+    pub kind: ItemKind,
+    pub amount: BigDecimal,
+    pub schedule: Schedule,
+}
+
+impl TemplateFields {
+    /// Its items in a month. Excluding an item skips one month, so each new one is included.
+    pub fn items_in(&self, month: BudgetMonth) -> Vec<ItemFields> {
+        let dates = self.schedule.dates_in(month).into_iter();
+        dates
+            .map(|expected_date| ItemFields {
+                name: self.name.clone(),
+                category_id: self.category_id,
+                expected_date,
+                planned: PlannedItem {
+                    currency_id: self.currency_id,
+                    kind: self.kind,
+                    amount: self.amount.clone(),
+                    included: true,
+                },
+            })
+            .collect()
+    }
+
+    /// Takes over what an edit of one of its items changed, and nothing else: the item could already
+    /// be different for its month only. The type goes with the category, and the amount with the
+    /// currency, because each pair must fit together.
+    pub fn after_change(
+        mut self,
+        before: &ItemFields,
+        after: &ItemFields,
+    ) -> Result<Self, BudgetError> {
+        if before.name != after.name {
+            self.name.clone_from(&after.name);
+        }
+        let (old, new) = (&before.planned, &after.planned);
+        if (before.category_id, old.kind) != (after.category_id, new.kind) {
+            (self.category_id, self.kind) = (after.category_id, new.kind);
+        }
+        if (old.currency_id, &old.amount) != (new.currency_id, &new.amount) {
+            (self.currency_id, self.amount) = (new.currency_id, new.amount.clone());
+        }
+        self.schedule = self
+            .schedule
+            .moved(before.expected_date, after.expected_date)
+            .ok_or(BudgetError::InvalidInput)?;
+        Ok(self)
+    }
+
+    pub fn checked(mut self, decimal_places: i16) -> Result<Self, BudgetError> {
+        self.name = checked_name(&self.name, &self.amount, decimal_places)?;
+        Ok(self)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Template {
+    pub id: i64,
+    pub version: i64,
+    pub fields: TemplateFields,
+}
+
+/// How far a change to an item goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    ThisMonth,
+    /// Also its template, so also the months to come.
+    FromNowOn,
 }
 
 /// Changes to an item. `None` keeps what is saved.
@@ -192,7 +283,7 @@ impl ItemPatch {
     }
 }
 
-/// An item's ID and the version its next change must be based on.
+/// The ID of an item or a template, and the version its next change must be based on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SavedItem {
     pub id: i64,
@@ -209,6 +300,8 @@ pub struct MonthBudget {
     pub accounts: Vec<BudgetAccount>,
     pub cards: Vec<BudgetCard>,
     pub items: Vec<BudgetItem>,
+    /// What starting the month will add. Empty once it has started.
+    pub repeating: Vec<ItemFields>,
     pub currency_codes: BTreeMap<i64, String>,
 }
 
@@ -228,7 +321,12 @@ impl MonthBudget {
                     })
             })
             .collect();
-        let items: Vec<_> = self.items.iter().map(BudgetItem::progress).collect();
+        let repeating = self.repeating.iter().map(|fields| ItemProgress {
+            planned: fields.planned.clone(),
+            linked: 0.into(),
+        });
+        let items = self.items.iter().map(BudgetItem::progress);
+        let items: Vec<_> = items.chain(repeating).collect();
         let cards: Vec<_> = self.cards.iter().map(|card| card.bills.clone()).collect();
         month_figures(self.month, &balances, &items, &cards)
     }
@@ -281,6 +379,7 @@ pub trait BudgetStore: Send + Sync {
         owner: i64,
         item: SavedItem,
         patch: ItemPatch,
+        scope: Scope,
         now: DateTime<Utc>,
     ) -> Result<SavedItem, BudgetError>;
     /// Removing an item again succeeds, so a lost answer can be retried.
@@ -288,6 +387,7 @@ pub trait BudgetStore: Send + Sync {
         &self,
         owner: i64,
         item: SavedItem,
+        scope: Scope,
         now: DateTime<Utc>,
     ) -> Result<(), BudgetError>;
     /// Links part or all of a transaction to an item of the current month. Repeating a request with
@@ -316,4 +416,29 @@ pub trait BudgetStore: Send + Sync {
         transaction_id: i64,
         now: DateTime<Utc>,
     ) -> Result<TransactionLinks, BudgetError>;
+}
+
+/// What repeats. A change here counts from the next month that is started.
+#[async_trait]
+pub trait TemplateStore: Send + Sync {
+    /// By name.
+    async fn templates(&self, owner: i64) -> Result<Vec<Template>, BudgetError>;
+    /// Also adds its items to `month`, which must be the current one. Repeating a request with its
+    /// key returns the first answer.
+    async fn add_template(
+        &self,
+        owner: i64,
+        key: &str,
+        fields: TemplateFields,
+        month: Option<BudgetMonth>,
+        now: DateTime<Utc>,
+    ) -> Result<SavedItem, BudgetError>;
+    async fn change_template(
+        &self,
+        owner: i64,
+        template: SavedItem,
+        fields: TemplateFields,
+    ) -> Result<SavedItem, BudgetError>;
+    /// Keeps the items it already added. Stopping it again succeeds.
+    async fn remove_template(&self, owner: i64, template: SavedItem) -> Result<(), BudgetError>;
 }

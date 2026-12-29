@@ -1,5 +1,7 @@
 use crate::{
-    Postgres, credit_card,
+    Postgres,
+    budget_template::{change_from_item, items_to_add, live_templates, stop_template},
+    credit_card,
     dashboard::active_balances,
     transaction::{OWNED, can_use_category},
 };
@@ -17,7 +19,7 @@ use spendsense_app::{
 use sqlx::{Postgres as Pg, Transaction as Tx};
 use std::collections::BTreeMap;
 
-fn storage<E>(_: E) -> BudgetError {
+pub(crate) fn storage<E>(_: E) -> BudgetError {
     BudgetError::Storage
 }
 
@@ -113,7 +115,7 @@ async fn current_month(
     BudgetMonth::containing(today).ok_or(BudgetError::Storage)
 }
 
-async fn settings(
+pub(crate) async fn settings(
     tx: &mut Tx<'_, Pg>,
     owner: i64,
     now: DateTime<Utc>,
@@ -135,7 +137,7 @@ async fn settings(
 }
 
 /// Makes one user's budget changes wait for each other. Read everything else after this.
-async fn lock_budget(tx: &mut Tx<'_, Pg>, owner: i64) -> Result<(), BudgetError> {
+pub(crate) async fn lock_budget(tx: &mut Tx<'_, Pg>, owner: i64) -> Result<(), BudgetError> {
     sqlx::query("SELECT 1 FROM app_user WHERE id=$1 FOR NO KEY UPDATE")
         .bind(owner)
         .execute(&mut **tx)
@@ -144,7 +146,7 @@ async fn lock_budget(tx: &mut Tx<'_, Pg>, owner: i64) -> Result<(), BudgetError>
         .map_err(storage)
 }
 
-async fn current(
+pub(crate) async fn current(
     tx: &mut Tx<'_, Pg>,
     owner: i64,
     settings: Option<&BudgetSettings>,
@@ -303,12 +305,17 @@ type ItemRow = (
     String,
     BigDecimal,
     bool,
+    Option<i64>,
 );
 
-const ITEM_FIELDS: &str =
-    "i.id,i.version,i.name,i.category_id,i.expected_date,i.currency_id,i.kind,i.amount,i.included";
+const ITEM_FIELDS: &str = "i.id,i.version,i.name,i.category_id,i.expected_date,i.currency_id,i.kind,i.amount,i.included,i.template_id";
 
-fn budget_item(r: ItemRow, links: Vec<ItemLink>) -> Result<BudgetItem, BudgetError> {
+fn budget_item(
+    r: ItemRow,
+    links: Vec<ItemLink>,
+    templates: &[Template],
+) -> Result<BudgetItem, BudgetError> {
+    let template = templates.iter().find(|template| Some(template.id) == r.9);
     Ok(BudgetItem {
         id: r.0,
         version: r.1,
@@ -323,8 +330,40 @@ fn budget_item(r: ItemRow, links: Vec<ItemLink>) -> Result<BudgetItem, BudgetErr
                 included: r.8,
             },
         },
+        template: template.map(|template| ItemTemplate {
+            id: template.id,
+            schedule: template.fields.schedule,
+        }),
         links,
     })
+}
+
+/// The month must have started, and the caller must have checked the fields.
+pub(crate) async fn insert_item(
+    tx: &mut Tx<'_, Pg>,
+    owner: i64,
+    month: BudgetMonth,
+    fields: ItemFields,
+    template: Option<i64>,
+) -> Result<SavedItem, BudgetError> {
+    let (id, version) = sqlx::query_as(
+        "INSERT INTO budget_item(budget_month_id,name,category_id,expected_date,currency_id,kind,amount,included,template_id)
+         SELECT id,$3,$4,$5,$6,$7,$8,$9,$10 FROM budget_month WHERE user_id=$1 AND month=$2 RETURNING id,version",
+    )
+    .bind(owner)
+    .bind(month.first_day())
+    .bind(fields.name)
+    .bind(fields.category_id)
+    .bind(fields.expected_date)
+    .bind(fields.planned.currency_id)
+    .bind(fields.planned.kind.as_str())
+    .bind(fields.planned.amount)
+    .bind(fields.planned.included)
+    .bind(template)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(storage)?;
+    Ok(SavedItem { id, version })
 }
 
 /// The links of these items, by item ID.
@@ -373,10 +412,11 @@ async fn items(
     .map_err(storage)?;
     let ids: Vec<_> = rows.iter().map(|row| row.0).collect();
     let mut links = links_by_item(tx, &ids).await?;
+    let templates = live_templates(tx, owner).await?;
     rows.into_iter()
         .map(|row| {
             let links = links.remove(&row.0).unwrap_or_default();
-            budget_item(row, links)
+            budget_item(row, links, &templates)
         })
         .collect()
 }
@@ -405,8 +445,9 @@ async fn saved_item(tx: &mut Tx<'_, Pg>, owner: i64, id: i64) -> Result<ItemInMo
         .await
         .map_err(storage)?;
     let links = links_by_item(tx, &[id]).await?.remove(&id);
+    let templates = live_templates(tx, owner).await?;
     Ok(ItemInMonth {
-        item: budget_item(row, links.unwrap_or_default())?,
+        item: budget_item(row, links.unwrap_or_default(), &templates)?,
         month: BudgetMonth::containing(month).ok_or(BudgetError::Storage)?,
         removed,
     })
@@ -562,9 +603,22 @@ async fn checked_item(
     fields: ItemFields,
     before: Option<(i64, ItemKind)>,
 ) -> Result<ItemFields, BudgetError> {
-    let kind = fields.planned.kind;
-    let already_chosen = before == Some((fields.category_id, kind));
-    if !can_use_category(tx, owner, fields.category_id, kind.as_str(), already_chosen)
+    let planned = &fields.planned;
+    let category = (fields.category_id, planned.kind);
+    let places = decimal_places(tx, owner, category, planned.currency_id, before).await?;
+    fields.checked(places)
+}
+
+/// How many decimals an amount can have, if this category and currency can be used.
+pub(crate) async fn decimal_places(
+    tx: &mut Tx<'_, Pg>,
+    owner: i64,
+    category: (i64, ItemKind),
+    currency_id: i64,
+    before: Option<(i64, ItemKind)>,
+) -> Result<i16, BudgetError> {
+    let already_chosen = before == Some(category);
+    if !can_use_category(tx, owner, category.0, category.1.as_str(), already_chosen)
         .await
         .map_err(storage)?
     {
@@ -573,11 +627,11 @@ async fn checked_item(
     let places: Option<i16> = sqlx::query_scalar(
         "SELECT decimal_places FROM currency WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
     )
-    .bind(fields.planned.currency_id)
+    .bind(currency_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(storage)?;
-    fields.checked(places.ok_or(BudgetError::InvalidInput)?)
+    places.ok_or(BudgetError::InvalidInput)
 }
 
 /// What a create request asked for. The same key with different content is refused.
@@ -595,7 +649,7 @@ fn request_content(start: &StartMonth, chosen: &AccountRoles) -> (&'static str, 
     }
 }
 
-async fn replay(
+pub(crate) async fn replay(
     tx: &mut Tx<'_, Pg>,
     owner: i64,
     operation: &str,
@@ -620,7 +674,7 @@ async fn replay(
     Ok(Some(response))
 }
 
-async fn save_receipt(
+pub(crate) async fn save_receipt(
     tx: &mut Tx<'_, Pg>,
     owner: i64,
     operation: &str,
@@ -651,7 +705,7 @@ fn first_month(response: &Value) -> Result<SavedMonth, BudgetError> {
     }
 }
 
-fn first_item(response: &Value) -> Result<SavedItem, BudgetError> {
+pub(crate) fn first_item(response: &Value) -> Result<SavedItem, BudgetError> {
     match (response["id"].as_i64(), response["version"].as_i64()) {
         (Some(id), Some(version)) => Ok(SavedItem { id, version }),
         _ => Err(BudgetError::Storage),
@@ -689,9 +743,12 @@ impl BudgetStore for Postgres {
         let settings = settings(&mut tx, owner, now).await?;
         let current = current(&mut tx, owner, settings.as_ref()).await?;
         let version = require_current(current, month)?.version;
-        let roles = match version {
-            Some(_) => saved_roles(&mut tx, owner, month).await?,
-            None => last_month_roles(&mut tx, owner, month).await?,
+        let (roles, repeating) = match version {
+            Some(_) => (saved_roles(&mut tx, owner, month).await?, Vec::new()),
+            None => (
+                last_month_roles(&mut tx, owner, month).await?,
+                items_to_add(&mut tx, owner, month).await?,
+            ),
         };
         let currency_codes: Vec<(i64, String)> = sqlx::query_as("SELECT id,code FROM currency")
             .fetch_all(&mut *tx)
@@ -704,6 +761,7 @@ impl BudgetStore for Postgres {
             accounts: accounts(&mut tx, owner, &roles).await?,
             cards: cards(&mut tx, owner).await?,
             items: items(&mut tx, owner, month).await?,
+            repeating,
             currency_codes: currency_codes.into_iter().collect(),
         })
     }
@@ -768,6 +826,11 @@ impl BudgetStore for Postgres {
         .execute(&mut *tx)
         .await
         .map_err(storage)?;
+        for template in live_templates(&mut tx, owner).await? {
+            for item in template.fields.items_in(month) {
+                insert_item(&mut tx, owner, month, item, Some(template.id)).await?;
+            }
+        }
         let answer = json!({"month": month.first_day(), "version": version});
         save_receipt(&mut tx, owner, operation, key, request, answer).await?;
         tx.commit().await.map_err(storage)?;
@@ -842,26 +905,11 @@ impl BudgetStore for Postgres {
         let current = current(&mut tx, owner, settings.as_ref()).await?;
         require_current(current, month)?.allow_item(fields.expected_date)?;
         let fields = checked_item(&mut tx, owner, fields, None).await?;
-        let (id, version): (i64, i64) = sqlx::query_as(
-            "INSERT INTO budget_item(budget_month_id,name,category_id,expected_date,currency_id,kind,amount,included)
-             SELECT id,$3,$4,$5,$6,$7,$8,$9 FROM budget_month WHERE user_id=$1 AND month=$2 RETURNING id,version",
-        )
-        .bind(owner)
-        .bind(month.first_day())
-        .bind(fields.name)
-        .bind(fields.category_id)
-        .bind(fields.expected_date)
-        .bind(fields.planned.currency_id)
-        .bind(fields.planned.kind.as_str())
-        .bind(fields.planned.amount)
-        .bind(fields.planned.included)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(storage)?;
-        let answer = json!({"id": id, "version": version});
+        let item = insert_item(&mut tx, owner, month, fields, None).await?;
+        let answer = json!({"id": item.id, "version": item.version});
         save_receipt(&mut tx, owner, "item", key, request, answer).await?;
         tx.commit().await.map_err(storage)?;
-        Ok(SavedItem { id, version })
+        Ok(item)
     }
 
     async fn change_item(
@@ -869,6 +917,7 @@ impl BudgetStore for Postgres {
         owner: i64,
         item: SavedItem,
         patch: ItemPatch,
+        scope: Scope,
         now: DateTime<Utc>,
     ) -> Result<SavedItem, BudgetError> {
         let mut tx = self.pool.begin().await.map_err(storage)?;
@@ -876,11 +925,15 @@ impl BudgetStore for Postgres {
         let (current, saved) = current_item(&mut tx, owner, item.id, now).await?;
         require_version(saved.version, item.version)?;
         let before = (saved.fields.category_id, saved.fields.planned.kind);
-        let planned = saved.fields.planned.clone();
-        let fields = patch.apply_to(saved.fields);
+        let fields = patch.apply_to(saved.fields.clone());
+        let planned = &saved.fields.planned;
         planned.allow_change(&fields.planned, !saved.links.is_empty())?;
         current.allow_item(fields.expected_date)?;
         let fields = checked_item(&mut tx, owner, fields, Some(before)).await?;
+        if scope == Scope::FromNowOn {
+            let template = saved.template.ok_or(BudgetRefusal::DoesNotRepeat)?;
+            change_from_item(&mut tx, owner, template.id, &saved.fields, &fields).await?;
+        }
         let version = sqlx::query_scalar(
             "UPDATE budget_item SET name=$2,category_id=$3,expected_date=$4,currency_id=$5,kind=$6,
              amount=$7,included=$8,version=version+1,updated_at=now() WHERE id=$1 RETURNING version",
@@ -907,18 +960,27 @@ impl BudgetStore for Postgres {
         &self,
         owner: i64,
         item: SavedItem,
+        scope: Scope,
         now: DateTime<Utc>,
     ) -> Result<(), BudgetError> {
         let mut tx = self.pool.begin().await.map_err(storage)?;
         lock_budget(&mut tx, owner).await?;
         let saved = saved_item(&mut tx, owner, item.id).await?;
         if saved.removed {
-            return Ok(());
+            // Removed for its month only: the caller has not seen that, and it still repeats.
+            return match (scope, saved.item.template) {
+                (Scope::FromNowOn, Some(_)) => Err(BudgetRefusal::VersionConflict.into()),
+                _ => Ok(()),
+            };
         }
         let settings = settings(&mut tx, owner, now).await?;
         let current = current(&mut tx, owner, settings.as_ref()).await?;
         require_current(current, saved.month)?;
         require_version(saved.item.version, item.version)?;
+        if scope == Scope::FromNowOn {
+            let template = saved.item.template.ok_or(BudgetRefusal::DoesNotRepeat)?;
+            stop_template(&mut tx, template.id).await?;
+        }
         sqlx::query(
             "UPDATE budget_item SET removed_at=now(),version=version+1,updated_at=now() WHERE id=$1",
         )

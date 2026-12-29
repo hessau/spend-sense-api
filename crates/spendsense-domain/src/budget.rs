@@ -72,6 +72,10 @@ pub enum BudgetRefusal {
     RolesRequired(Vec<i64>),
     /// Missing, removed or another user's.
     ItemNotFound,
+    /// Missing, stopped or another user's.
+    TemplateNotFound,
+    /// The item has no template to change from now on.
+    DoesNotRepeat,
     /// The item would not be expected in the month it belongs to.
     DateOutsideMonth,
     /// Hidden, of the other kind, or no longer active.

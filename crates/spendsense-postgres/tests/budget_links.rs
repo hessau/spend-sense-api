@@ -3,7 +3,7 @@ use bigdecimal::BigDecimal;
 use chrono::{DateTime, Utc};
 use spendsense_app::{
     account::{Accounts, CurrencySetup},
-    budget::{AccountRole::Available, BudgetError::Refused, BudgetRefusal::*, *},
+    budget::{AccountRole::Available, BudgetError::Refused, BudgetRefusal::*, Scope::*, *},
     credit_card::PlanInput,
     identity::{CompleteFields, Identity, IdentityStore},
     transaction::*,
@@ -447,7 +447,9 @@ async fn a_linked_item_can_change_its_plan_or_be_removed(pool: PgPool) {
     let other = f.plan(user, ItemKind::Expense, PESOS, "100").await;
     let paid = f.pay(user, "80").await;
     let link = f.link(user, "a", paid, item, "80").await.unwrap();
-    let change = |item, patch| f.db.change_item(user.id, item, patch, time(JANUARY));
+    let change = |item, patch| {
+        f.db.change_item(user.id, item, patch, ThisMonth, time(JANUARY))
+    };
     let to_dollars = ItemPatch {
         currency_id: Some(DOLLARS),
         ..Default::default()
@@ -473,7 +475,7 @@ async fn a_linked_item_can_change_its_plan_or_be_removed(pool: PgPool) {
     };
     let item = change(item, raise).await.unwrap();
     assert_eq!(f.shown(user).await.0, ItemStatus::PartiallyPaid);
-    f.db.remove_item(user.id, item, time(JANUARY))
+    f.db.remove_item(user.id, item, ThisMonth, time(JANUARY))
         .await
         .unwrap();
     // The link of a removed item still uses the transaction, until it is removed there.
@@ -587,7 +589,7 @@ async fn a_payment_that_cannot_be_linked_is_not_saved(pool: PgPool) {
     let item = f.plan(user, ItemKind::Expense, PESOS, "500").await;
     let income = f.plan(user, ItemKind::Income, PESOS, "500").await;
     let removed = f.plan(user, ItemKind::Expense, PESOS, "500").await;
-    f.db.remove_item(user.id, removed, time(JANUARY))
+    f.db.remove_item(user.id, removed, ThisMonth, time(JANUARY))
         .await
         .unwrap();
     let foreign = f.plan(other, ItemKind::Expense, PESOS, "500").await;

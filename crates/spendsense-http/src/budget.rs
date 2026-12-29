@@ -647,6 +647,16 @@ pub(crate) fn map_error(error: BudgetError, id: RequestId) -> ApiError {
         BudgetRefusal::ItemNotFound => {
             ApiError::new(StatusCode::NOT_FOUND, "not_found", "Item not found", id)
         }
+        BudgetRefusal::TemplateNotFound => ApiError::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "Repeating item not found",
+            id,
+        ),
+        BudgetRefusal::DoesNotRepeat => conflict(
+            "budget_item_does_not_repeat",
+            "This item does not repeat, so it can only change in its month",
+        ),
         BudgetRefusal::DateOutsideMonth => ApiError::validation(
             id,
             vec![field("expected_date", "Must be in the item's month")],
@@ -927,7 +937,7 @@ pub(crate) async fn change_item(
         .patch()
         .map_err(|e| ApiError::validation(id.clone(), vec![e]))?;
     let item = store
-        .change_item(profile.user.id, item, patch, Utc::now())
+        .change_item(profile.user.id, item, patch, Scope::ThisMonth, Utc::now())
         .await
         .map_err(|e| map_error(e, id))?;
     Ok(Json(DataEnvelope { data: item.into() }))
@@ -960,7 +970,7 @@ pub(crate) async fn remove_item(
         version,
     };
     store
-        .remove_item(profile.user.id, item, Utc::now())
+        .remove_item(profile.user.id, item, Scope::ThisMonth, Utc::now())
         .await
         .map_err(|e| map_error(e, id))?;
     Ok(StatusCode::NO_CONTENT)
@@ -1191,6 +1201,7 @@ pub(crate) mod tests {
             }
             let day = |text: &str| text.parse().unwrap();
             Ok(MonthBudget {
+                repeating: Vec::new(),
                 month,
                 timezone: "America/Mexico_City".into(),
                 version: (!forecast).then_some(3),
@@ -1227,6 +1238,7 @@ pub(crate) mod tests {
                             included: true,
                         },
                     },
+                    template: None,
                     links: vec![link(21, 11, "15.0000", false), link(22, 12, "5", true)],
                 }],
                 currency_codes: BTreeMap::from([(1, "MXN".into())]),
@@ -1295,6 +1307,7 @@ pub(crate) mod tests {
             owner: i64,
             item: SavedItem,
             patch: ItemPatch,
+            _: Scope,
             _: DateTime<Utc>,
         ) -> Result<SavedItem, BudgetError> {
             assert_eq!(owner, 42);
@@ -1322,6 +1335,7 @@ pub(crate) mod tests {
             &self,
             owner: i64,
             item: SavedItem,
+            _: Scope,
             _: DateTime<Utc>,
         ) -> Result<(), BudgetError> {
             assert_eq!(owner, 42);
