@@ -7,8 +7,7 @@ Last verified: 2026-12-28
 - The user's saved time zone decides which month it is. 23:30 on January 31 in Mexico City is still January, although it is February in UTC.
 - Only the current month can be started, changed or read.
 - **Setup** saves the time zone and starts the current month, together or not at all. It happens once; the time zone cannot be changed afterwards yet.
-- **Starting a later month** copies the roles of the month right before it. Choices sent with the request replace or complete them. If the previous month was never started, there are no roles to copy.
-- It also copies the repeating items of the last month that was started, however long ago.
+- **Starting a later month** copies the roles of the month right before it. Choices sent with the request replace or complete them. If the previous month was never started, there is nothing to copy.
 
 ## Account roles
 
@@ -24,7 +23,6 @@ Last verified: 2026-12-28
 - The category must be active, of the item's type, and shared or the user's own. A change may keep a category that has become inactive. Transactions use the same check.
 - The currency is any the API supports, also one the user has no account in. The amount is above zero, with no more decimals than the currency has.
 - An item has its own version. Changing or removing it needs that version, and changing it does not affect the month's.
-- An item can repeat. The copy a new month gets is a new item on the same day, included and with no links, also when the original was excluded or paid. Day 31 becomes the last day of a shorter month and returns afterwards; only choosing another date changes the day. The copy repeats too, and may keep an inactive category. Removed items are not copied.
 - Removing an item keeps its row. Removing it again succeeds; changing it answers "not found".
 
 ## Links
@@ -45,7 +43,7 @@ Last verified: 2026-12-28
 - Balances are the current ones, counted as on the dashboard: active accounts and active currencies only.
 - **Card payments due** counts closed bills that are not fully paid and the open bill, when due this month or earlier. Payments not assigned to a bill are taken off, never below zero. Inactive cards count, because their bills must still be paid; closed cards do not.
 - A bill can be past its closing date and still open. The next bill does not exist until the user closes it, so newer purchases are missing from what is due. `closing_pending` marks this.
-- Before the month starts, the same view is a forecast: last month's roles, no items, no version. It lists and counts the repeating items that starting will add. Reading never saves anything.
+- Before the month starts, the same view is a forecast: last month's roles, no items, no version. Reading never saves anything.
 - Everything is read at one point in time, so the figures always match the lists below them.
 
 ## Several requests at once

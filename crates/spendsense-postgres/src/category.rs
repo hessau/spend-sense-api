@@ -29,7 +29,11 @@ fn map_error(error: sqlx::Error) -> CategoryError {
     } else if error.as_database_error().is_some_and(|e| {
         matches!(
             e.constraint(),
-            Some("category_type_referenced" | "budget_item_category_kind_fkey")
+            Some(
+                "category_type_referenced"
+                    | "budget_item_category_kind_fkey"
+                    | "budget_template_category_kind_fkey"
+            )
         )
     }) {
         CategoryError::Referenced

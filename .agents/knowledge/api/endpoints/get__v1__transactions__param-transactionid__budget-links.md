@@ -1,8 +1,10 @@
 # GET /v1/transactions/{transactionId}/budget-links
 
-Last verified: 2026-12-28
+Last verified: 2026-12-29
 
-`data` has `unlinked_amount` and `links`. Each link has `id`, `item_id`, `item_name`, the item's `month`, `item_removed` and `amount`. Links to removed items and to earlier months are listed, because they still use the transaction.
+`data` has `unlinked_amount`, `links` and `linkable_items`. Each link has `id`, `item_id`, `item_name`, the item's `month`, `item_removed` and `amount`. Links to removed items and to earlier months are listed, because they still use the transaction.
+
+`linkable_items` are the planned items of the current month that more of the transaction can be linked to: the same type and currency, not linked to it yet, and only while some of it is not linked. Each has `id`, `name`, `month` and `expected_date`.
 
 404 `not_found` means the transaction is missing, deleted or someone else's.
 
