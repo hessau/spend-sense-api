@@ -81,7 +81,7 @@ Each step is its own PR, under 800 changed lines, built on the one before.
 | `POST /v1/budget-items/{itemId}/links` | Link part or all of an existing transaction |
 | `DELETE /v1/budget-links/{linkId}` | Remove a link. Removing it again succeeds |
 | `GET /v1/budget-items/{itemId}/linkable-transactions` | Transactions that fit the item and still have an amount to link, newest first |
-| `GET /v1/transactions/{transactionId}/budget-links` | A transaction's links, the amount not linked yet, and this month's items that it can still be linked to |
+| `GET /v1/transactions/{transactionId}/budget-links` | A transaction's links, the amount not linked yet, and the items that it can still be linked to: this month's, and what last month left unfinished |
 | `GET /v1/budgets/{month}` | Each item gains its status, amounts and links |
 
 Creating uses an `Idempotency-Key`. Requests without `budget_item_id` work as before. In the month's figures, `income_expected` and `remaining_commitments` become what is left, `planned_expenses` stays the full plan, and a new `unpaid_expenses` is what is left of it.

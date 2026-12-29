@@ -9,7 +9,7 @@ Each has `id`, `version`, `type`, `name`, `category_id`, `currency_id`, `amount`
 | `every` | Other fields | Items it adds |
 | --- | --- | --- |
 | `month` | `day` | One in each month |
-| `half_month` | `day` and `second_day` | Two in each month |
+| `half_month` | `day` and `second_day`, which must differ | Two in each month |
 | `year` | `day` and `month`, from 1 to 12 | One in that month |
 
 `second_day` and `month` are null where they do not apply. A shorter month uses its last day.

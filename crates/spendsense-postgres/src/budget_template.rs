@@ -126,7 +126,7 @@ pub(crate) async fn change_from_item(
     after: &ItemFields,
 ) -> Result<(), BudgetError> {
     let saved = saved_template(tx, owner, id).await?;
-    let fields = saved.fields.clone().after_change(before, after);
+    let fields = saved.fields.clone().after_change(before, after)?;
     if fields != saved.fields {
         save_template(tx, id, fields).await?;
     }

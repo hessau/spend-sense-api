@@ -1244,7 +1244,11 @@ impl BudgetStore for Postgres {
         lock_budget(&mut tx, owner).await?;
         let saved = saved_item(&mut tx, owner, item.id).await?;
         if saved.removed {
-            return Ok(());
+            // Removed for its month only: the caller has not seen that, and it still repeats.
+            return match (scope, saved.item.template) {
+                (Scope::FromNowOn, Some(_)) => Err(BudgetRefusal::VersionConflict.into()),
+                _ => Ok(()),
+            };
         }
         let settings = settings(&mut tx, owner, now).await?;
         let current = current(&mut tx, owner, settings.as_ref()).await?;
