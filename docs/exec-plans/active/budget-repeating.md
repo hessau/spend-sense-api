@@ -27,7 +27,7 @@ It builds on [slice 2](budget-payments.md).
 - An added item is included and has no payments. Excluding an item therefore skips one month.
 - Day 31 is the last day of a shorter month, and day 31 again in a longer one. February 29 is February 28 in most years.
 - An edit is for this month only, or from now on. From now on, the template gets only what that edit changed, so an amount that was different for one month is not copied by accident. With twice a month, the other item of the month stays as it is.
-- Another date from now on moves the template's day. With two days, it moves the one nearest to where the item was.
+- Another date from now on moves the template's day. With two days, it moves the one nearest to where the item was, and both must stay different.
 - Whether an item is included is always for this month only.
 - Removing an item from now on also stops its template. Stopping a template on its page keeps the items already planned.
 - A change on the page of templates counts from the next month that is started. A new template can also add its items to the current month.
