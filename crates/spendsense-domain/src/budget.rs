@@ -340,7 +340,26 @@ impl LinkSource {
         &self.amount - links.iter().map(|link| &link.amount).sum::<BigDecimal>()
     }
 
-    /// `links` are the ones the transaction already has. The categories may differ.
+    /// Whether some part of it can be linked to this item. `links` are the ones it already has. The
+    /// categories may differ.
+    pub fn fits(
+        &self,
+        links: &[Link],
+        item_id: i64,
+        item: &PlannedItem,
+    ) -> Result<(), BudgetRefusal> {
+        if (self.kind, self.currency_id) != (Some(item.kind), item.currency_id) {
+            return Err(BudgetRefusal::LinkMismatch);
+        }
+        if links.iter().any(|link| link.item_id == item_id) {
+            return Err(BudgetRefusal::AlreadyLinked);
+        }
+        if self.unlinked(links) <= BigDecimal::zero() {
+            return Err(BudgetRefusal::LinkTooLarge);
+        }
+        Ok(())
+    }
+
     pub fn allow_link(
         &self,
         links: &[Link],
@@ -350,12 +369,7 @@ impl LinkSource {
         if new.amount <= BigDecimal::zero() {
             return Err(BudgetRefusal::LinkNotPositive);
         }
-        if (self.kind, self.currency_id) != (Some(item.kind), item.currency_id) {
-            return Err(BudgetRefusal::LinkMismatch);
-        }
-        if links.iter().any(|link| link.item_id == new.item_id) {
-            return Err(BudgetRefusal::AlreadyLinked);
-        }
+        self.fits(links, new.item_id, item)?;
         if new.amount > self.unlinked(links) {
             return Err(BudgetRefusal::LinkTooLarge);
         }
