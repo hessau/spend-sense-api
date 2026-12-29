@@ -4,7 +4,7 @@ use bigdecimal::BigDecimal;
 use chrono::{DateTime, Utc};
 use spendsense_app::{
     account::{Accounts, CurrencySetup},
-    budget::{AccountRole::*, BudgetError::Refused, BudgetRefusal::*, *},
+    budget::{AccountRole::*, BudgetError::Refused, BudgetRefusal::*, Scope::*, *},
     credit_card::*,
     identity::{CompleteFields, Identity, IdentityStore},
     transaction::*,
@@ -577,11 +577,15 @@ impl Fixture {
         item: SavedItem,
         patch: ItemPatch,
     ) -> Result<SavedItem, BudgetError> {
-        self.db.change_item(user, item, patch, time(JANUARY)).await
+        self.db
+            .change_item(user, item, patch, ThisMonth, time(JANUARY))
+            .await
     }
 
     async fn remove(&self, user: i64, item: SavedItem) -> Result<(), BudgetError> {
-        self.db.remove_item(user, item, time(JANUARY)).await
+        self.db
+            .remove_item(user, item, ThisMonth, time(JANUARY))
+            .await
     }
 }
 
@@ -597,7 +601,6 @@ fn rent(category_id: i64) -> ItemFields {
             amount: 40.into(),
             included: true,
         },
-        repeats_on: None,
     }
 }
 fn amount(value: &str) -> ItemPatch {
@@ -636,7 +639,6 @@ async fn planned_items_change_the_projection_but_never_a_balance(pool: PgPool) {
         amount: Some(700.into()),
         expected_date: Some("2027-01-31".parse().unwrap()),
         included: Some(true),
-        repeats: Some(true),
     };
     let salary = everything.category_id.unwrap();
     let item = f.change(user, item, everything).await.unwrap();
@@ -646,7 +648,7 @@ async fn planned_items_change_the_projection_but_never_a_balance(pool: PgPool) {
     assert_eq!(saved.fields.name, "Salary");
     assert_eq!(saved.fields.category_id, salary);
     assert_eq!(saved.fields.expected_date.to_string(), "2027-01-31");
-    assert_eq!(saved.fields.repeats_on, RepeatDay::from_day(31));
+    assert_eq!(saved.template, None);
     assert_eq!(view.figures()[&2].income_expected, money(700));
     assert_eq!(left().await, money(1_000));
     f.remove(user, item).await.unwrap();
@@ -787,96 +789,252 @@ async fn items_are_only_changed_by_their_user_in_their_month(pool: PgPool) {
     };
     assert_eq!(add("2027-01-01").await, Err(Refused(MonthNotCurrent)));
     assert_eq!(add("2027-02-01").await, Err(Refused(MonthNotStarted)));
-    let late = f.db.change_item(alice, item, amount("1"), february).await;
+    let late =
+        f.db.change_item(alice, item, amount("1"), ThisMonth, february)
+            .await;
     assert_eq!(late, Err(Refused(MonthNotCurrent)));
-    let late = f.db.remove_item(alice, item, february).await;
+    let late = f.db.remove_item(alice, item, ThisMonth, february).await;
     assert_eq!(late, Err(Refused(MonthNotCurrent)));
     assert_eq!(f.view(alice, "2027-01-10").await.items[0].version, 1);
 }
 
+const FEBRUARY: &str = "2027-02-10T18:00:00Z";
+
+/// 40 pesos of the user's own expense category.
+fn template(category_id: i64, name: &str, schedule: Schedule) -> TemplateFields {
+    TemplateFields {
+        name: name.into(),
+        category_id,
+        currency_id: 1,
+        kind: ItemKind::Expense,
+        amount: 40.into(),
+        schedule,
+    }
+}
+
+fn day(day: u8) -> RepeatDay {
+    RepeatDay::from_day(day).unwrap()
+}
+
+impl Fixture {
+    /// Adds a template, and its items to January.
+    async fn repeat(&self, user: i64, fields: TemplateFields) -> SavedItem {
+        let key = fields.name.replace(' ', "-");
+        let january = Some(month("2027-01-01"));
+        let saved = self
+            .db
+            .add_template(user, &key, fields, january, time(JANUARY));
+        saved.await.unwrap()
+    }
+
+    /// Each item's name, date and amount.
+    async fn planned(&self, user: i64, today: &str) -> Vec<String> {
+        let view = self.view(user, today).await;
+        let items = view.items.iter().map(|item| &item.fields);
+        items
+            .chain(&view.repeating)
+            .map(|i| {
+                format!(
+                    "{} {} {}",
+                    i.name,
+                    i.expected_date,
+                    i.planned.amount.normalized()
+                )
+            })
+            .collect()
+    }
+
+    async fn named(&self, user: i64, name: &str) -> BudgetItem {
+        let items = self.view(user, "2027-01-10").await.items;
+        items.into_iter().find(|i| i.fields.name == name).unwrap()
+    }
+}
+
+fn saved(item: &BudgetItem) -> SavedItem {
+    SavedItem {
+        id: item.id,
+        version: item.version,
+    }
+}
+
 #[sqlx::test(migrations = false)]
-async fn a_new_month_starts_with_copies_of_the_repeating_items(pool: PgPool) {
+async fn a_new_month_starts_with_the_items_of_the_templates(pool: PgPool) {
     let f = Fixture::new(pool).await;
     let (user, food) = f.planner("alice").await;
-    let (bob, bobs) = f.planner("bob").await;
-    let monthly = |name: &str, day: &str| ItemFields {
-        name: name.into(),
-        expected_date: day.parse().unwrap(),
-        repeats_on: Some(RepeatDay::of(day.parse().unwrap())),
-        ..rent(food)
-    };
-    let once = f.add(user, "once", rent(food)).await.unwrap();
-    let mut other = monthly("Bob's", "2027-01-10");
-    other.category_id = bobs;
-    f.add(bob, "other", other).await.unwrap();
-    f.add(user, "end", monthly("End", "2027-01-31"))
-        .await
-        .unwrap();
-    let excluded = monthly("Excluded", "2027-01-10");
-    let excluded = f.add(user, "excluded", excluded).await.unwrap();
+    let (bob, _) = f.planner("bob").await;
+    f.add(user, "once", rent(food)).await.unwrap();
+    let twice = Schedule::TwiceMonthly(day(15), day(31));
+    f.repeat(user, template(food, " Twice ", twice)).await;
+    f.repeat(user, template(food, "Monthly", Schedule::Monthly(day(10))))
+        .await;
+    let yearly = |month| Schedule::Yearly(month, day(29));
+    f.repeat(user, template(food, "Yearly", yearly(2))).await;
+    f.repeat(user, template(food, "Other month", yearly(3)))
+        .await;
+    let january = [
+        "Rent 2027-01-05 40",
+        "Monthly 2027-01-10 40",
+        "Twice 2027-01-15 40",
+        "Twice 2027-01-31 40",
+    ];
+    assert_eq!(f.planned(user, "2027-01-10").await, january);
     let exclude = ItemPatch {
         included: Some(false),
         ..Default::default()
     };
-    f.change(user, excluded, exclude).await.unwrap();
-    let removed = monthly("Removed", "2027-01-10");
-    let removed = f.add(user, "removed", removed).await.unwrap();
-    f.remove(user, removed).await.unwrap();
+    let excluded = f.named(user, "Monthly").await;
+    f.change(user, saved(&excluded), exclude).await.unwrap();
 
     // February before it starts: counted and listed, with nothing saved.
+    let february = [
+        "Monthly 2027-02-10 40",
+        "Twice 2027-02-15 40",
+        "Twice 2027-02-28 40",
+        "Yearly 2027-02-28 40",
+    ];
+    assert_eq!(f.planned(user, "2027-02-10").await, february);
     let forecast = f.view(user, "2027-02-10").await;
-    let days = |items: &[ItemFields]| {
-        let days = items.iter().map(|i| (i.name.clone(), i.expected_date));
-        days.map(|(name, day)| format!("{name} {day}"))
-            .collect::<Vec<_>>()
-    };
-    let february = ["Excluded 2027-02-10", "End 2027-02-28"];
-    assert_eq!(days(&forecast.repeating), february);
     assert!(forecast.items.is_empty());
-    assert_eq!(forecast.figures()[&1].projected_money_left(), money(920));
-
-    let start = async |key, first_day, now| {
-        let start = StartMonth::Current(month(first_day));
-        f.start(user, key, start, &[], now).await
+    assert_eq!(forecast.figures()[&1].projected_money_left(), money(840));
+    let start = async || {
+        let start = StartMonth::Current(month("2027-02-01"));
+        f.start(user, "feb", start, &[], FEBRUARY).await
     };
-    let now = "2027-02-10T18:00:00Z";
-    let first = start("feb", "2027-02-01", now).await;
-    assert_eq!(start("feb", "2027-02-01", now).await, first);
+    let first = start().await;
+    assert_eq!(start().await, first);
+    assert_eq!(f.planned(user, "2027-02-10").await, february);
     let view = f.view(user, "2027-02-10").await;
-    let fields: Vec<_> = view.items.iter().map(|i| i.fields.clone()).collect();
-    assert_eq!(days(&fields), february);
     assert!(view.repeating.is_empty());
     assert_eq!(view.figures(), forecast.figures());
-    assert!(view.items.iter().all(|i| i.id > once.id && i.version == 1));
+    assert!(view.items.iter().all(|i| i.template.is_some()));
+    // Months that were never started change nothing, and other users get nothing.
+    let march_2028 = f.planned(user, "2028-03-10").await;
+    assert_eq!(march_2028[2], "Other month 2028-03-29 40");
+    assert_eq!(f.planned(user, "2027-01-10").await, january);
+    assert!(f.planned(bob, "2027-02-10").await.is_empty());
+}
 
-    // Another amount keeps day 31, and May copies from February: the months between were not started.
-    let end = SavedItem {
-        id: view.items[1].id,
-        version: 1,
+#[sqlx::test(migrations = false)]
+async fn an_item_changes_for_its_month_or_from_now_on(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let (user, food) = f.planner("alice").await;
+    f.repeat(user, template(food, "Rent", Schedule::Monthly(day(31))))
+        .await;
+    let from_now_on = |item, patch| {
+        f.db.change_item(user, item, patch, FromNowOn, time(JANUARY))
     };
-    let change = f.db.change_item(user, end, amount("55"), time(now)).await;
-    change.unwrap();
-    let may = f.view(user, "2027-05-10").await;
-    assert_eq!(
-        days(&may.repeating),
-        ["Excluded 2027-05-10", "End 2027-05-31"]
-    );
-    assert_eq!(may.repeating[1].planned.amount, money(55));
-    let stopped = SavedItem {
-        id: view.items[0].id,
-        version: 1,
-    };
-    let stop = ItemPatch {
-        repeats: Some(false),
+    let item = saved(&f.named(user, "Rent").await);
+    let item = f.change(user, item, amount("55")).await.unwrap();
+    let february = async || f.planned(user, "2027-02-10").await;
+    assert_eq!(february().await, ["Rent 2027-02-28 40"]);
+    // The amount was only for January, so another name does not carry it on.
+    let rename = ItemPatch {
+        name: Some(" Flat ".into()),
+        amount: Some(55.into()),
         ..Default::default()
     };
-    let change = f.db.change_item(user, stopped, stop, time(now)).await;
-    change.unwrap();
-    let may = f.view(user, "2027-05-10").await;
-    assert_eq!(days(&may.repeating), ["End 2027-05-31"]);
-    // Months already planned stay as they were.
-    let january = f.view(user, "2027-01-10").await;
-    assert_eq!(january.items.len(), 3);
+    let item = from_now_on(item, rename).await.unwrap();
+    assert_eq!(february().await, ["Flat 2027-02-28 40"]);
+    let everything = ItemPatch {
+        kind: Some(ItemKind::Income),
+        category_id: Some(f.category(user, "income").await),
+        currency_id: Some(2),
+        amount: Some(60.into()),
+        expected_date: Some("2027-01-20".parse().unwrap()),
+        ..Default::default()
+    };
+    let item = from_now_on(item, everything).await.unwrap();
+    assert_eq!(february().await, ["Flat 2027-02-20 60"]);
+    let next = &f.view(user, "2027-02-10").await.repeating[0].planned;
+    assert_eq!((next.kind, next.currency_id), (ItemKind::Income, 2));
+
+    // Removed for January only, and then from now on.
+    f.remove(user, item).await.unwrap();
+    assert_eq!(february().await.len(), 1);
+    f.repeat(user, template(food, "Gym", Schedule::Monthly(day(1))))
+        .await;
+    let gym = saved(&f.named(user, "Gym").await);
+    let remove = || f.db.remove_item(user, gym, FromNowOn, time(JANUARY));
+    remove().await.unwrap();
+    remove().await.unwrap();
+    assert_eq!(february().await, ["Flat 2027-02-20 60"]);
+
+    let once = f.add(user, "once", rent(food)).await.unwrap();
+    let refused = from_now_on(once, amount("1")).await;
+    assert_eq!(refused, Err(Refused(DoesNotRepeat)));
+    let refused = f.db.remove_item(user, once, FromNowOn, time(JANUARY)).await;
+    assert_eq!(refused, Err(Refused(DoesNotRepeat)));
+}
+
+#[sqlx::test(migrations = false)]
+async fn templates_change_only_the_months_to_come(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let (user, food) = f.planner("alice").await;
+    let (bob, his) = f.planner("bob").await;
+    let monthly = |name| template(food, name, Schedule::Monthly(day(5)));
+    let first = f.repeat(user, monthly("Rent")).await;
+    assert_eq!(f.repeat(user, monthly("Rent")).await, first);
+    let add = async |key, fields, first_day| {
+        let month = Some(month(first_day));
+        f.db.add_template(user, key, fields, month, time(JANUARY))
+            .await
+    };
+    let other = add("Rent", monthly("Other"), "2027-01-01").await;
+    assert_eq!(other, Err(BudgetError::IdempotencyConflict));
+    let late = add("late", monthly("Late"), "2027-02-01").await;
+    assert_eq!(late, Err(Refused(MonthNotCurrent)));
+    let foreign = add(
+        "x",
+        template(his, "X", Schedule::Monthly(day(1))),
+        "2027-01-01",
+    );
+    assert_eq!(foreign.await, Err(Refused(CategoryUnavailable)));
+    let mut decimals = monthly("X");
+    decimals.amount = "1.005".parse().unwrap();
+    let decimals = add("x", decimals, "2027-01-01").await;
+    assert_eq!(decimals, Err(BudgetError::InvalidInput));
+
+    // Without a month, it only comes with the next one.
+    let later =
+        f.db.add_template(user, "b", monthly("Later"), None, time(JANUARY));
+    let later = later.await.unwrap();
+    assert_eq!(f.planned(user, "2027-01-10").await, ["Rent 2027-01-05 40"]);
+    let names: Vec<_> = f.db.templates(user).await.unwrap();
+    let names: Vec<_> = names.into_iter().map(|t| t.fields.name).collect();
+    assert_eq!(names, ["Later", "Rent"]);
+    assert!(f.db.templates(bob).await.unwrap().is_empty());
+
+    let mut raised = template(food, "Rent", Schedule::TwiceMonthly(day(1), day(2)));
+    raised.amount = 45.into();
+    let changed = f.db.change_template(user, first, raised.clone()).await;
+    let changed = changed.unwrap();
+    assert_eq!(changed.version, 2);
+    assert_eq!(f.planned(user, "2027-01-10").await, ["Rent 2027-01-05 40"]);
+    let february = [
+        "Rent 2027-02-01 45",
+        "Rent 2027-02-02 45",
+        "Later 2027-02-05 40",
+    ];
+    assert_eq!(f.planned(user, "2027-02-10").await, february);
+    let stale = f.db.change_template(user, first, raised.clone()).await;
+    assert_eq!(stale, Err(Refused(VersionConflict)));
+    let foreign = f.db.change_template(bob, changed, raised.clone()).await;
+    assert_eq!(foreign, Err(Refused(TemplateNotFound)));
+    let foreign = f.db.remove_template(bob, changed).await;
+    assert_eq!(foreign, Err(Refused(TemplateNotFound)));
+
+    let stale = f.db.remove_template(user, first).await;
+    assert_eq!(stale, Err(Refused(VersionConflict)));
+    f.db.remove_template(user, changed).await.unwrap();
+    // The answer may have been lost, so the same request succeeds again.
+    f.db.remove_template(user, changed).await.unwrap();
+    let gone = f.db.change_template(user, changed, raised).await;
+    assert_eq!(gone, Err(Refused(TemplateNotFound)));
+    f.db.remove_template(user, later).await.unwrap();
+    assert!(f.planned(user, "2027-02-10").await.is_empty());
+    // January keeps its item, which no longer repeats.
+    let item = f.named(user, "Rent").await;
+    assert_eq!(item.template, None);
 }
 
 #[sqlx::test(migrations = false)]
@@ -893,14 +1051,21 @@ async fn the_outlook_counts_repeating_items_and_each_installment_once(pool: PgPo
     let january = started.await.unwrap().month;
     // The open bill closes on January 20 and is due on February 9; the others a month apart.
     f.spend(user, card, 2, 3_000, Some(3)).await;
-    let mut salary = rent(f.category(user, "income").await);
-    salary.planned.kind = ItemKind::Income;
-    salary.planned.currency_id = 2;
-    salary.expected_date = "2025-01-31".parse().unwrap();
-    salary.repeats_on = RepeatDay::from_day(31);
+    let income = f.category(user, "income").await;
+    let twice = Schedule::TwiceMonthly(day(15), day(31));
+    let mut salary = template(income, "Salary", twice);
+    (salary.kind, salary.currency_id, salary.amount) = (ItemKind::Income, 2, 20.into());
+    let mut bonus = template(income, "Bonus", Schedule::Yearly(5, day(1)));
+    (bonus.kind, bonus.currency_id, bonus.amount) = (ItemKind::Income, 2, 7.into());
+    f.db.add_template(user, "bonus", bonus, None, now)
+        .await
+        .unwrap();
+    f.db.add_template(user, "salary", salary, Some(january), now)
+        .await
+        .unwrap();
     // Excluding this month's skips one month only.
-    salary.planned.included = false;
-    f.db.add_item(user, "salary", january, salary, now)
+    sqlx::query("UPDATE budget_item SET included=false")
+        .execute(&f.pool)
         .await
         .unwrap();
     let rows = f.saved_rows().await;
@@ -922,19 +1087,38 @@ async fn the_outlook_counts_repeating_items_and_each_installment_once(pool: PgPo
             month("2025-02-01", 1_000, 4_040),
             month("2025-03-01", 1_000, 3_080),
             month("2025-04-01", 1_000, 2_120),
-            month("2025-05-01", 0, 2_160)
+            month("2025-05-01", 0, 2_167)
         ]
     );
     // 900 now and in the next month, on top of what is already planned.
     let plan = PurchasePlan {
         currency_id: 2,
         amount: money(1_800),
-        first_payment: january,
+        paid_with: PaidWith::Money(january),
         payment_count: 2,
     };
-    let preview = preview_purchase(f.db.as_ref(), user, plan, now)
-        .await
-        .unwrap();
+    let preview = async |plan| preview_purchase(f.db.as_ref(), user, plan, now).await;
+    let with_card = |account_id| PurchasePlan {
+        paid_with: PaidWith::CreditCard {
+            account_id,
+            bought: "2025-01-16".parse().unwrap(),
+        },
+        amount: money(18_000),
+        ..plan.clone()
+    };
+    let on_card = preview(with_card(card)).await.unwrap();
+    let payments: Vec<_> = on_card.months.iter().map(|m| m.payment.clone()).collect();
+    assert_eq!(payments[..4], [0, 9_000, 9_000, 0].map(money));
+    // 3,000 of the limit of 20,000 are used.
+    let (used, impact) = on_card.card.unwrap();
+    assert_eq!((used.name.as_str(), used.balance), ("Card", money(-3_000)));
+    assert_eq!(impact.projected_over_limit_amount, Some(money(1_000)));
+    let bob = f.user("bob").await;
+    for foreign in [bank, f.card(bob).await] {
+        let refused = preview(with_card(foreign)).await;
+        assert_eq!(refused.unwrap_err(), Refused(AccountNotFound));
+    }
+    let preview = preview(plan).await.unwrap();
     let left: Vec<_> = preview.months.iter().map(|m| m.left_with.clone()).collect();
     assert_eq!(left[..3], [4_100, 2_240, 1_280].map(money));
     assert_eq!((preview.currency_code.as_str(), left.len()), ("MXN", 7));

@@ -187,6 +187,22 @@ pub fn build_schedule(
         .collect()
 }
 
+/// When each part of a purchase that is not made yet would be due. The first part is in the next bill
+/// to close, as when a purchase in installments does not choose another one.
+pub fn payments_due(
+    settings: &CardSettings,
+    bought: NaiveDate,
+    count: u16,
+) -> Result<Vec<NaiveDate>, CardError> {
+    let bill = |date| BillingPeriod::containing(date, settings.closing_day, &settings.due_rule);
+    let first = bill(bought)?.closing_date;
+    let due = (0..count).map(|index| {
+        let billed = monthly_date(first, index.into())?;
+        Ok(bill(billed)?.due_date)
+    });
+    due.collect()
+}
+
 #[derive(Clone, Debug)]
 pub struct SettingsChange {
     pub expected_version: i64,
@@ -746,6 +762,32 @@ mod tests {
         assert_eq!(rows[0].scheduled_billing_date, date("2026-11-20"));
         assert_eq!(rows[11].scheduled_billing_date, date("2027-10-20"));
         assert_eq!(rows[11].installment_number, 12);
+    }
+
+    #[test]
+    fn a_planned_purchase_is_due_as_its_installments_would_be() {
+        for (closing_day, bought) in [(20, "2027-01-20"), (20, "2027-01-21"), (31, "2027-02-10")] {
+            let settings = CardSettings {
+                closing_day,
+                ..settings()
+            };
+            let bill = |date| {
+                BillingPeriod::containing(date, settings.closing_day, &settings.due_rule).unwrap()
+            };
+            let input = PlanInput {
+                installment_count: 14,
+                first_billing_date: None,
+                expected_settings_version: 1,
+            };
+            let bought = date(bought);
+            let total = money("1400");
+            let rows = build_schedule(&total, 2, &input, &settings, bought, &bill(bought)).unwrap();
+            let expected: Vec<_> = rows
+                .iter()
+                .map(|row| bill(row.scheduled_billing_date).due_date)
+                .collect();
+            assert_eq!(payments_due(&settings, bought, 14).unwrap(), expected);
+        }
     }
 
     #[test]
