@@ -920,8 +920,14 @@ impl BudgetStore for Postgres {
     async fn outlook(&self, owner: i64, now: DateTime<Utc>) -> Result<Outlook, BudgetError> {
         let mut tx = snapshot(self).await?;
         let settings = settings(&mut tx, owner, now).await?;
-        let month = settings.as_ref().map(|settings| settings.current_month);
-        let month = month.ok_or(BudgetRefusal::SetupRequired)?;
+        let Some(BudgetSettings {
+            today,
+            current_month: month,
+            ..
+        }) = settings
+        else {
+            return Err(BudgetRefusal::SetupRequired.into());
+        };
         let current = read_month(&mut tx, owner, settings, month).await?;
         let templates = live_templates(&mut tx, owner).await?;
         let mut cards = Vec::with_capacity(current.cards.len());
@@ -939,10 +945,53 @@ impl BudgetStore for Postgres {
             cards.push(bills);
         }
         Ok(Outlook {
+            today,
             current,
             templates: templates.into_iter().map(|t| t.fields).collect(),
             cards,
         })
+    }
+
+    async fn purchase_card(
+        &self,
+        owner: i64,
+        account_id: i64,
+    ) -> Result<PurchaseCard, BudgetError> {
+        let mut tx = snapshot(self).await?;
+        let row: Option<(String, i64)> = sqlx::query_as(
+            "SELECT a.name,ac.currency_id FROM credit_card_settings cc
+             JOIN account a ON a.id=cc.account_id JOIN person p ON p.id=a.person_id
+             JOIN account_currency ac ON ac.account_id=a.id AND ac.deleted_at IS NULL
+             WHERE a.id=$2 AND p.user_id=$1 AND p.deleted_at IS NULL AND a.deleted_at IS NULL
+             AND a.status='active' AND p.status='active' AND p.is_self AND ac.status='active'",
+        )
+        .bind(owner)
+        .bind(account_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(storage)?;
+        let (name, currency_id) = row.ok_or(BudgetRefusal::AccountNotFound)?;
+        let settings = credit_card::read_settings(&mut tx, owner, account_id);
+        let settings = settings.await.map_err(storage)?;
+        let balance = credit_card::card_balance(&mut tx, account_id, currency_id);
+        Ok(PurchaseCard {
+            account_id,
+            name,
+            currency_id,
+            settings,
+            balance: balance.await.map_err(storage)?,
+        })
+    }
+
+    async fn currency_places(&self, currency_id: i64) -> Result<i16, BudgetError> {
+        let places: Option<i16> = sqlx::query_scalar(
+            "SELECT decimal_places FROM currency WHERE id=$1 AND deleted_at IS NULL",
+        )
+        .bind(currency_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(storage)?;
+        places.ok_or(BudgetError::InvalidInput)
     }
 
     async fn past_months(

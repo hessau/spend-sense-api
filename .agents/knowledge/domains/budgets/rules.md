@@ -72,6 +72,13 @@ Last verified: 2026-12-29
 - A card purchase recorded after a closing date is in no bill until the user closes that bill, so it is missing from every month. Money in an account without a role is missing too, which includes every account when the month before was not started. The outlook says when either is the case.
 - The outlook leaves out later card purchases, one-time items and unfinished items. The reserve stays as it is today. Nothing is saved.
 
+## Planning a purchase
+
+- A preview takes a price, 1 to 24 monthly payments and how they are paid. With cash or a debit card, the first one is this month or one of the next 24. With a credit card, the purchase is made from today to 24 months from now, and each payment is in the month its bill is due, by the card's closing and due dates. The first is in the next bill to close. The price is divided as card installments are. There is no interest.
+- Each month's money left goes down by every payment up to that month. The current month comes from its budget and the others from the outlook.
+- The health of a purchase is that of its worst month. The same is given without the purchase, so an existing problem is not blamed on it.
+- With a credit card, it warns when the whole price passes the credit limit with today's balance. A purchase of a later month is compared with today's balance too. Nothing is saved.
+
 ## Earlier months
 
 - Any started month before the current one shows its items and totals: planned, and paid or received. Excluded items are listed and count in no total. Reading does not show balances or spending that was not planned.

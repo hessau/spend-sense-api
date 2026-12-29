@@ -104,4 +104,4 @@ The owner asked for this plan to be written and built without waiting, and audit
 
 ## Outcomes & Retrospective
 
-To fill in when finished.
+Built as planned. An independent review found that the page did not say that removing a repeating item ends it; it does now. Browser tests passed at both sizes with a stand-in sign-in. Not tried with a real sign-in or real data.
