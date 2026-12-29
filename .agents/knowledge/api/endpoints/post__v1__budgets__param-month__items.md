@@ -1,8 +1,8 @@
 # POST /v1/budgets/{month}/items
 
-Last verified: 2026-12-27
+Last verified: 2026-12-29
 
-Adds planned income or an expense to the current month. No balance changes. Needs one `Idempotency-Key`.
+Adds planned income or an expense to the current month, once. For something that repeats, [add a template](post__v1__budget-templates.md). No balance changes. Needs one `Idempotency-Key`.
 
 | Field | Contents |
 | --- | --- |
