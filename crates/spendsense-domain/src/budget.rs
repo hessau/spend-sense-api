@@ -1212,7 +1212,7 @@ mod tests {
     }
 
     #[test]
-    fn a_purchase_starts_within_a_year() {
+    fn a_purchase_starts_within_24_months() {
         let months =
             |first, payments: &[&str]| purchase(first, payments).months_until_paid(january());
         assert_eq!(months("2027-01-31", &["1"]), 0);
