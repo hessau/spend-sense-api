@@ -961,6 +961,18 @@ async fn an_item_changes_for_its_month_or_from_now_on(pool: PgPool) {
     remove().await.unwrap();
     assert_eq!(february().await, ["Flat 2027-02-20 60"]);
 
+    // Two items on the same day are not twice a month, but this month can have them.
+    let twice = Schedule::TwiceMonthly(day(5), day(25));
+    f.repeat(user, template(food, "Twice", twice)).await;
+    let first = saved(&f.named(user, "Twice").await);
+    let same_day = || ItemPatch {
+        expected_date: Some("2027-01-25".parse().unwrap()),
+        ..Default::default()
+    };
+    let refused = from_now_on(first, same_day()).await;
+    assert_eq!(refused, Err(BudgetError::InvalidInput));
+    f.change(user, first, same_day()).await.unwrap();
+
     let once = f.add(user, "once", rent(food)).await.unwrap();
     let refused = from_now_on(once, amount("1")).await;
     assert_eq!(refused, Err(Refused(DoesNotRepeat)));
@@ -1024,6 +1036,18 @@ async fn templates_change_only_the_months_to_come(pool: PgPool) {
     assert_eq!(foreign, Err(Refused(TemplateNotFound)));
     let foreign = f.db.remove_template(bob, changed).await;
     assert_eq!(foreign, Err(Refused(TemplateNotFound)));
+
+    // A category that is no longer active stays, but nothing new gets it.
+    sqlx::query("UPDATE category SET status='inactive' WHERE user_id=$1")
+        .bind(user)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let changed = f.db.change_template(user, changed, raised.clone()).await;
+    let changed = changed.unwrap();
+    assert_eq!(f.planned(user, "2027-02-10").await, february);
+    let refused = add("old", monthly("X"), "2027-01-01").await;
+    assert_eq!(refused, Err(Refused(CategoryUnavailable)));
 
     let stale = f.db.remove_template(user, first).await;
     assert_eq!(stale, Err(Refused(VersionConflict)));

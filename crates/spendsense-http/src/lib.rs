@@ -1,4 +1,5 @@
 mod budget;
+mod budget_template;
 mod credit_card;
 mod dashboard;
 mod transaction;
