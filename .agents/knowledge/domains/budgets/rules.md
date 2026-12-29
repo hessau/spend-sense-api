@@ -1,6 +1,6 @@
 # Budget rules
 
-Last verified: 2026-12-28
+Last verified: 2026-12-29
 
 ## The current month
 
@@ -8,7 +8,7 @@ Last verified: 2026-12-28
 - Only the current month can be started, changed or read.
 - **Setup** saves the time zone and starts the current month, together or not at all. It happens once; the time zone cannot be changed afterwards yet.
 - **Starting a later month** copies the roles of the month right before it. Choices sent with the request replace or complete them. If the previous month was never started, there are no roles to copy.
-- It also copies the repeating items of the last month that was started, however long ago.
+- It also adds the items of every template that falls in the month.
 
 ## Account roles
 
@@ -24,14 +24,23 @@ Last verified: 2026-12-28
 - The category must be active, of the item's type, and shared or the user's own. A change may keep a category that has become inactive. Transactions use the same check.
 - The currency is any the API supports, also one the user has no account in. The amount is above zero, with no more decimals than the currency has.
 - An item has its own version. Changing or removing it needs that version, and changing it does not affect the month's.
-- An item can repeat. The copy a new month gets is a new item on the same day, included and with no links, also when the original was excluded or paid. Day 31 becomes the last day of a shorter month and returns afterwards; only choosing another date changes the day. The copy repeats too, and may keep an inactive category. Removed items are not copied.
 - Removing an item keeps its row. Removing it again succeeds; changing it answers "not found".
+
+## What repeats
+
+- A template repeats every month, twice a month or every year. Twice a month is one template that adds two items. Day 31 is the last day of a shorter month.
+- An added item is included and has no links. Excluding or removing it changes only its month, unless the removal is from now on.
+- An item can change for its month only, or from now on. From now on, its template gets only what that change really changed. The type goes with the category, and the amount with the currency. Another date moves the template's day; with two days, the one nearest to where the item was.
+- With twice a month, the other item of the month stays as it is.
+- A change to a template itself counts from the next month that is started. Stopping it keeps its items, which then no longer repeat.
+- A template may keep a category that became inactive. Months that were never started do not matter.
 
 ## Carrying over
 
 - An item is unfinished when it is included, not removed, and still has something to pay or receive. A started month lists what the last started month left unfinished; those items count in none of its figures.
-- Carrying one over moves the same item to the current month, with its plan and links. It is expected today, and it stops repeating, because the month already got its own copy.
-- The month it left keeps the name, category, currency, date and planned amount it had. A link belongs to the month the item was in when the link was made. An item can move again later.
+- Carrying one over moves the same item to the current month, with its plan and links. It is expected today, and it leaves its template, because the month already got its own item. Several move together: all or none.
+- The month it left keeps the name, category, currency, date and planned amount it had. An item can move again later.
+- A payment of a carried item counts in the month of the payment's own date, in the user's time zone. If the item was not in that month, it counts in the nearest one before it, or in the first.
 - Only an unfinished item of an earlier month can move, from its current version, once the current month has started.
 
 ## Links
@@ -52,13 +61,13 @@ Last verified: 2026-12-28
 - Balances are the current ones, counted as on the dashboard: active accounts and active currencies only.
 - **Card payments due** counts closed bills that are not fully paid and the open bill, when due this month or earlier. Payments not assigned to a bill are taken off, never below zero. Inactive cards count, because their bills must still be paid; closed cards do not.
 - A bill can be past its closing date and still open. The next bill does not exist until the user closes it, so newer purchases are missing from what is due. `closing_pending` marks this.
-- Before the month starts, the same view is a forecast: last month's roles, no items, no version. It lists and counts the repeating items that starting will add. Reading never saves anything.
+- Before the month starts, the same view is a forecast: last month's roles, no items, no version. It lists and counts what the templates will add. Reading never saves anything.
 - Everything is read at one point in time, so the figures always match the lists below them.
 
 ## Health and the months ahead
 
 - A currency is covered when its projected money left is zero or more, needs the reserve when only the reserve makes it so, and is short otherwise.
-- The outlook starts from the current month's projected money left. Each later month adds repeating income and takes off repeating expenses and card payments. An item repeats there also when this month's is excluded.
+- The outlook starts from the current month's projected money left. Each later month adds repeating income and takes off repeating expenses and card payments. Each template counts in the months it falls in, also when this month's item is excluded.
 - Card payments of a later month are the bills due by its end, less what earlier months already counted. Installments not billed yet are placed in the bill their date falls in, unless that bill exists, because its estimate has them.
 - A card purchase recorded after a closing date is in no bill until the user closes that bill, so it is missing from every month. Money in an account without a role is missing too, which includes every account when the month before was not started. The outlook says when either is the case.
 - The outlook leaves out later card purchases, one-time items and unfinished items. The reserve stays as it is today. Nothing is saved.
