@@ -13,6 +13,7 @@ Rust API with PostgreSQL for a personal finance app. The frontend is a separate 
 | [README](README.md) | Setup, configuration and the API contract |
 | [How to write a plan](docs/PLANS.md) | When a plan is needed and what goes in it |
 | [Plans](docs/exec-plans/) | `active/` for work in progress, `completed/` for finished work |
+| [Budget backlog](docs/backlog/budget.md) | Budget features agreed for later, with no plan yet |
 | [Knowledge index](.agents/knowledge/INDEX.md) | Verified facts about how the API behaves |
 
 `.agents/plans/` holds older plans, for reference only. If `.agents/skills/` has planning or implementation instructions, `docs/PLANS.md` replaces them: do not write every code edit into a plan before building.
