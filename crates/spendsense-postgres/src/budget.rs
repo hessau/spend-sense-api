@@ -1,9 +1,15 @@
-use crate::{Postgres, credit_card, dashboard::active_balances, transaction::can_use_category};
+use crate::{
+    Postgres, credit_card,
+    dashboard::active_balances,
+    transaction::{OWNED, can_use_category},
+};
 use async_trait::async_trait;
 use bigdecimal::BigDecimal;
 use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::{Value, json};
-use spendsense_app::{budget::*, reference_data::is_available_timezone};
+use spendsense_app::{
+    budget::*, reference_data::is_available_timezone, transaction::validate_amount,
+};
 use sqlx::{Postgres as Pg, Transaction as Tx};
 use std::collections::BTreeMap;
 
@@ -220,7 +226,7 @@ type ItemRow = (
 const ITEM_FIELDS: &str =
     "i.id,i.version,i.name,i.category_id,i.expected_date,i.currency_id,i.kind,i.amount,i.included";
 
-fn budget_item(r: ItemRow) -> Result<BudgetItem, BudgetError> {
+fn budget_item(r: ItemRow, links: Vec<ItemLink>) -> Result<BudgetItem, BudgetError> {
     Ok(BudgetItem {
         id: r.0,
         version: r.1,
@@ -235,7 +241,38 @@ fn budget_item(r: ItemRow) -> Result<BudgetItem, BudgetError> {
                 included: r.8,
             },
         },
+        links,
     })
+}
+
+/// The links of these items, by item ID.
+async fn links_by_item(
+    tx: &mut Tx<'_, Pg>,
+    items: &[i64],
+) -> Result<BTreeMap<i64, Vec<ItemLink>>, BudgetError> {
+    type Row = (i64, i64, i64, String, DateTime<Utc>, BigDecimal, bool);
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT l.budget_item_id,l.id,ft.id,ft.description,ft.transaction_date,l.amount,t.category='credit'
+         FROM budget_link l JOIN financial_transaction ft ON ft.id=l.transaction_id
+         JOIN account a ON a.id=ft.account_id JOIN account_type t ON t.id=a.account_type_id
+         WHERE l.budget_item_id=ANY($1) AND l.removed_at IS NULL ORDER BY ft.transaction_date,l.id",
+    )
+    .bind(items)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(storage)?;
+    let mut links: BTreeMap<i64, Vec<ItemLink>> = BTreeMap::new();
+    for (item, id, transaction_id, description, transaction_date, amount, on_card) in rows {
+        links.entry(item).or_default().push(ItemLink {
+            id,
+            transaction_id,
+            description,
+            transaction_date,
+            amount,
+            on_card,
+        });
+    }
+    Ok(links)
 }
 
 async fn items(
@@ -252,7 +289,14 @@ async fn items(
     .fetch_all(&mut **tx)
     .await
     .map_err(storage)?;
-    rows.into_iter().map(budget_item).collect()
+    let ids: Vec<_> = rows.iter().map(|row| row.0).collect();
+    let mut links = links_by_item(tx, &ids).await?;
+    rows.into_iter()
+        .map(|row| {
+            let links = links.remove(&row.0).unwrap_or_default();
+            budget_item(row, links)
+        })
+        .collect()
 }
 
 struct ItemInMonth {
@@ -278,11 +322,88 @@ async fn saved_item(tx: &mut Tx<'_, Pg>, owner: i64, id: i64) -> Result<ItemInMo
         .fetch_one(&mut **tx)
         .await
         .map_err(storage)?;
+    let links = links_by_item(tx, &[id]).await?.remove(&id);
     Ok(ItemInMonth {
-        item: budget_item(row)?,
+        item: budget_item(row, links.unwrap_or_default())?,
         month: BudgetMonth::containing(month).ok_or(BudgetError::Storage)?,
         removed,
     })
+}
+
+/// An item that can still change: in the current month and not removed.
+async fn current_item(
+    tx: &mut Tx<'_, Pg>,
+    owner: i64,
+    id: i64,
+    now: DateTime<Utc>,
+) -> Result<(CurrentMonth, BudgetItem), BudgetError> {
+    let settings = settings(tx, owner, now).await?;
+    let current = current(tx, owner, settings.as_ref()).await?;
+    let saved = saved_item(tx, owner, id).await?;
+    if saved.removed {
+        return Err(BudgetRefusal::ItemNotFound.into());
+    }
+    Ok((require_current(current, saved.month)?, saved.item))
+}
+
+/// A transaction's own part in the link rules, and the links it has.
+async fn link_source(
+    tx: &mut Tx<'_, Pg>,
+    owner: i64,
+    transaction_id: i64,
+) -> Result<(LinkSource, Vec<Link>), BudgetError> {
+    let row: Option<(String, i64, BigDecimal)> = sqlx::query_as(&format!(
+        "SELECT ft.type,ft.currency_id,ft.amount {OWNED} AND ft.id=$2 AND ft.deleted_at IS NULL"
+    ))
+    .bind(owner)
+    .bind(transaction_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(storage)?;
+    let (kind, currency_id, amount) = row.ok_or(BudgetRefusal::TransactionNotFound)?;
+    let source = LinkSource {
+        kind: ItemKind::parse(&kind),
+        currency_id,
+        amount,
+    };
+    let links: Vec<(i64, BigDecimal)> = sqlx::query_as(
+        "SELECT budget_item_id,amount FROM budget_link WHERE transaction_id=$1 AND removed_at IS NULL",
+    )
+    .bind(transaction_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(storage)?;
+    let links = links.into_iter();
+    let links = links.map(|(item_id, amount)| Link { item_id, amount });
+    Ok((source, links.collect()))
+}
+
+/// The caller must hold the budget lock.
+async fn insert_link(
+    tx: &mut Tx<'_, Pg>,
+    owner: i64,
+    transaction_id: i64,
+    link: &Link,
+    now: DateTime<Utc>,
+) -> Result<i64, BudgetError> {
+    let (_, item) = current_item(tx, owner, link.item_id, now).await?;
+    let (source, links) = link_source(tx, owner, transaction_id).await?;
+    source.allow_link(&links, link, &item.fields.planned)?;
+    let places: i16 = sqlx::query_scalar("SELECT decimal_places FROM currency WHERE id=$1")
+        .bind(source.currency_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(storage)?;
+    validate_amount(&link.amount, places).map_err(|_| BudgetError::InvalidInput)?;
+    sqlx::query_scalar(
+        "INSERT INTO budget_link(transaction_id,budget_item_id,amount) VALUES($1,$2,$3) RETURNING id",
+    )
+    .bind(transaction_id)
+    .bind(link.item_id)
+    .bind(&link.amount)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(storage)
 }
 
 /// Checks what depends on the category and the currency. `before` is the item being changed.
@@ -597,17 +718,12 @@ impl BudgetStore for Postgres {
     ) -> Result<SavedItem, BudgetError> {
         let mut tx = self.pool.begin().await.map_err(storage)?;
         lock_budget(&mut tx, owner).await?;
-        let settings = settings(&mut tx, owner, now).await?;
-        let current = current(&mut tx, owner, settings.as_ref()).await?;
-        let saved = saved_item(&mut tx, owner, item.id).await?;
-        if saved.removed {
-            return Err(BudgetRefusal::ItemNotFound.into());
-        }
-        let current = require_current(current, saved.month)?;
-        let saved = saved.item;
+        let (current, saved) = current_item(&mut tx, owner, item.id, now).await?;
         require_version(saved.version, item.version)?;
         let before = (saved.fields.category_id, saved.fields.planned.kind);
+        let planned = saved.fields.planned.clone();
         let fields = patch.apply_to(saved.fields);
+        planned.allow_change(&fields.planned, !saved.links.is_empty())?;
         current.allow_item(fields.expected_date)?;
         let fields = checked_item(&mut tx, owner, fields, Some(before)).await?;
         let version = sqlx::query_scalar(
@@ -655,6 +771,48 @@ impl BudgetStore for Postgres {
         .execute(&mut *tx)
         .await
         .map_err(storage)?;
+        tx.commit().await.map_err(storage)
+    }
+
+    async fn add_link(
+        &self,
+        owner: i64,
+        key: &str,
+        transaction_id: i64,
+        link: Link,
+        now: DateTime<Utc>,
+    ) -> Result<i64, BudgetError> {
+        let mut tx = self.pool.begin().await.map_err(storage)?;
+        lock_budget(&mut tx, owner).await?;
+        let request = json!({
+            "transaction_id": transaction_id, "item_id": link.item_id,
+            "amount": link.amount.normalized().to_plain_string(),
+        });
+        if let Some(first) = replay(&mut tx, owner, "link", key, &request).await? {
+            return first["id"].as_i64().ok_or(BudgetError::Storage);
+        }
+        let id = insert_link(&mut tx, owner, transaction_id, &link, now).await?;
+        save_receipt(&mut tx, owner, "link", key, request, json!({"id": id})).await?;
+        tx.commit().await.map_err(storage)?;
+        Ok(id)
+    }
+
+    async fn remove_link(&self, owner: i64, link_id: i64) -> Result<(), BudgetError> {
+        let mut tx = self.pool.begin().await.map_err(storage)?;
+        lock_budget(&mut tx, owner).await?;
+        let found = sqlx::query(
+            "UPDATE budget_link l SET removed_at=COALESCE(l.removed_at,now()),updated_at=now()
+             FROM budget_item i JOIN budget_month m ON m.id=i.budget_month_id
+             WHERE i.id=l.budget_item_id AND l.id=$1 AND m.user_id=$2",
+        )
+        .bind(link_id)
+        .bind(owner)
+        .execute(&mut *tx)
+        .await
+        .map_err(storage)?;
+        if found.rows_affected() == 0 {
+            return Err(BudgetRefusal::LinkNotFound.into());
+        }
         tx.commit().await.map_err(storage)
     }
 }

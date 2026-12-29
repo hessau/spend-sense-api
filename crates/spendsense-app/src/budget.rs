@@ -66,6 +66,33 @@ pub struct BudgetItem {
     pub id: i64,
     pub version: i64,
     pub fields: ItemFields,
+    pub links: Vec<ItemLink>,
+}
+
+impl BudgetItem {
+    pub fn progress(&self) -> ItemProgress {
+        ItemProgress {
+            planned: self.fields.planned.clone(),
+            linked: self.links.iter().map(|link| &link.amount).sum(),
+        }
+    }
+
+    /// The part of its links bought with a credit card. The card's bill asks for that money.
+    pub fn bought_on_card(&self) -> BigDecimal {
+        let on_card = self.links.iter().filter(|link| link.on_card);
+        on_card.map(|link| &link.amount).sum()
+    }
+}
+
+/// The transaction behind one of an item's links.
+#[derive(Clone, Debug)]
+pub struct ItemLink {
+    pub id: i64,
+    pub transaction_id: i64,
+    pub description: String,
+    pub transaction_date: DateTime<Utc>,
+    pub amount: BigDecimal,
+    pub on_card: bool,
 }
 
 /// What the user decides about planned income or an expense.
@@ -151,15 +178,7 @@ impl MonthBudget {
                     })
             })
             .collect();
-        let items: Vec<_> = self
-            .items
-            .iter()
-            .map(|item| ItemProgress {
-                planned: item.fields.planned.clone(),
-                // Links are read together with their storage.
-                linked: BigDecimal::default(),
-            })
-            .collect();
+        let items: Vec<_> = self.items.iter().map(BudgetItem::progress).collect();
         let cards: Vec<_> = self.cards.iter().map(|card| card.bills.clone()).collect();
         month_figures(self.month, &balances, &items, &cards)
     }
@@ -221,4 +240,16 @@ pub trait BudgetStore: Send + Sync {
         item: SavedItem,
         now: DateTime<Utc>,
     ) -> Result<(), BudgetError>;
+    /// Links part or all of a transaction to an item of the current month. Repeating a request with
+    /// its key returns the first answer: the link's ID.
+    async fn add_link(
+        &self,
+        owner: i64,
+        key: &str,
+        transaction_id: i64,
+        link: Link,
+        now: DateTime<Utc>,
+    ) -> Result<i64, BudgetError>;
+    /// Works in any month. Removing a link again succeeds, so a lost answer can be retried.
+    async fn remove_link(&self, owner: i64, link_id: i64) -> Result<(), BudgetError>;
 }

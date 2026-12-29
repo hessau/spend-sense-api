@@ -922,6 +922,7 @@ pub(crate) mod tests {
                             included: true,
                         },
                     },
+                    links: vec![],
                 }],
                 currency_codes: BTreeMap::from([(1, "MXN".into())]),
             })
@@ -1023,6 +1024,32 @@ pub(crate) mod tests {
                 (5, 1) => Ok(()),
                 (5, _) => Err(BudgetRefusal::VersionConflict.into()),
                 _ => Err(BudgetRefusal::ItemNotFound.into()),
+            }
+        }
+        /// Transaction 11 has 25.5 left to link, and one link to item 5 with ID 21.
+        async fn add_link(
+            &self,
+            owner: i64,
+            key: &str,
+            transaction_id: i64,
+            link: Link,
+            _: DateTime<Utc>,
+        ) -> Result<i64, BudgetError> {
+            assert_eq!((owner, key), (42, "k1"));
+            match (link.item_id, transaction_id) {
+                (5, 11) if link.amount > "25.5".parse::<BigDecimal>().unwrap() => {
+                    Err(BudgetRefusal::LinkTooLarge.into())
+                }
+                (5, 11) => Ok(21),
+                (5, _) => Err(BudgetRefusal::TransactionNotFound.into()),
+                _ => Err(BudgetRefusal::ItemNotFound.into()),
+            }
+        }
+        async fn remove_link(&self, owner: i64, link_id: i64) -> Result<(), BudgetError> {
+            assert_eq!(owner, 42);
+            match link_id {
+                21 => Ok(()),
+                _ => Err(BudgetRefusal::LinkNotFound.into()),
             }
         }
     }
