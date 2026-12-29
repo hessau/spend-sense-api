@@ -72,6 +72,8 @@ pub enum BudgetRefusal {
     RolesRequired(Vec<i64>),
     /// Missing, removed or another user's.
     ItemNotFound,
+    /// Not in an earlier month, or not unfinished.
+    NothingToCarryOver,
     /// Missing, stopped or another user's.
     TemplateNotFound,
     /// The item has no template to change from now on.
@@ -150,6 +152,21 @@ impl CurrentMonth {
         self.version.ok_or(BudgetRefusal::MonthNotStarted)?;
         if !self.month.contains(expected_date) {
             return Err(BudgetRefusal::DateOutsideMonth);
+        }
+        Ok(())
+    }
+}
+
+impl CurrentMonth {
+    /// Moves an unfinished item of an earlier month to this one.
+    pub fn allow_carry_over(
+        self,
+        from: BudgetMonth,
+        item: &ItemProgress,
+    ) -> Result<(), BudgetRefusal> {
+        self.version.ok_or(BudgetRefusal::MonthNotStarted)?;
+        if from >= self.month || !item.is_unfinished() {
+            return Err(BudgetRefusal::NothingToCarryOver);
         }
         Ok(())
     }
@@ -380,6 +397,13 @@ impl ItemStatus {
     }
 }
 
+/// Which of the months an item was in a payment counts in: the one of the payment's own date. A date
+/// outside them counts in the nearest one before it, or in the first. `months` are in order.
+pub fn month_of_payment(months: &[BudgetMonth], date: NaiveDate) -> Option<BudgetMonth> {
+    let reached = months.iter().rev().find(|month| month.0 <= date);
+    reached.or(months.first()).copied()
+}
+
 /// An item and how much of its transactions belongs to it.
 #[derive(Clone, Debug)]
 pub struct ItemProgress {
@@ -402,6 +426,11 @@ impl ItemProgress {
     /// What is still to be paid or received, never below zero.
     pub fn left(&self) -> BigDecimal {
         (&self.planned.amount - &self.linked).max(BigDecimal::zero())
+    }
+
+    /// An excluded item is not waited for.
+    pub fn is_unfinished(&self) -> bool {
+        self.planned.included && !self.left().is_zero()
     }
 }
 
@@ -748,6 +777,48 @@ mod tests {
             let moved = schedule.moved(date(before), date(after));
             assert_eq!(moved, expected, "{schedule:?} {before} {after}");
         }
+    }
+
+    #[test]
+    fn only_unfinished_items_of_an_earlier_month_carry_over() {
+        use BudgetRefusal::*;
+        let february = BudgetMonth::containing(date("2027-02-10")).unwrap();
+        let current = |version| CurrentMonth {
+            month: february,
+            version,
+        };
+        let partly = linked(ItemKind::Expense, "8000", "5000");
+        let mut excluded = partly.clone();
+        excluded.planned.included = false;
+        let paid = linked(ItemKind::Income, "8000", "8500");
+        for (version, from, item, expected) in [
+            (Some(1), january(), &partly, Ok(())),
+            (Some(1), january(), &excluded, Err(NothingToCarryOver)),
+            (Some(1), january(), &paid, Err(NothingToCarryOver)),
+            (Some(1), february, &partly, Err(NothingToCarryOver)),
+            (None, january(), &partly, Err(MonthNotStarted)),
+        ] {
+            assert_eq!(current(version).allow_carry_over(from, item), expected);
+        }
+    }
+
+    #[test]
+    fn a_payment_counts_in_the_month_of_its_date() {
+        let month = |day| BudgetMonth::containing(date(day)).unwrap();
+        let (january, march) = (month("2027-01-01"), month("2027-03-01"));
+        for (paid, expected) in [
+            ("2026-12-30", january),
+            ("2027-01-01", january),
+            ("2027-01-31", january),
+            // February was never started, or the item was still in January.
+            ("2027-02-28", january),
+            ("2027-03-01", march),
+            ("2027-04-02", march),
+        ] {
+            let counted = month_of_payment(&[january, march], date(paid));
+            assert_eq!(counted, Some(expected), "{paid}");
+        }
+        assert_eq!(month_of_payment(&[], date("2027-01-01")), None);
     }
 
     #[test]
