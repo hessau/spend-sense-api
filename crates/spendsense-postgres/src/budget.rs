@@ -962,18 +962,22 @@ impl BudgetStore for Postgres {
             })
             .collect::<Result<_, BudgetError>>()?;
         let planned = match settings(&mut tx, owner, now).await? {
-            Some(settings) => self::items(&mut tx, owner, settings.current_month).await?,
+            Some(BudgetSettings { current_month, .. }) => {
+                let planned = self::items(&mut tx, owner, current_month).await?;
+                planned.into_iter().map(|i| (current_month, i)).collect()
+            }
             None => Vec::new(),
         };
-        let linkable = planned.into_iter().filter(|item| {
+        let linkable = planned.into_iter().filter(|(_, item)| {
             let fits = source.fits(&links, item.id, &item.fields.planned);
             fits.is_ok()
         });
         Ok(TransactionLinks {
             unlinked: source.unlinked(&links),
             linkable: linkable
-                .map(|item| LinkableItem {
+                .map(|(month, item)| LinkableItem {
                     id: item.id,
+                    month,
                     name: item.fields.name,
                     expected_date: item.fields.expected_date,
                 })

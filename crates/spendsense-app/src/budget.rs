@@ -118,6 +118,7 @@ pub struct TransactionLinks {
 pub struct LinkableItem {
     pub id: i64,
     pub name: String,
+    pub month: BudgetMonth,
     pub expected_date: NaiveDate,
 }
 
