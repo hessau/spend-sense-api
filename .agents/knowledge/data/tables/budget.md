@@ -1,6 +1,6 @@
 # Budget storage
 
-Last verified: 2026-12-28
+Last verified: 2026-12-29
 
 The [budget rules](../../domains/budgets/rules.md) say how the tables are used.
 
@@ -8,8 +8,9 @@ The [budget rules](../../domains/budgets/rules.md) say how the tables are used.
 | --- | --- | --- |
 | `budget_month` | A saved month, stored as its first day, with a version | User and month |
 | `budget_account_role` | `available`, `reserve` or `excluded` | Month and account; no row means no role yet |
-| `budget_item` | Planned income or expense: name, category, amount, currency, expected date, included, the day it repeats on (empty when it does not), version | Item; its ID never changes |
-| `budget_item_past_month` | The name, category, currency, expected date and planned amount an item had when it was carried over from that month. Links made until then (`created_at`) belong to that month | Item and month it left |
+| `budget_item` | Planned income or expense: name, category, amount, currency, expected date, included, the template it came from (empty when it does not repeat), version | Item; its ID never changes |
+| `budget_template` | What repeats: the same fields as an item without a date, and its rhythm: `month`, `half_month` with a second day, or `year` with a month | Template |
+| `budget_item_past_month` | The name, category, currency, expected date and planned amount an item had when it was carried over from that month. Which payments count in that month is decided by their own dates | Item and month it left |
 | `budget_link` | How much of a transaction belongs to an item | Link; at most one that is not removed for each transaction and item |
 | `budget_create_receipt` | The first request and response of each create | User, operation and `Idempotency-Key` |
 
@@ -19,18 +20,19 @@ The [budget rules](../../domains/budgets/rules.md) say how the tables are used.
 
 - A second budget for the same user and month, or a month not stored as its first day.
 - A role outside the three, or a second role for the same account and month.
-- An item with an empty name, an amount of zero or less, a category of the other kind, or a repeating day outside 1 to 31.
+- An item with an empty name, an amount of zero or less, or a category of the other kind. The same for a template.
+- A template whose days and month do not fit its rhythm.
 - Carrying the same item over from one month twice.
 - A link of zero or less, or a second link between the same transaction and item.
-- Changing the type of a category that has items, including removed ones. The API answers `category_type_referenced`, as it does for transactions.
+- Changing the type of a category that has items or templates, including removed ones. The API answers `category_type_referenced`, as it does for transactions.
 
-There are no triggers. Removed items and links keep their row, with `removed_at` set.
+There are no triggers. Removed items, templates and links keep their row, with `removed_at` set.
 
 ## What the application must check
 
 The database accepts all of these, so the code that writes must refuse them. The budget adapter does.
 
-- An account, category or month that belongs to another user.
+- An account, category, month or template that belongs to another user.
 - A role for a credit card or for a closed account.
 - An amount with more decimals than its currency allows.
 - An expected date outside the item's month. This is not a database rule because carryover will move items to later months.
