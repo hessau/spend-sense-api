@@ -1,7 +1,7 @@
 -- What an earlier month keeps of an item that was carried over to a later one: the item as it was at
 -- that moment. The item itself is in one month at a time, in budget_item.budget_month_id.
--- Links are not copied, because they can still be removed. A link belongs to the month the item was in
--- when it was made: compare budget_link.created_at with created_at here.
+-- Links are not copied, because they can still be added and removed. A payment counts in the month of
+-- its own date, which the application decides.
 CREATE TABLE budget_item_past_month (
     budget_item_id BIGINT NOT NULL REFERENCES budget_item(id),
     budget_month_id BIGINT NOT NULL REFERENCES budget_month(id),
