@@ -883,6 +883,23 @@ pub(crate) fn map_error(error: BudgetError, id: RequestId) -> ApiError {
         BudgetRefusal::ItemNotFound => {
             ApiError::new(StatusCode::NOT_FOUND, "not_found", "Item not found", id)
         }
+        BudgetRefusal::PurchaseMonthOutOfRange => ApiError::validation(
+            id,
+            vec![field(
+                "first_month",
+                "Must be the current month or one of the next 24",
+            )],
+        ),
+        BudgetRefusal::PurchaseDateOutOfRange => ApiError::validation(
+            id,
+            vec![field(
+                "purchase_date",
+                "Must be from today to 24 months from now",
+            )],
+        ),
+        BudgetRefusal::PurchasePaymentsOutOfRange => {
+            ApiError::validation(id, vec![field("payments", "Must be from 1 to 24")])
+        }
         BudgetRefusal::PastMonthNotFound => ApiError::new(
             StatusCode::NOT_FOUND,
             "not_found",
