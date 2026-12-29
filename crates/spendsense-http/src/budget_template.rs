@@ -70,7 +70,7 @@ impl TemplateInput {
             kind: item_kind(&self.kind)?,
             amount: item_amount(&self.amount)?,
             schedule: schedule.ok_or_else(|| {
-                let parts = "Must be month with day, half_month with day and second_day, or year with day and month";
+                let parts = "Must be month with day, half_month with two different days in day and second_day, or year with day and month";
                 field("every", parts)
             })?,
         })

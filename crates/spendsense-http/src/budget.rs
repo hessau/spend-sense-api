@@ -426,7 +426,7 @@ struct BudgetFigures {
     reserve: String,
     /// What is left to receive of the planned income.
     income_expected: String,
-    /// The full plan, also what is already paid.
+    /// The full plan, also what is already paid, here or in the month an item was carried over from.
     planned_expenses: String,
     /// What is left to pay of the planned expenses.
     unpaid_expenses: String,
