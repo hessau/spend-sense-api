@@ -78,6 +78,9 @@ The owner asked for this plan to be written and built without waiting, and audit
 
 | Date | Decision | Why | Replaces |
 | --- | --- | --- | --- |
+| 2026-12-29 | December 29, D17: the card must be active (404 otherwise) and have the purchase's currency (400 otherwise) | Only a purchase that could really be made is worth previewing. The alternative was to preview any card. To change it, remove two checks | - |
+| 2026-12-29 | December 29, D12: the credit limit is compared with today's balance, also for a later purchase | What will be paid or bought until then is not known. The alternative was to estimate that day's balance, which needs a new calculation. The owner wants to see how it works in use | - |
+| 2026-12-28 | D24 of `budget-other-months.md`: the answer has `closing_pending` and `roles_missing`, as the outlook does | Its figures come from the outlook, so they can be incomplete in the same way. The alternative was to leave that out. To change it, remove two fields | - |
 | 2026-12-29 | December 29, D17 and D29: a purchase can start up to 24 months ahead, with a card or with cash | The owner's choice in the audit for cards. One limit for both is simpler to remember | 12 months |
 | 2026-12-29 | D17: the user says whether they pay with money or with a card | The owner found it clearer where the debt is. The card's own dates decide the months, and there is still no interest | Only a first month and a number of payments |
 | 2026-12-28 | D6: nothing is saved | The user asks "can I?" before deciding. Afterwards a planned item does the rest. The alternative was a table of wishes or goals | - |
@@ -86,4 +89,4 @@ The owner asked for this plan to be written and built without waiting, and audit
 
 ## Outcomes & Retrospective
 
-Built as planned. After an independent review, the answer also says when a month has a problem without the purchase, and when the figures are not complete (D24). Browser tests passed at both sizes with a stand-in sign-in. Not tried with a real sign-in or real data.
+Built as planned. After an independent review, the answer also says when a month has a problem without the purchase, and when the figures are not complete (D24 of `budget-other-months.md`). Browser tests passed at both sizes with a stand-in sign-in. Not tried with a real sign-in or real data.
