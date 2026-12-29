@@ -890,6 +890,13 @@ pub(crate) fn map_error(error: BudgetError, id: RequestId) -> ApiError {
                 "Must be the current month or one of the next 12",
             )],
         ),
+        BudgetRefusal::PurchaseDateOutOfRange => ApiError::validation(
+            id,
+            vec![field(
+                "purchase_date",
+                "Must be from today to 12 months from now",
+            )],
+        ),
         BudgetRefusal::PastMonthNotFound => ApiError::new(
             StatusCode::NOT_FOUND,
             "not_found",

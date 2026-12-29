@@ -74,6 +74,8 @@ pub enum BudgetRefusal {
     AccountNotFound,
     /// The first payment must be in the current month or one of the next `Purchase::MAX_WAIT`.
     PurchaseMonthOutOfRange,
+    /// A card purchase must be made from today to `Purchase::MAX_WAIT` months from now.
+    PurchaseDateOutOfRange,
     /// Not a month before the current one that was started.
     PastMonthNotFound,
     /// These accounts have no role yet, so the month cannot start.
@@ -708,41 +710,73 @@ pub fn months_ahead(
     months
 }
 
-/// A purchase the user is thinking about, paid in monthly parts.
+/// A purchase the user is thinking about, and what is paid for it in which month.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Purchase {
     pub currency_id: i64,
-    pub first_payment: BudgetMonth,
-    /// One for each month from the first.
-    pub payments: Vec<BigDecimal>,
+    /// In order. Two bills of a card can be due in the same month.
+    pub payments: Vec<(BudgetMonth, BigDecimal)>,
 }
 
 impl Purchase {
     pub const MAX_PAYMENTS: u16 = 24;
-    /// How long after the current month the first payment can be.
+    /// How many months after the current one the purchase can start.
     pub const MAX_WAIT: u32 = 12;
 
+    /// Paid with money: one payment each month from `first`.
+    pub fn with_money(
+        currency_id: i64,
+        current: BudgetMonth,
+        first: BudgetMonth,
+        payments: Vec<BigDecimal>,
+    ) -> Result<Self, BudgetRefusal> {
+        let last = current.0.checked_add_months(Months::new(Self::MAX_WAIT));
+        if first < current || last.is_none_or(|last| first.0 > last) {
+            return Err(BudgetRefusal::PurchaseMonthOutOfRange);
+        }
+        let months = std::iter::successors(Some(first), |month| month.next());
+        Ok(Self {
+            currency_id,
+            payments: months.zip(payments).collect(),
+        })
+    }
+
+    /// Paid with a card: each part leaves the bank when its bill is due. `payments` has those dates.
+    pub fn with_card(
+        currency_id: i64,
+        today: NaiveDate,
+        bought: NaiveDate,
+        payments: Vec<(NaiveDate, BigDecimal)>,
+    ) -> Result<Self, BudgetRefusal> {
+        let last = today.checked_add_months(Months::new(Self::MAX_WAIT));
+        if bought < today || last.is_none_or(|last| bought > last) {
+            return Err(BudgetRefusal::PurchaseDateOutOfRange);
+        }
+        let payments = payments.into_iter();
+        let payments = payments.filter_map(|(due, amount)| {
+            let month = BudgetMonth::containing(due)?;
+            Some((month, amount))
+        });
+        Ok(Self {
+            currency_id,
+            payments: payments.collect(),
+        })
+    }
+
     /// How many months after `current` its last payment is.
-    pub fn months_until_paid(&self, current: BudgetMonth) -> Result<usize, BudgetRefusal> {
-        let mut later = std::iter::successors(Some(current), |month| month.next());
-        let wait = later
-            .by_ref()
-            .take(Self::MAX_WAIT as usize + 1)
-            .position(|month| month == self.first_payment)
-            .ok_or(BudgetRefusal::PurchaseMonthOutOfRange)?;
-        Ok((wait + self.payments.len()).saturating_sub(1))
+    pub fn months_until_paid(&self, current: BudgetMonth) -> usize {
+        let last = self.payments.last().map_or(current, |(month, _)| *month);
+        let later = std::iter::successors(Some(current), |month| month.next());
+        later.take_while(|month| *month < last).count()
     }
 
     /// Each month with and without it. `months` are the money left in its currency without it, from
     /// the current month on.
     pub fn effect(&self, months: Vec<(BudgetMonth, BigDecimal)>) -> Vec<PurchaseMonth> {
-        let mut payments = self.payments.iter();
         let mut paid = BigDecimal::zero();
         let months = months.into_iter().map(|(month, without)| {
-            let payment = match month >= self.first_payment {
-                true => payments.next().cloned().unwrap_or_default(),
-                false => BigDecimal::zero(),
-            };
+            let now = self.payments.iter().filter(|(due, _)| *due == month);
+            let payment: BigDecimal = now.map(|(_, amount)| amount).sum();
             paid += &payment;
             PurchaseMonth {
                 month,
@@ -1096,11 +1130,9 @@ mod tests {
     }
 
     fn purchase(first: &str, payments: &[&str]) -> Purchase {
-        Purchase {
-            currency_id: MXN,
-            first_payment: BudgetMonth::containing(date(first)).unwrap(),
-            payments: payments.iter().map(|amount| money(amount)).collect(),
-        }
+        let first = BudgetMonth::containing(date(first)).unwrap();
+        let payments = payments.iter().map(|amount| money(amount)).collect();
+        Purchase::with_money(MXN, january(), first, payments).unwrap()
     }
 
     #[test]
@@ -1151,12 +1183,45 @@ mod tests {
     fn a_purchase_starts_within_a_year() {
         let months =
             |first, payments: &[&str]| purchase(first, payments).months_until_paid(january());
-        assert_eq!(months("2027-01-31", &["1"]), Ok(0));
-        assert_eq!(months("2027-02-01", &["1", "1", "1"]), Ok(3));
-        assert_eq!(months("2028-01-01", &["1"]), Ok(12));
-        let refused = Err(BudgetRefusal::PurchaseMonthOutOfRange);
-        assert_eq!(months("2028-02-01", &["1"]), refused);
-        assert_eq!(months("2026-12-31", &["1"]), refused);
+        assert_eq!(months("2027-01-31", &["1"]), 0);
+        assert_eq!(months("2027-02-01", &["1", "1", "1"]), 3);
+        assert_eq!(months("2028-01-01", &["1"]), 12);
+        for first in ["2028-02-01", "2026-12-31"] {
+            let first = BudgetMonth::containing(date(first)).unwrap();
+            let refused = Purchase::with_money(MXN, january(), first, vec![money("1")]);
+            assert_eq!(refused, Err(BudgetRefusal::PurchaseMonthOutOfRange));
+        }
+        let today = date("2027-01-10");
+        let bought = |day| Purchase::with_card(MXN, today, date(day), vec![]);
+        assert!(bought("2027-01-10").is_ok() && bought("2028-01-10").is_ok());
+        for day in ["2027-01-09", "2028-01-11"] {
+            assert_eq!(bought(day), Err(BudgetRefusal::PurchaseDateOutOfRange));
+        }
+    }
+
+    #[test]
+    fn a_card_purchase_is_paid_when_its_bills_are_due() {
+        // A bill that closes on January 31 and one on February 28 can both be due in March.
+        let due = [
+            ("2027-03-02", "100"),
+            ("2027-03-30", "100"),
+            ("2027-04-30", "50"),
+        ];
+        let due = due.map(|(day, amount)| (date(day), money(amount))).to_vec();
+        let today = date("2027-01-10");
+        let purchase = Purchase::with_card(MXN, today, today, due).unwrap();
+        assert_eq!(purchase.months_until_paid(january()), 3);
+        let months = std::iter::successors(Some(january()), |month| month.next());
+        let effect = purchase.effect(months.take(4).map(|m| (m, money("1000"))).collect());
+        let shown: Vec<_> = effect
+            .into_iter()
+            .map(|m| (m.payment, m.left_with))
+            .collect();
+        let expected = [("0", "1000"), ("0", "1000"), ("200", "800"), ("50", "750")];
+        assert_eq!(
+            shown,
+            expected.map(|(paid, left)| (money(paid), money(left)))
+        );
     }
 
     #[test]
