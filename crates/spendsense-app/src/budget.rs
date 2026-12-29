@@ -119,7 +119,8 @@ pub struct TransactionLink {
 pub struct TransactionLinks {
     pub links: Vec<TransactionLink>,
     pub unlinked: BigDecimal,
-    /// The items of the current month that more of it can be linked to.
+    /// The items that more of it can be linked to: of the current month, and what the last started
+    /// one left unfinished.
     pub linkable: Vec<LinkableItem>,
 }
 
