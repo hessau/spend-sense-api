@@ -81,7 +81,7 @@ Each step is its own PR, under 800 changed lines, built on the one before.
 | `POST /v1/budget-items/{itemId}/links` | Link part or all of an existing transaction |
 | `DELETE /v1/budget-links/{linkId}` | Remove a link. Removing it again succeeds |
 | `GET /v1/budget-items/{itemId}/linkable-transactions` | Transactions that fit the item and still have an amount to link, newest first |
-| `GET /v1/transactions/{transactionId}/budget-links` | A transaction's links and the amount not linked yet |
+| `GET /v1/transactions/{transactionId}/budget-links` | A transaction's links, the amount not linked yet, and this month's items that it can still be linked to |
 | `GET /v1/budgets/{month}` | Each item gains its status, amounts and links |
 
 Creating uses an `Idempotency-Key`. Requests without `budget_item_id` work as before. In the month's figures, `income_expected` and `remaining_commitments` become what is left, `planned_expenses` stays the full plan, and a new `unpaid_expenses` is what is left of it.
@@ -112,7 +112,7 @@ Run `./scripts/verify` at each step, and `./scripts/verify-full` at the end.
 
 - [x] Agree on the plan (December 28, 2026)
 - [x] Step 1 (December 28, 2026)
-- [ ] Step 2, in three PRs to stay under 800 lines: the table, then adding and removing links (December 28, 2026), then the lists
+- [x] Step 2 (December 28, 2026), in three PRs to stay under 800 lines: the table, then adding and removing links, then the lists
 - [ ] Step 3
 - [ ] Step 4
 - [ ] Step 5
@@ -128,6 +128,8 @@ The entries marked **Proposed** were agreed when the owner asked for the plan to
 
 | Date | Decision | Why | Replaces |
 | --- | --- | --- | --- |
+| 2026-12-29 | What can be linked is decided only by `LinkSource::fits`, in Rust. The adapter reads transactions in groups, newest first, until a page is full | The owner chose one copy of the rule in the audit. It is slower only when it must go far back to find enough that fit | Repeating the rule in SQL, so that the database could make the pages |
+| 2026-12-29 | A transaction's links come with the items it can still be linked to | The page used its own copy of the rule for that list | A filter in the page |
 | 2026-12-28 | Adding or removing a link leaves the item's version alone | The user's plan did not change, so an open edit form stays valid. The alternative, raising the version, would refuse that edit | - |
 | 2026-12-28 | Removed links keep their row | Removing a link twice can then succeed, as with items | - |
 | 2026-12-28 | **Proposed:** a link for a whole transaction follows its new amount | Fixing a typing mistake is the usual case, and would otherwise take three steps | - |

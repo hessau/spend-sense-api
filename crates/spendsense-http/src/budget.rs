@@ -1052,6 +1052,55 @@ pub(crate) mod tests {
                 _ => Err(BudgetRefusal::LinkNotFound.into()),
             }
         }
+        async fn linkable_transactions(
+            &self,
+            owner: i64,
+            item_id: i64,
+            page: Page,
+            _: DateTime<Utc>,
+        ) -> Result<LinkablePage, BudgetError> {
+            assert_eq!((owner, item_id), (42, 5));
+            Ok(LinkablePage {
+                transactions: vec![LinkableTransaction {
+                    id: 11,
+                    account_name: "Bank".into(),
+                    description: "January rent".into(),
+                    transaction_date: "2026-12-30T18:00:00Z".parse().unwrap(),
+                    amount: "40.5000".parse().unwrap(),
+                    unlinked: "25.5000".parse().unwrap(),
+                }],
+                // The only page with more after it is the first one of a single row.
+                has_more: (page.limit, page.offset) == (1, 0),
+            })
+        }
+        async fn transaction_links(
+            &self,
+            owner: i64,
+            transaction_id: i64,
+            _: DateTime<Utc>,
+        ) -> Result<TransactionLinks, BudgetError> {
+            assert_eq!(owner, 42);
+            if transaction_id != 11 {
+                return Err(BudgetRefusal::TransactionNotFound.into());
+            }
+            Ok(TransactionLinks {
+                unlinked: "25.5000".parse().unwrap(),
+                links: vec![TransactionLink {
+                    id: 21,
+                    item_id: 5,
+                    item_name: "Rent".into(),
+                    month: january(),
+                    item_removed: false,
+                    amount: 15.into(),
+                }],
+                linkable: vec![LinkableItem {
+                    id: 6,
+                    name: "Food".into(),
+                    month: january(),
+                    expected_date: "2027-01-31".parse().unwrap(),
+                }],
+            })
+        }
     }
 
     async fn request(method: &str, uri: &str, body: Value) -> (u16, Value) {

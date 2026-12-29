@@ -378,6 +378,73 @@ async fn link_source(
     Ok((source, links.collect()))
 }
 
+/// A transaction as the link rules see it, and as the user does.
+struct LinkCandidate {
+    source: LinkSource,
+    links: Vec<Link>,
+    transaction: LinkableTransaction,
+}
+
+/// Some of the user's transactions, newest first, after the one with this date and ID. The rules
+/// decide which can be linked, so nothing is left out here for not fitting.
+async fn link_candidates(
+    tx: &mut Tx<'_, Pg>,
+    owner: i64,
+    before: Option<(DateTime<Utc>, i64)>,
+) -> Result<Vec<LinkCandidate>, BudgetError> {
+    type Row = (
+        i64,
+        String,
+        String,
+        DateTime<Utc>,
+        String,
+        i64,
+        BigDecimal,
+        Vec<i64>,
+        Vec<BigDecimal>,
+    );
+    let rows: Vec<Row> = sqlx::query_as(&format!(
+        "SELECT t.*,COALESCE(l.items,'{{}}'),COALESCE(l.amounts,'{{}}') FROM (
+             SELECT ft.id,a.name,ft.description,ft.transaction_date,ft.type,ft.currency_id,ft.amount
+             {OWNED} AND ft.deleted_at IS NULL
+             AND ($2::timestamptz IS NULL OR (ft.transaction_date,ft.id)<($2,$3))
+             ORDER BY ft.transaction_date DESC,ft.id DESC LIMIT 200) t
+         LEFT JOIN LATERAL (SELECT array_agg(budget_item_id) items,array_agg(amount) amounts
+             FROM budget_link WHERE transaction_id=t.id AND removed_at IS NULL) l ON true
+         ORDER BY t.transaction_date DESC,t.id DESC"
+    ))
+    .bind(owner)
+    .bind(before.map(|(date, _)| date))
+    .bind(before.map(|(_, id)| id))
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(storage)?;
+    let candidates = rows.into_iter().map(|r| {
+        let source = LinkSource {
+            kind: ItemKind::parse(&r.4),
+            currency_id: r.5,
+            amount: r.6.clone(),
+        };
+        let links = r.7.into_iter().zip(r.8);
+        let links: Vec<_> = links
+            .map(|(item_id, amount)| Link { item_id, amount })
+            .collect();
+        LinkCandidate {
+            transaction: LinkableTransaction {
+                id: r.0,
+                account_name: r.1,
+                description: r.2,
+                transaction_date: r.3,
+                amount: r.6,
+                unlinked: source.unlinked(&links),
+            },
+            source,
+            links,
+        }
+    });
+    Ok(candidates.collect())
+}
+
 /// The caller must hold the budget lock.
 async fn insert_link(
     tx: &mut Tx<'_, Pg>,
@@ -509,6 +576,16 @@ fn first_item(response: &Value) -> Result<SavedItem, BudgetError> {
     }
 }
 
+/// Everything read through it is from the same moment, and nothing can be saved.
+async fn snapshot(db: &Postgres) -> Result<Tx<'static, Pg>, BudgetError> {
+    let mut tx = db.pool.begin().await.map_err(storage)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await
+        .map_err(storage)?;
+    Ok(tx)
+}
+
 #[async_trait]
 impl BudgetStore for Postgres {
     async fn budget_settings(
@@ -526,11 +603,7 @@ impl BudgetStore for Postgres {
         month: BudgetMonth,
         now: DateTime<Utc>,
     ) -> Result<MonthBudget, BudgetError> {
-        let mut tx = self.pool.begin().await.map_err(storage)?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            .execute(&mut *tx)
-            .await
-            .map_err(storage)?;
+        let mut tx = snapshot(self).await?;
         let settings = settings(&mut tx, owner, now).await?;
         let current = current(&mut tx, owner, settings.as_ref()).await?;
         let version = require_current(current, month)?.version;
@@ -814,5 +887,102 @@ impl BudgetStore for Postgres {
             return Err(BudgetRefusal::LinkNotFound.into());
         }
         tx.commit().await.map_err(storage)
+    }
+
+    async fn linkable_transactions(
+        &self,
+        owner: i64,
+        item_id: i64,
+        page: Page,
+        now: DateTime<Utc>,
+    ) -> Result<LinkablePage, BudgetError> {
+        let mut tx = snapshot(self).await?;
+        let (_, item) = current_item(&mut tx, owner, item_id, now).await?;
+        let limit = usize::try_from(page.limit).map_err(storage)?;
+        let mut skip = page.offset;
+        let mut transactions: Vec<LinkableTransaction> = Vec::new();
+        let mut before = None;
+        // One more than asked for, to know whether there are more.
+        while transactions.len() <= limit {
+            let batch = link_candidates(&mut tx, owner, before).await?;
+            let Some(last) = batch.last() else { break };
+            before = Some((last.transaction.transaction_date, last.transaction.id));
+            for LinkCandidate {
+                source,
+                links,
+                transaction,
+            } in batch
+            {
+                if source.fits(&links, item_id, &item.fields.planned).is_err() {
+                    continue;
+                }
+                if skip > 0 {
+                    skip -= 1;
+                } else {
+                    transactions.push(transaction);
+                }
+            }
+        }
+        let has_more = transactions.len() > limit;
+        transactions.truncate(limit);
+        Ok(LinkablePage {
+            transactions,
+            has_more,
+        })
+    }
+
+    async fn transaction_links(
+        &self,
+        owner: i64,
+        transaction_id: i64,
+        now: DateTime<Utc>,
+    ) -> Result<TransactionLinks, BudgetError> {
+        let mut tx = snapshot(self).await?;
+        let (source, links) = link_source(&mut tx, owner, transaction_id).await?;
+        let rows: Vec<(i64, i64, String, NaiveDate, bool, BigDecimal)> = sqlx::query_as(
+            "SELECT l.id,i.id,i.name,m.month,i.removed_at IS NOT NULL,l.amount FROM budget_link l
+             JOIN budget_item i ON i.id=l.budget_item_id JOIN budget_month m ON m.id=i.budget_month_id
+             WHERE l.transaction_id=$1 AND l.removed_at IS NULL ORDER BY l.id",
+        )
+        .bind(transaction_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(storage)?;
+        let items = rows
+            .into_iter()
+            .map(|(id, item_id, item_name, month, item_removed, amount)| {
+                Ok(TransactionLink {
+                    id,
+                    item_id,
+                    item_name,
+                    month: BudgetMonth::containing(month).ok_or(BudgetError::Storage)?,
+                    item_removed,
+                    amount,
+                })
+            })
+            .collect::<Result<_, BudgetError>>()?;
+        let planned = match settings(&mut tx, owner, now).await? {
+            Some(BudgetSettings { current_month, .. }) => {
+                let planned = self::items(&mut tx, owner, current_month).await?;
+                planned.into_iter().map(|i| (current_month, i)).collect()
+            }
+            None => Vec::new(),
+        };
+        let linkable = planned.into_iter().filter(|(_, item)| {
+            let fits = source.fits(&links, item.id, &item.fields.planned);
+            fits.is_ok()
+        });
+        Ok(TransactionLinks {
+            unlinked: source.unlinked(&links),
+            linkable: linkable
+                .map(|(month, item)| LinkableItem {
+                    id: item.id,
+                    month,
+                    name: item.fields.name,
+                    expected_date: item.fields.expected_date,
+                })
+                .collect(),
+            links: items,
+        })
     }
 }

@@ -95,6 +95,56 @@ pub struct ItemLink {
     pub on_card: bool,
 }
 
+/// The item behind one of a transaction's links. It can be in an earlier month, or removed.
+#[derive(Clone, Debug)]
+pub struct TransactionLink {
+    pub id: i64,
+    pub item_id: i64,
+    pub item_name: String,
+    pub month: BudgetMonth,
+    pub item_removed: bool,
+    pub amount: BigDecimal,
+}
+
+#[derive(Clone, Debug)]
+pub struct TransactionLinks {
+    pub links: Vec<TransactionLink>,
+    pub unlinked: BigDecimal,
+    /// The items of the current month that more of it can be linked to.
+    pub linkable: Vec<LinkableItem>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkableItem {
+    pub id: i64,
+    pub name: String,
+    pub month: BudgetMonth,
+    pub expected_date: NaiveDate,
+}
+
+/// A transaction that fits an item and still has an amount to link.
+#[derive(Clone, Debug)]
+pub struct LinkableTransaction {
+    pub id: i64,
+    pub account_name: String,
+    pub description: String,
+    pub transaction_date: DateTime<Utc>,
+    pub amount: BigDecimal,
+    pub unlinked: BigDecimal,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Page {
+    pub limit: i64,
+    pub offset: i64,
+}
+
+#[derive(Clone, Debug)]
+pub struct LinkablePage {
+    pub transactions: Vec<LinkableTransaction>,
+    pub has_more: bool,
+}
+
 /// What the user decides about planned income or an expense.
 #[derive(Clone, Debug)]
 pub struct ItemFields {
@@ -252,4 +302,18 @@ pub trait BudgetStore: Send + Sync {
     ) -> Result<i64, BudgetError>;
     /// Works in any month. Removing a link again succeeds, so a lost answer can be retried.
     async fn remove_link(&self, owner: i64, link_id: i64) -> Result<(), BudgetError>;
+    /// Newest first.
+    async fn linkable_transactions(
+        &self,
+        owner: i64,
+        item_id: i64,
+        page: Page,
+        now: DateTime<Utc>,
+    ) -> Result<LinkablePage, BudgetError>;
+    async fn transaction_links(
+        &self,
+        owner: i64,
+        transaction_id: i64,
+        now: DateTime<Utc>,
+    ) -> Result<TransactionLinks, BudgetError>;
 }
