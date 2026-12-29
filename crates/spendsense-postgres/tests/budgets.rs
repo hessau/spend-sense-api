@@ -214,3 +214,29 @@ async fn the_time_zone_is_empty_until_the_user_chooses_one(pool: PgPool) {
     )
     .await;
 }
+
+#[sqlx::test(migrations = false)]
+async fn a_transaction_and_an_item_have_one_link_above_zero(pool: PgPool) {
+    let f = fixture(pool).await;
+    f.accepts(&item("'expense',:food,'Rent',10")).await;
+    f.accepts(
+        "INSERT INTO financial_transaction(account_id,currency_id,type,category_id,amount,transaction_date,description)
+         VALUES(:account,1,'expense',:food,10,now(),'Rent')",
+    )
+    .await;
+    let link = |amount: &str| {
+        format!(
+            "INSERT INTO budget_link(transaction_id,budget_item_id,amount)
+             SELECT t.id,i.id,{amount} FROM financial_transaction t CROSS JOIN budget_item i"
+        )
+    };
+    for amount in ["0", "-1"] {
+        f.refuses("budget_link_amount_check", &link(amount)).await;
+    }
+    f.accepts(&link("4")).await;
+    f.refuses("budget_link_transaction_item_unique", &link("6"))
+        .await;
+    // After removing it, the two can be linked again.
+    f.accepts("UPDATE budget_link SET removed_at=now()").await;
+    f.accepts(&link("6")).await;
+}

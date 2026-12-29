@@ -1,6 +1,6 @@
 # Budget storage
 
-Last verified: 2026-12-27
+Last verified: 2026-12-28
 
 The [budget rules](../../domains/budgets/rules.md) say how the tables are used.
 
@@ -9,6 +9,7 @@ The [budget rules](../../domains/budgets/rules.md) say how the tables are used.
 | `budget_month` | A saved month, stored as its first day, with a version | User and month |
 | `budget_account_role` | `available`, `reserve` or `excluded` | Month and account; no row means no role yet |
 | `budget_item` | Planned income or expense: name, category, amount, currency, expected date, included, version | Item; its ID never changes |
+| `budget_link` | How much of a transaction belongs to an item | Link; at most one that is not removed for each transaction and item |
 | `budget_create_receipt` | The first request and response of each create | User, operation and `Idempotency-Key` |
 
 `app_user.reporting_timezone` is the user's time zone for budgets. It is empty until they set up budgets.
@@ -18,9 +19,10 @@ The [budget rules](../../domains/budgets/rules.md) say how the tables are used.
 - A second budget for the same user and month, or a month not stored as its first day.
 - A role outside the three, or a second role for the same account and month.
 - An item with an empty name, an amount of zero or less, or a category of the other kind.
+- A link of zero or less, or a second link between the same transaction and item.
 - Changing the type of a category that has items, including removed ones. The API answers `category_type_referenced`, as it does for transactions.
 
-There are no triggers. Removed items keep their row, with `removed_at` set.
+There are no triggers. Removed items and links keep their row, with `removed_at` set.
 
 ## What the application must check
 
@@ -30,6 +32,7 @@ The database accepts all of these, so the code that writes must refuse them. The
 - A role for a credit card or for a closed account.
 - An amount with more decimals than its currency allows.
 - An expected date outside the item's month. This is not a database rule because carryover will move items to later months.
+- A link between two users' data, between different types or currencies, or for more than the transaction has left.
 - A time zone that is not in `GET /v1/timezones`.
 
-Sources: [migration](../../../../crates/spendsense-postgres/migrations/20261228000000_budget_month.sql), [database tests](../../../../crates/spendsense-postgres/tests/budgets.rs), [rules](../../../../crates/spendsense-domain/src/budget.rs), [budget adapter](../../../../crates/spendsense-postgres/src/budget.rs), [category adapter](../../../../crates/spendsense-postgres/src/category.rs).
+Sources: [months migration](../../../../crates/spendsense-postgres/migrations/20261228000000_budget_month.sql), [links migration](../../../../crates/spendsense-postgres/migrations/20261229000000_budget_links.sql), [database tests](../../../../crates/spendsense-postgres/tests/budgets.rs), [rules](../../../../crates/spendsense-domain/src/budget.rs), [budget adapter](../../../../crates/spendsense-postgres/src/budget.rs), [category adapter](../../../../crates/spendsense-postgres/src/category.rs).
