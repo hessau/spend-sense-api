@@ -8,7 +8,7 @@ Everything the current month's budget page shows. `month` is `YYYY-MM`. Saves no
 | --- | --- |
 | `month`, `timezone` | The month and the user's saved time zone |
 | `saved`, `version` | `false` and null for a forecast: the month has not started |
-| `figures` | One set for each currency: `available_now`, `reserve`, `income_expected`, `planned_expenses` (the full plan), `unpaid_expenses` (what is left of it), `card_payments_due`, `remaining_commitments`, `projected_money_left` and `health`: `covered`, `needs_reserve` or `short` |
+| `figures` | One set for each currency: `available_now`, `reserve`, `income_expected`, `planned_expenses` (the full plan, also of an item carried over from an earlier month; once the month is over, its results count only what was still left when it arrived), `unpaid_expenses` (what is left of it), `card_payments_due`, `remaining_commitments`, `projected_money_left` and `health`: `covered`, `needs_reserve` or `short` |
 | `accounts` | `account_id`, `name`, `role`, `balances`. A null role means not chosen yet, so its money is not counted |
 | `cards` | `account_id`, `name`, currency, `payment_due`, `closing_pending`. When `closing_pending` is true, tell the user to close the bill: newer purchases are missing from `payment_due` |
 | `items` | `id`, `version`, `type`, `name`, `category_id`, currency, `amount`, `expected_date`, `included`, `repeats`, `status` (`unpaid`, `partially_paid` or `paid`), `linked_amount`, `on_card_amount`, `unpaid_amount` and `links`. Each link has `id`, `transaction_id`, `description`, `transaction_date`, `amount` and `on_card`. `repeats` is null, or has `template_id` and the rhythm as in [the templates](get__v1__budget-templates.md) |

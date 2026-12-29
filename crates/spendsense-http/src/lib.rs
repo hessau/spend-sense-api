@@ -1000,7 +1000,7 @@ mod tests {
         let spec = json(response).await;
         assert_eq!(spec["openapi"], "3.1.0");
         assert_local_references(&spec, &spec);
-        assert_eq!(spec["paths"].as_object().unwrap().len(), 48);
+        assert_eq!(spec["paths"].as_object().unwrap().len(), 49);
         for (path, method, expected) in [
             ("/v1/timezones", "get", vec!["200", "401", "403"]),
             (
@@ -1012,6 +1012,16 @@ mod tests {
                 "/v1/budget-settings",
                 "post",
                 vec!["201", "400", "401", "403", "404", "409", "500"],
+            ),
+            (
+                "/v1/budgets",
+                "get",
+                vec!["200", "401", "403", "409", "500"],
+            ),
+            (
+                "/v1/budgets/{month}/results",
+                "get",
+                vec!["200", "400", "401", "403", "404", "409", "500"],
             ),
             (
                 "/v1/budget-outlook",
@@ -1251,7 +1261,7 @@ mod tests {
                 .count()
             })
             .sum();
-        assert_eq!(operation_count, 62);
+        assert_eq!(operation_count, 64);
         let account_key = &spec["paths"]["/v1/accounts"]["post"]["parameters"][0];
         assert_eq!(account_key["name"], "Idempotency-Key");
         assert_eq!(account_key["in"], "header");

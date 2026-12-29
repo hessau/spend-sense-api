@@ -72,6 +72,8 @@ pub enum BudgetRefusal {
     MonthNotStarted,
     /// Missing, another user's, or an account that cannot have a role.
     AccountNotFound,
+    /// Not a month before the current one that was started.
+    PastMonthNotFound,
     /// These accounts have no role yet, so the month cannot start.
     RolesRequired(Vec<i64>),
     /// Missing, removed or another user's.
@@ -433,9 +435,34 @@ impl ItemProgress {
         (&self.planned.amount - &self.linked).max(BigDecimal::zero())
     }
 
-    /// The part of an item that belongs to a month it was carried over to: what was still left then,
-    /// and what was paid since. The payments before that count in the month it came from.
-    pub fn since(&self, paid_before: &BigDecimal) -> Self {
+    /// The part of an item that belongs to one of the months it was in, with what was planned then:
+    /// what the payments of the months before left, and the payments of this one.
+    pub fn in_month(
+        planned: PlannedItem,
+        month: BudgetMonth,
+        months: &[BudgetMonth],
+        payments: &[(NaiveDate, BigDecimal)],
+    ) -> Self {
+        let (mut before, mut linked) = (BigDecimal::zero(), BigDecimal::zero());
+        for (date, amount) in payments {
+            let counted = month_of_payment(months, *date);
+            if counted.is_some_and(|counted| counted < month) {
+                before += amount;
+            }
+            if counted.is_some_and(|counted| counted <= month) {
+                linked += amount;
+            }
+        }
+        Self { planned, linked }.since(&before)
+    }
+
+    /// Whether something was planned or paid. A month that an item was carried over to has nothing of
+    /// it once payments with an older date cover the whole plan.
+    pub fn has_amounts(&self) -> bool {
+        !(self.planned.amount.is_zero() && self.linked.is_zero())
+    }
+
+    fn since(&self, paid_before: &BigDecimal) -> Self {
         let rest = |amount: &BigDecimal| (amount - paid_before).max(BigDecimal::zero());
         let mut part = self.clone();
         part.planned.amount = rest(&self.planned.amount);
@@ -1024,26 +1051,49 @@ mod tests {
 
     #[test]
     fn a_carried_item_counts_each_payment_in_one_month() {
-        let kept = linked(ItemKind::Expense, "8000", "5000");
-        let later = linked(ItemKind::Expense, "8000", "8000").since(&kept.linked);
+        let months = [
+            january(),
+            BudgetMonth::containing(date("2027-02-01")).unwrap(),
+        ];
+        let part = |amount: &str, month, payments: &[(&str, &str)]| {
+            let payments: Vec<_> = payments
+                .iter()
+                .map(|(day, amount)| (date(day), money(amount)))
+                .collect();
+            let planned = item(ItemKind::Expense, amount).planned;
+            ItemProgress::in_month(planned, month, &months, &payments)
+        };
+        let shown = |part: &ItemProgress| (part.planned.amount.clone(), part.linked.clone());
+        // Rent of 8,000, with 5,000 paid in January and the rest in February.
+        let paid = [("2027-01-10", "5000"), ("2027-02-03", "3000")];
+        let first = part("8000", months[0], &paid);
+        assert_eq!(shown(&first), (money("8000"), money("5000")));
+        let second = part("8000", months[1], &paid);
+        assert_eq!(shown(&second), (money("3000"), money("3000")));
+        // All of it was really paid in January, or its plan was lowered since.
+        let nothing_left = part("4000", months[1], &[("2027-01-30", "5000")]);
+        assert_eq!(nothing_left.status(), ItemStatus::Paid);
+        assert_eq!(shown(&nothing_left), (money("0"), money("0")));
+        assert!(!nothing_left.has_amounts());
+        // Paid twice: nothing was planned any more, but the payment must stay visible.
+        let twice = part(
+            "8000",
+            months[1],
+            &[("2027-01-30", "8000"), ("2027-02-03", "10")],
+        );
+        assert_eq!(shown(&twice), (money("0"), money("10")));
+        assert!(twice.has_amounts() && first.has_amounts() && second.has_amounts());
+
         let mut excluded = linked(ItemKind::Expense, "50", "10");
         excluded.planned.included = false;
-        let first = month_results(&[kept, excluded, linked(ItemKind::Income, "100", "120")]);
+        let totals = month_results(&[first, excluded, linked(ItemKind::Income, "100", "120")]);
         let expected = MonthResults {
             planned_income: money("100"),
             received: money("120"),
             planned_expenses: money("8000"),
             paid: money("5000"),
         };
-        assert_eq!(first[&MXN], expected);
-        assert_eq!(
-            (later.planned.amount, later.linked),
-            (money("3000"), money("3000"))
-        );
-        // Its earlier payment was unlinked, or its plan lowered.
-        let less = linked(ItemKind::Expense, "4000", "0").since(&money("5000"));
-        assert_eq!(less.status(), ItemStatus::Paid);
-        assert_eq!((less.planned.amount, less.linked), (money("0"), money("0")));
+        assert_eq!(totals[&MXN], expected);
     }
 
     #[test]

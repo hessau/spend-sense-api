@@ -72,6 +72,13 @@ Last verified: 2026-12-29
 - A card purchase recorded after a closing date is in no bill until the user closes that bill, so it is missing from every month. Money in an account without a role is missing too, which includes every account when the month before was not started. The outlook says when either is the case.
 - The outlook leaves out later card purchases, one-time items and unfinished items. The reserve stays as it is today. Nothing is saved.
 
+## Earlier months
+
+- Any started month before the current one shows its items and totals: planned, and paid or received. Excluded items are listed and count in no total. Reading does not show balances or spending that was not planned.
+- For an item that was carried over, a payment counts in the month that its own date decides, whenever it was linked: see "Carrying over". The payments of any other item count in its only month. A link that is removed counts in no month.
+- An item that left the month counts with the plan it had then, also if it was removed later. An item that arrived counts with what the payments of its earlier months left. Each payment therefore counts in one month. When that leaves nothing planned and nothing paid, the month does not list the item.
+- So linking a payment late, or correcting its date, can change a month that ended.
+
 ## Several requests at once
 
 - One user's budget changes wait for each other, by locking their `app_user` row. Changing or deleting a transaction, and recording one for an item, take the same lock before any account lock.

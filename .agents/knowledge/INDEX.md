@@ -10,6 +10,8 @@ As discovery questions are answered, list each new page below under its area wit
 - [POST /v1/budget-settings](api/endpoints/post__v1__budget-settings.md) — Setup, which also starts the current month.
 - [POST /v1/budgets](api/endpoints/post__v1__budgets.md) — Start the current month with last month's roles and what repeats.
 - [GET /v1/budgets/{month}](api/endpoints/get__v1__budgets__param-month.md) — The current month's figures, roles, card payments and items.
+- [GET /v1/budgets](api/endpoints/get__v1__budgets.md) — The earlier months that were started.
+- [GET /v1/budgets/{month}/results](api/endpoints/get__v1__budgets__param-month__results.md) — How an earlier month turned out.
 - [GET /v1/budget-outlook](api/endpoints/get__v1__budget-outlook.md) — The next six months.
 - [PATCH /v1/budgets/{month}/accounts/{accountId}](api/endpoints/patch__v1__budgets__param-month__accounts__param-accountid.md) — Change an account's role for the month.
 - [POST /v1/budgets/{month}/items](api/endpoints/post__v1__budgets__param-month__items.md) — Plan income or an expense.

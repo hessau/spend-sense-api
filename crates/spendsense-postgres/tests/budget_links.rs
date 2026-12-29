@@ -838,6 +838,127 @@ async fn an_unfinished_item_moves_to_the_new_month_with_its_payments(pool: PgPoo
     let view = f.db.month_budget(user.id, march, time(now)).await.unwrap();
     assert_eq!(view.items.len(), 1);
     assert_eq!(view.unfinished.len(), 3);
+
+    // Each payment counts in the month of its date, and all of these are linked in March. The one of
+    // December counts in January, the first month of the rent.
+    let pay = async |key: &str, date: &str, amount: &str| {
+        let mut draft = f.draft(user, TransactionType::Expense, amount);
+        draft.transaction_date = time(date);
+        let payment = f.record(user, draft).await;
+        f.link(user, key, payment, rent, amount).await.unwrap();
+        payment
+    };
+    pay("february", "2025-02-20T18:00:00Z", "1000").await;
+    let results = async |month| {
+        let past = f.db.past_month(user.id, month, time(now)).await.unwrap();
+        let rent = past.items.iter().find(|i| i.id == rent.id).unwrap();
+        let planned = rent.progress.planned.amount.clone();
+        let part = (planned, rent.progress.linked.clone(), rent.carried_over);
+        let totals = past.results().remove(&PESOS).unwrap();
+        (part, totals.planned_expenses, totals.paid)
+    };
+    // January also has 100 planned and paid, and the phone's 30. The excluded 70 are in no total.
+    let first = (money("8000"), money("5000"), true);
+    let january_results = (first, money("8130"), money("5100"));
+    assert_eq!(results(january()).await, january_results);
+    // February has its own rent of 8,000 and the phone too.
+    let february_results = |carried_over| {
+        (
+            (money("3000"), money("1000"), carried_over),
+            money("11030"),
+            money("1000"),
+        )
+    };
+    assert_eq!(results(february).await, february_results(false));
+
     let again = f.db.carry_over(user.id, march, vec![moved], time(now));
     again.await.unwrap();
+    pay("march", now, "500").await;
+    assert_eq!(results(february).await, february_results(true));
+    assert_eq!(results(january()).await, january_results);
+    // The evening of January 31 in Mexico is already February in UTC.
+    let evening = pay("evening", "2025-02-01T03:00:00Z", "200").await;
+    assert_eq!(
+        results(january()).await.0,
+        (money("8000"), money("5200"), true)
+    );
+    assert_eq!(
+        results(february).await.0,
+        (money("2800"), money("1000"), true)
+    );
+    // Correcting its date moves it.
+    let patch = TransactionPatch {
+        transaction_date: Some(time("2025-02-02T18:00:00Z")),
+        ..Default::default()
+    };
+    f.db.update(user.id, evening, patch).await.unwrap();
+    assert_eq!(results(january()).await, january_results);
+    assert_eq!(
+        results(february).await.0,
+        (money("3000"), money("1200"), true)
+    );
+
+    // The first payment was for another item. Unlinked, it counts for the rent in no month.
+    let wrong = f.offered(user, payment).await.unwrap();
+    let wrong = wrong.links.iter().find(|l| l.item_id == rent.id).unwrap();
+    f.db.remove_link(user.id, wrong.id).await.unwrap();
+    assert_eq!(
+        results(january()).await,
+        (
+            (money("8000"), money("0"), true),
+            money("8130"),
+            money("100")
+        )
+    );
+    assert_eq!(
+        results(february).await.0,
+        (money("8000"), money("1200"), true)
+    );
+    // Editing the item now does not change what January planned.
+    let view = f.db.month_budget(user.id, march, time(now)).await.unwrap();
+    let item = view.items.iter().find(|i| i.id == rent.id).unwrap();
+    let rename = ItemPatch {
+        name: Some("Other".into()),
+        ..Default::default()
+    };
+    let saved = SavedItem {
+        id: item.id,
+        version: item.version,
+    };
+    f.db.change_item(user.id, saved, rename, Scope::ThisMonth, time(now))
+        .await
+        .unwrap();
+    let past = f.db.past_month(user.id, january(), time(now));
+    assert!(past.await.unwrap().items.iter().all(|i| i.name != "Other"));
+
+    // Paying February's own rent late takes it off the list.
+    assert_eq!(view.unfinished.len(), 2);
+    let own = view.unfinished.iter().find(|i| i.id != phone.id).unwrap();
+    let own = SavedItem {
+        id: own.id,
+        version: own.version,
+    };
+    let payment = f.pay(user, "8000").await;
+    f.link(user, "own", payment, own, "8000").await.unwrap();
+    let view = f.db.month_budget(user.id, march, time(now)).await.unwrap();
+    assert_eq!(names(&view.unfinished), [phone.id]);
+
+    // Nothing of the phone belongs to February once a payment of January covers all of it.
+    let phone_in = async |month| {
+        let past = f.db.past_month(user.id, month, time(now)).await.unwrap();
+        past.items.iter().any(|item| item.id == phone.id)
+    };
+    assert!(phone_in(january()).await && phone_in(february).await);
+    let mut draft = f.draft(user, TransactionType::Expense, "30");
+    draft.transaction_date = time("2025-01-30T18:00:00Z");
+    let late = f.record(user, draft).await;
+    f.link(user, "phone", late, phone, "30").await.unwrap();
+    assert!(phone_in(january()).await && !phone_in(february).await);
+
+    let months = f.db.past_months(user.id, time(now)).await.unwrap();
+    assert_eq!(months, [february, january()]);
+    for (who, month) in [(user, march), (other, february)] {
+        let refused = f.db.past_month(who.id, month, time(now)).await;
+        assert_eq!(refused.unwrap_err(), Refused(PastMonthNotFound));
+    }
 }
