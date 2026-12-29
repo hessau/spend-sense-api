@@ -82,7 +82,7 @@ Run `./scripts/verify` at each step, and `./scripts/verify-full` at the end.
 ## Progress
 
 - [x] Step 1 (December 28, 2026)
-- [ ] Step 2
+- [x] Step 2 (December 28, 2026)
 - [ ] Step 3
 - [ ] Step 4
 
@@ -100,6 +100,7 @@ The owner asked for this plan to be written and built without waiting, and audit
 | 2026-12-28 | D15: an earlier month shows plan and payments, not balances | Those are facts that are saved. Old balances and projections would have to be rebuilt | - |
 | 2026-12-29 | D23: the payment's date decides its month | The owner chose it, as in [slice 4](budget-carryover.md) | The time when the link was made |
 | 2026-12-28 | D16: the future is an outlook, not a plan | Planning future months needs items, roles and versions for months that have not started | - |
+| 2026-12-28 | D24: the outlook says when a bill is waiting to be closed or an account has no role | A review showed that its figures are then too high or too low without a hint. The alternative was to guess the missing bill | - |
 
 ## Outcomes & Retrospective
 

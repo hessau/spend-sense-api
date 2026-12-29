@@ -337,6 +337,44 @@ impl MonthBudget {
     }
 }
 
+/// How many months the outlook shows.
+pub const OUTLOOK_MONTHS: usize = 6;
+
+/// What the months after the current one are made of, read at one point in time.
+#[derive(Clone, Debug)]
+pub struct Outlook {
+    pub current: MonthBudget,
+    /// What repeats, also when this month's item is excluded.
+    pub templates: Vec<TemplateFields>,
+    /// The bills of `current`, and those that later installments will be in.
+    pub cards: Vec<CardBills>,
+}
+
+impl Outlook {
+    /// A card has a bill to close. Its newer purchases are in no bill, so they are missing here.
+    pub fn closing_pending(&self) -> bool {
+        self.current.cards.iter().any(|card| card.closing_pending)
+    }
+
+    /// Some account has no role yet, so its money is not counted.
+    pub fn roles_missing(&self) -> bool {
+        self.current.accounts.iter().any(|a| a.role.is_none())
+    }
+
+    pub fn months(&self, count: usize) -> Vec<MonthAhead> {
+        months_ahead(
+            self.current.month,
+            &self.current.figures(),
+            |month| {
+                let items = self.templates.iter().flat_map(|t| t.items_in(month));
+                items.map(|item| item.planned).collect()
+            },
+            &self.cards,
+            count,
+        )
+    }
+}
+
 /// `now` decides which month is current, in the user's saved time zone.
 #[async_trait]
 pub trait BudgetStore: TemplateStore {
@@ -353,6 +391,8 @@ pub trait BudgetStore: TemplateStore {
         month: BudgetMonth,
         now: DateTime<Utc>,
     ) -> Result<MonthBudget, BudgetError>;
+    /// Never saves anything.
+    async fn outlook(&self, owner: i64, now: DateTime<Utc>) -> Result<Outlook, BudgetError>;
     /// Repeating a request with its key returns the first answer.
     async fn start_month(
         &self,

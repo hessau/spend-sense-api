@@ -309,6 +309,7 @@ All budget routes require a completed authenticated profile and work on the curr
 | POST | `/v1/budget-settings` | 201 saves the time zone and account roles, and starts the current month |
 | POST | `/v1/budgets` | 201 starts the current month with last month's roles and what repeats |
 | GET | `/v1/budgets/{month}` | 200 figures by currency, account roles, card payments due and items; a forecast with `saved: false` before the month starts |
+| GET | `/v1/budget-outlook` | 200 the next six months by currency, from repeating items and known card payments |
 | PATCH | `/v1/budgets/{month}/accounts/{accountId}` | 200 changes an account's role; needs `expected_version` |
 | POST | `/v1/budgets/{month}/items` | 201 adds planned income or an expense |
 | POST | `/v1/budgets/{month}/carry-overs` | 200 moves unfinished items of earlier months to the current one, all or none; needs the version of each |

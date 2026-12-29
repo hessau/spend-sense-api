@@ -752,6 +752,40 @@ async fn snapshot(db: &Postgres) -> Result<Tx<'static, Pg>, BudgetError> {
     Ok(tx)
 }
 
+async fn read_month(
+    tx: &mut Tx<'_, Pg>,
+    owner: i64,
+    settings: Option<BudgetSettings>,
+    month: BudgetMonth,
+) -> Result<MonthBudget, BudgetError> {
+    let current = current(tx, owner, settings.as_ref()).await?;
+    let version = require_current(current, month)?.version;
+    let mut last = last_items(tx, owner, month).await?;
+    let (roles, repeating) = match version {
+        Some(_) => (saved_roles(tx, owner, month).await?, Vec::new()),
+        None => (
+            last_month_roles(tx, owner, month).await?,
+            items_to_add(tx, owner, month).await?,
+        ),
+    };
+    last.retain(|item| version.is_some() && item.progress().is_unfinished());
+    let currency_codes: Vec<(i64, String)> = sqlx::query_as("SELECT id,code FROM currency")
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(storage)?;
+    Ok(MonthBudget {
+        month,
+        timezone: settings.ok_or(BudgetRefusal::SetupRequired)?.timezone,
+        version,
+        accounts: accounts(tx, owner, &roles).await?,
+        cards: cards(tx, owner).await?,
+        items: items(tx, owner, month).await?,
+        unfinished: last,
+        repeating,
+        currency_codes: currency_codes.into_iter().collect(),
+    })
+}
+
 #[async_trait]
 impl BudgetStore for Postgres {
     async fn budget_settings(
@@ -771,31 +805,34 @@ impl BudgetStore for Postgres {
     ) -> Result<MonthBudget, BudgetError> {
         let mut tx = snapshot(self).await?;
         let settings = settings(&mut tx, owner, now).await?;
-        let current = current(&mut tx, owner, settings.as_ref()).await?;
-        let version = require_current(current, month)?.version;
-        let mut last = last_items(&mut tx, owner, month).await?;
-        let (roles, repeating) = match version {
-            Some(_) => (saved_roles(&mut tx, owner, month).await?, Vec::new()),
-            None => (
-                last_month_roles(&mut tx, owner, month).await?,
-                items_to_add(&mut tx, owner, month).await?,
-            ),
-        };
-        last.retain(|item| version.is_some() && item.progress().is_unfinished());
-        let currency_codes: Vec<(i64, String)> = sqlx::query_as("SELECT id,code FROM currency")
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(storage)?;
-        Ok(MonthBudget {
-            month,
-            timezone: settings.ok_or(BudgetRefusal::SetupRequired)?.timezone,
-            version,
-            accounts: accounts(&mut tx, owner, &roles).await?,
-            cards: cards(&mut tx, owner).await?,
-            items: items(&mut tx, owner, month).await?,
-            unfinished: last,
-            repeating,
-            currency_codes: currency_codes.into_iter().collect(),
+        read_month(&mut tx, owner, settings, month).await
+    }
+
+    async fn outlook(&self, owner: i64, now: DateTime<Utc>) -> Result<Outlook, BudgetError> {
+        let mut tx = snapshot(self).await?;
+        let settings = settings(&mut tx, owner, now).await?;
+        let month = settings.as_ref().map(|settings| settings.current_month);
+        let month = month.ok_or(BudgetRefusal::SetupRequired)?;
+        let current = read_month(&mut tx, owner, settings, month).await?;
+        let templates = live_templates(&mut tx, owner).await?;
+        let mut cards = Vec::with_capacity(current.cards.len());
+        for card in &current.cards {
+            let mut bills = card.bills.clone();
+            let later =
+                credit_card::installment_bills(&mut tx, owner, card.account_id, bills.currency_id)
+                    .await
+                    .map_err(storage)?;
+            let later = later.into_iter().filter(|bill| bill.statement_id.is_none());
+            bills.bills.extend(later.map(|bill| CardBill {
+                due_date: bill.period.due_date,
+                amount: bill.scheduled_principal,
+            }));
+            cards.push(bills);
+        }
+        Ok(Outlook {
+            current,
+            templates: templates.into_iter().map(|t| t.fields).collect(),
+            cards,
         })
     }
 
