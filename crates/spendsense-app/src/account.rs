@@ -149,6 +149,8 @@ pub enum AccountError {
     InvalidType,
     InvalidInput,
     Closed,
+    /// An inactive account takes no new money.
+    Inactive,
     InvalidCurrency,
     CurrencyExists,
     CurrencyInactive,

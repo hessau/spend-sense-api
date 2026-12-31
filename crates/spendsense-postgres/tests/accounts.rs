@@ -1100,3 +1100,52 @@ async fn transaction_history_cannot_change_inactive_position_balance(pool: PgPoo
         Err(AccountError::NonzeroBalance)
     );
 }
+
+#[sqlx::test(migrations = false)]
+async fn an_inactive_account_takes_no_opening_balance(pool: PgPool) {
+    use spendsense_app::account::{AccountChange, CurrencyChange};
+    let db = Arc::new(Postgres::from_pool(pool.clone()));
+    db.migrate().await.unwrap();
+    let user = owner(&db, "paused", true).await;
+    let (mxn, usd, eur) = (
+        currency_id(&pool, "MXN").await,
+        currency_id(&pool, "USD").await,
+        currency_id(&pool, "EUR").await,
+    );
+    let accounts = Accounts::new(db.clone());
+    let account = accounts
+        .create(user, "Wallet", None, 1, &[setup(mxn, true, "100")])
+        .await
+        .unwrap();
+    accounts
+        .set_status(user, account.id, AccountStatus::Inactive)
+        .await
+        .unwrap();
+    let movements = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM financial_transaction")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    let before = movements().await;
+    let add = |id, opening| AccountChange::Currency(CurrencyChange::Add(setup(id, false, opening)));
+    for opening in ["500", "-0.01"] {
+        assert_eq!(
+            db.change(user, account.id, add(usd, opening)).await,
+            Err(AccountError::Inactive),
+            "{opening}"
+        );
+    }
+    let same = accounts.get(user, account.id).await.unwrap();
+    assert_eq!(same.currencies.len(), 1);
+    assert_eq!(movements().await, before);
+    // Without money it is configuration, which an inactive account still allows.
+    let configured = db.change(user, account.id, add(eur, "0")).await.unwrap();
+    assert_eq!(configured.currencies.len(), 2);
+    // Once active again, the opening balance is accepted.
+    accounts
+        .set_status(user, account.id, AccountStatus::Active)
+        .await
+        .unwrap();
+    db.change(user, account.id, add(usd, "500")).await.unwrap();
+}
