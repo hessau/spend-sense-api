@@ -231,6 +231,25 @@ async fn transfer_crud_replays_and_reconciles(pool: PgPool) {
     balance(&db, u, b, 2, 0).await;
 }
 #[sqlx::test(migrations = false)]
+async fn one_account_exchanges_between_its_currencies(pool: PgPool) {
+    let (db, u, _, a, _) = fixture(pool).await;
+    let mut exchange = transfer(a, a);
+    exchange.destination_currency_id = 2;
+    exchange.destination_amount = 1.into();
+    exchange.exchange_rate = "0.05".parse().unwrap();
+    let saved = db.create_transfer(u, "exchange", exchange).await.unwrap();
+    balance(&db, u, a, 1, 80).await;
+    balance(&db, u, a, 2, 1).await;
+    db.delete_transfer(u, saved.id).await.unwrap();
+    balance(&db, u, a, 1, 100).await;
+    balance(&db, u, a, 2, 0).await;
+    // The same currency of the same account is still not a transfer.
+    assert_eq!(
+        db.create_transfer(u, "same", transfer(a, a)).await,
+        Err(TransactionError::InvalidInput)
+    );
+}
+#[sqlx::test(migrations = false)]
 async fn transfers_validate_and_rollback_both_sides(pool: PgPool) {
     let (db, u, _, a, _) = fixture(pool.clone()).await;
     let b = account(&db, u, "Savings").await;

@@ -26,7 +26,8 @@ impl TransferDraft {
         ]
         .iter()
         .any(|v| *v <= 0)
-            || self.source_account_id == self.destination_account_id
+            || (self.source_account_id == self.destination_account_id
+                && self.source_currency_id == self.destination_currency_id)
         {
             return Err(TransactionError::InvalidInput);
         }
@@ -180,6 +181,13 @@ mod tests {
         let mut d = v.clone();
         d.destination_amount = 2.into();
         assert!(d.normalize().is_err());
+        // One account can exchange between two of its currencies.
+        let mut d = v.clone();
+        d.destination_account_id = 1;
+        d.destination_currency_id = 2;
+        d.destination_amount = 2.into();
+        d.exchange_rate = 2.into();
+        assert!(d.normalize().is_ok());
         assert!(TransferPatch::default().apply(v.clone()).is_err());
         assert!(
             TransferPatch {
