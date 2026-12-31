@@ -1348,7 +1348,16 @@ pub(crate) async fn purchase_preview(
         .map_err(|e| ApiError::validation(id.clone(), vec![e]))?;
     let preview = preview_purchase(store.as_ref(), profile.user.id, plan, Utc::now())
         .await
-        .map_err(|e| map_error(e, id))?;
+        .map_err(|e| match e {
+            // The general message names fields a purchase does not have.
+            BudgetError::InvalidInput => {
+                let message = "The price must be above zero, with no more decimals than its \
+                               currency has, and enough for every payment to be at least the \
+                               currency's smallest amount. A card must use the same currency";
+                ApiError::validation(id, vec![field("input", message)])
+            }
+            e => map_error(e, id),
+        })?;
     Ok(Json(DataEnvelope {
         data: preview.into(),
     }))

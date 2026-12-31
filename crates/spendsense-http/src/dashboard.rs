@@ -1,8 +1,8 @@
 use crate::{
     AppState,
     auth::AuthenticatedProfile,
-    error::{ApiError, DataEnvelope, RequestId},
-    transaction::{TransactionResponse, date, map_error},
+    error::{ApiError, DataEnvelope, FieldError, RequestId},
+    transaction::{TransactionResponse, date, explain_filter, map_error},
 };
 use axum::{
     Extension, Json, Router,
@@ -24,16 +24,26 @@ pub(crate) struct SummaryQuery {
     to: Option<String>,
 }
 impl SummaryQuery {
-    fn filter(self) -> Result<TransactionFilter, TransactionError> {
-        let f = TransactionFilter {
-            account_id: self.account_id,
-            currency_id: self.currency_id,
-            from: self.from.as_deref().map(date).transpose()?,
-            to: self.to.as_deref().map(date).transpose()?,
-            ..Default::default()
+    fn filter(self) -> Result<TransactionFilter, Vec<FieldError>> {
+        let valid = || {
+            let f = TransactionFilter {
+                account_id: self.account_id,
+                currency_id: self.currency_id,
+                from: self.from.as_deref().map(date).transpose()?,
+                to: self.to.as_deref().map(date).transpose()?,
+                ..Default::default()
+            };
+            f.validate()?;
+            Ok::<_, TransactionError>(f)
         };
-        f.validate()?;
-        Ok(f)
+        valid().map_err(|_| {
+            let ids = [
+                ("account_id", self.account_id),
+                ("currency_id", self.currency_id),
+                ("category_id", None),
+            ];
+            explain_filter(self.from.as_deref(), self.to.as_deref(), ids).done()
+        })
     }
 }
 #[derive(Serialize, utoipa::ToSchema)]
@@ -136,7 +146,9 @@ pub(crate) async fn summary(
     q: Result<Query<SummaryQuery>, QueryRejection>,
 ) -> Result<Json<DataEnvelope<SummaryResponse>>, ApiError> {
     let Query(q) = q.map_err(|_| map_error(TransactionError::InvalidInput, id.clone()))?;
-    let f = q.filter().map_err(|e| map_error(e, id.clone()))?;
+    let f = q
+        .filter()
+        .map_err(|fields| ApiError::validation(id.clone(), fields))?;
     let v = s
         .dashboard
         .as_ref()
