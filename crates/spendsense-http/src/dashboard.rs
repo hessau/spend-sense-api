@@ -52,6 +52,9 @@ struct AccountBalance {
     currency_id: i64,
     currency_code: String,
     balance: String,
+    /// False for a closed or deactivated account. Its money is listed but not summed into
+    /// `balances_by_currency`, which stays the money that can still be spent.
+    active: bool,
 }
 #[derive(Serialize, utoipa::ToSchema)]
 struct CurrencyBalance {
@@ -85,7 +88,7 @@ pub(crate) struct SummaryResponse {
 impl From<DashboardSummary> for SummaryResponse {
     fn from(v: DashboardSummary) -> Self {
         let mut grouped = BTreeMap::<i64, (String, bigdecimal::BigDecimal)>::new();
-        for b in &v.balances {
+        for b in v.balances.iter().filter(|b| b.active) {
             let entry = grouped
                 .entry(b.currency_id)
                 .or_insert_with(|| (b.currency_code.clone(), 0.into()));
@@ -101,6 +104,7 @@ impl From<DashboardSummary> for SummaryResponse {
                     currency_id: b.currency_id,
                     currency_code: b.currency_code,
                     balance: b.balance.normalized().to_plain_string(),
+                    active: b.active,
                 })
                 .collect(),
             balances_by_currency: grouped
