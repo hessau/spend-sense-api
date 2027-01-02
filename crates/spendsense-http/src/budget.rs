@@ -2502,7 +2502,7 @@ pub(crate) mod tests {
                 role,
                 json!({"role": "reserve"}),
                 400,
-                "invalid_json",
+                "validation_error",
             ),
             (
                 "PATCH",
@@ -2585,7 +2585,15 @@ pub(crate) mod tests {
         let mut unnamed = rent();
         unnamed.as_object_mut().unwrap().remove("name");
         for (method, uri, body, status, code, at) in [
-            ("POST", items, unnamed, 400, "invalid_json", None),
+            // Valid JSON that leaves a required field out now names that field.
+            (
+                "POST",
+                items,
+                unnamed,
+                400,
+                "validation_error",
+                Some("name"),
+            ),
             (
                 "POST",
                 items,
@@ -2647,8 +2655,8 @@ pub(crate) mod tests {
                 item,
                 json!({"included": false}),
                 400,
-                "invalid_json",
-                None,
+                "validation_error",
+                Some("expected_version"),
             ),
             (
                 "PATCH",
@@ -2809,7 +2817,7 @@ pub(crate) mod tests {
                 "5/links",
                 json!({"transaction_id": 11}),
                 400,
-                "invalid_json",
+                "validation_error",
             ),
             ("POST", "x/links", link(11, "1"), 400, "validation_error"),
         ] {

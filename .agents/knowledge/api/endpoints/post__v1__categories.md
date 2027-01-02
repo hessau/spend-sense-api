@@ -4,7 +4,7 @@ Last verified: 2026-10-03
 
 Accepts JSON `{"name":"Food","type":"expense"}`; both fields are required and no other fields are accepted. Creates an active personal category owned by the authenticated caller and returns 201 with one category object in `data`.
 
-The stored name is trimmed and validated. Malformed JSON, missing/wrong-shaped fields and unknown fields return 400 `invalid_json`. Invalid name/type returns 400 `validation_error`. Duplicate active personal name within the caller/type returns 409 `category_name_taken`. Personal categories may use system names and other users' names. There is no public system-category creation route.
+The stored name is trimmed and validated. Malformed JSON, wrong-shaped fields and unknown fields return 400 `invalid_json`. A field the body leaves out returns 400 `validation_error` naming that field. Invalid name/type returns 400 `validation_error`. Duplicate active personal name within the caller/type returns 409 `category_name_taken`. Personal categories may use system names and other users' names. There is no public system-category creation route.
 
 All requests require Bearer authentication and a complete local profile. The shared [sign-in flow](../../flows/sign-in-and-profile.md) describes provisioning and its provider/storage failures. Missing/invalid bearer credentials return 401 `unauthorized`; incomplete profiles return 403 `profile_required`. Unexpected category storage failures return sanitized 500 `internal_error`.
 

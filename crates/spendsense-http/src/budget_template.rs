@@ -515,8 +515,8 @@ mod tests {
                 one,
                 input(json!({}), json!({})),
                 400,
-                "invalid_json",
-                None,
+                "validation_error",
+                Some("expected_version"),
             ),
             (
                 "PATCH",
