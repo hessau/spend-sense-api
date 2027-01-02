@@ -1,4 +1,6 @@
-use crate::transaction::{NullablePatch, TransactionError, validate_amount};
+use crate::transaction::{
+    NullablePatch, TransactionError, valid_id, validate_amount, validate_notes,
+};
 use async_trait::async_trait;
 use bigdecimal::BigDecimal;
 use chrono::{DateTime, Utc};
@@ -25,7 +27,7 @@ impl TransferDraft {
             self.destination_currency_id,
         ]
         .iter()
-        .any(|v| *v <= 0)
+        .any(|v| valid_id(*v).is_err())
             || (self.source_account_id == self.destination_account_id
                 && self.source_currency_id == self.destination_currency_id)
         {
@@ -33,14 +35,10 @@ impl TransferDraft {
         }
         validate_amount(&self.source_amount, 4)?;
         validate_amount(&self.destination_amount, 4)?;
-        if self.exchange_rate <= 0
-            || self.exchange_rate >= 10_000_000_000_i64
-            || self.exchange_rate != self.exchange_rate.with_scale(10)
-        {
-            return Err(TransactionError::InvalidInput);
-        }
+        validate_rate(&self.exchange_rate)?;
         if self.source_currency_id == self.destination_currency_id
-            && (self.source_amount != self.destination_amount || self.exchange_rate != 1)
+            && !(same_currency_amounts(&self.source_amount, &self.destination_amount)
+                && same_currency_rate(&self.exchange_rate))
         {
             return Err(TransactionError::InvalidInput);
         }
@@ -50,15 +48,24 @@ impl TransferDraft {
                 crate::account::normalize_text(&s, 300).map_err(|_| TransactionError::InvalidInput)
             })
             .transpose()?;
-        if self
-            .notes
-            .as_ref()
-            .is_some_and(|s| s.chars().count() > 4000 || s.contains('\0'))
-        {
-            return Err(TransactionError::InvalidInput);
-        }
+        self.notes.as_deref().map_or(Ok(()), validate_notes)?;
         Ok(self)
     }
+}
+/// A rate is above zero, below ten thousand million, with at most 10 decimals.
+pub fn validate_rate(rate: &BigDecimal) -> Result<(), TransactionError> {
+    if *rate <= 0 || *rate >= 10_000_000_000_i64 || *rate != rate.with_scale(10) {
+        return Err(TransactionError::InvalidInput);
+    }
+    Ok(())
+}
+/// With one currency on both sides, what leaves is what arrives.
+pub fn same_currency_amounts(source: &BigDecimal, destination: &BigDecimal) -> bool {
+    source == destination
+}
+/// With one currency on both sides, the rate is 1.
+pub fn same_currency_rate(rate: &BigDecimal) -> bool {
+    *rate == 1
 }
 #[derive(Clone, Debug, Default)]
 pub struct TransferPatch {
