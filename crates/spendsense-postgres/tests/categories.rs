@@ -102,10 +102,40 @@ async fn category_contract(pool: PgPool) {
         .create(alice, "CUSTOM", CategoryType::Income)
         .await
         .unwrap();
+    // A system category is one of the person's active categories, so its name is taken (8.11).
+    for name in ["Food", " food ", "FOOD"] {
+        assert_eq!(
+            categories.create(alice, name, CategoryType::Expense).await,
+            Err(CategoryError::DuplicateName)
+        );
+    }
+    // The same name for the other type is still free, and so is a system name that is inactive
+    // for nobody: "Food" is an expense, never an income.
     categories
-        .create(alice, "Food", CategoryType::Expense)
+        .create(alice, "Food", CategoryType::Income)
         .await
         .unwrap();
+    // Renaming onto a system name, and changing type onto one, are refused the same way.
+    let spare = categories
+        .create(alice, "Spare", CategoryType::Expense)
+        .await
+        .unwrap();
+    assert_eq!(
+        categories
+            .update(alice, spare.id, Some("Housing"), None)
+            .await,
+        Err(CategoryError::DuplicateName)
+    );
+    let salary = categories
+        .create(alice, "Salary", CategoryType::Expense)
+        .await
+        .unwrap();
+    assert_eq!(
+        categories
+            .update(alice, salary.id, None, Some(CategoryType::Income))
+            .await,
+        Err(CategoryError::DuplicateName)
+    );
     assert!(
         !categories
             .list(alice, CategoryFilter::default())

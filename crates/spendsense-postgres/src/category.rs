@@ -42,6 +42,24 @@ fn map_error(error: sqlx::Error) -> CategoryError {
         CategoryError::Storage
     }
 }
+/// Requirement 8.11 from the person's seat: a system category is one of their active categories,
+/// so a personal one may not repeat its name and type. A unique index cannot say this, because a
+/// system row has no owner and so must clash with every user's rows.
+async fn repeats_a_system_name<'a, E: sqlx::PgExecutor<'a>>(
+    db: E,
+    name: &str,
+    kind: &str,
+) -> Result<bool, CategoryError> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM category WHERE is_system AND status='active'
+         AND deleted_at IS NULL AND type=$1 AND lower(btrim(name))=lower(btrim($2)))",
+    )
+    .bind(kind)
+    .bind(name)
+    .fetch_one(db)
+    .await
+    .map_err(map_error)
+}
 #[async_trait]
 impl CategoryStore for Postgres {
     async fn list(
@@ -81,6 +99,9 @@ impl CategoryStore for Postgres {
         name: &str,
         kind: CategoryType,
     ) -> Result<Category, CategoryError> {
+        if repeats_a_system_name(&self.pool, name, kind.as_str()).await? {
+            return Err(CategoryError::DuplicateName);
+        }
         let row: Row = sqlx::query_as(
             "INSERT INTO category(user_id,name,type) VALUES ($1,$2,$3)
              RETURNING id,user_id,name,type,status,is_system,0::bigint",
@@ -112,6 +133,14 @@ impl CategoryStore for Postgres {
                 (None, Some(if active { "active" } else { "inactive" }), None)
             }
         };
+        // A rename, a change of type and a reactivation can each land on a system name.
+        if name.is_some() || kind.is_some() || status == Some("active") {
+            let next_name = name.as_deref().unwrap_or(&current.name);
+            let next_kind = kind.unwrap_or(current.kind.as_str());
+            if repeats_a_system_name(&mut *tx, next_name, next_kind).await? {
+                return Err(CategoryError::DuplicateName);
+            }
+        }
         if kind.is_some_and(|kind| kind != current.kind.as_str()) {
             let referenced: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM financial_transaction WHERE category_id=$1)",

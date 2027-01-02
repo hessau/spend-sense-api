@@ -4,7 +4,7 @@ Last verified: 2026-10-03
 
 The category SQLx migration adds `category_type` (`income`, `expense`), `category_status` (`active`, `inactive`), and `category`. The category table has an identity BIGINT ID, nullable `user_id` referencing `app_user`, name (VARCHAR 100 with a nonblank check), type/status foreign keys, `is_system`, creation/update timestamps, and nullable `deleted_at`.
 
-`category_owner_origin` requires `is_system = (user_id IS NULL)`. Personal rows always have an owner; system rows have none. `category_user_id_idx` supports owner lookups. Two partial unique indexes separately enforce active nondeleted personal names per `(user_id, type, lower(btrim(name)))` and active nondeleted system names per `(type, lower(btrim(name)))`. This handles null owners explicitly and permits inactive duplicates.
+`category_owner_origin` requires `is_system = (user_id IS NULL)`. Personal rows always have an owner; system rows have none. `category_user_id_idx` supports owner lookups. Two partial unique indexes separately enforce active nondeleted personal names per `(user_id, type, lower(btrim(name)))` and active nondeleted system names per `(type, lower(btrim(name)))`. This handles null owners explicitly and permits inactive duplicates. A personal name clashing with an active system name cannot be an index, because a system row has no owner and must clash with every user's rows; the adapter checks it on create, rename, type change and reactivation.
 
 The initial active system seeds are:
 
