@@ -387,7 +387,7 @@ Transfers must not be modeled as categorized expenses because moving money betwe
 
 #### Business rules
 
-- The source and destination accounts must be different.
+- The source and destination account-currency pairs must be different. Transfers between different currencies within the same account are allowed, following BE-10.
 - The source currency must be enabled for the source account.
 - The destination currency must be enabled for the destination account.
 - A same-currency transfer normally uses a 1:1 exchange rate.
@@ -935,7 +935,7 @@ Public transaction/history APIs arrive in BE-09; transfer types arrive in BE-10.
 amounts and a positive decimal-string `exchange_rate` are required. Rate direction
 is destination units per source unit; destination amount must reconcile using
 half-up rounding to destination precision. Same-currency amounts are equal with
-rate 1; accounts must differ. Creates require durable per-user, transfer-scoped
+rate 1; the two sides must not be the same account and currency. Creates require durable per-user, transfer-scoped
 `Idempotency-Key` receipts with original-snapshot replay. Both movements are atomic
 and exposed in history with `transfer_id`; ordinary transaction mutations reject
 them. PATCH merges fields, clearing only nullable description/notes with null.
@@ -1243,7 +1243,7 @@ Resolve these before implementing the affected behavior:
 4. Resolved (BE-06): income seeds Salary, Freelance, Investments, Other income; expense seeds Housing, Food, Transportation, Utilities, Healthcare, Entertainment, Other expense.
 5. Resolved (BE-06): prohibit duplicate active personal names case-insensitively after trimming, per user and type.
 6. Resolved (BE-11, 2026-11-13): UTC reporting boundaries; APIs accept explicit RFC3339 offsets, inclusive `from` and exclusive `to`.
-7. Resolved (BE-10, 2026-11-13): transfers require different accounts, including cross-currency transfers.
+7. Resolved (BE-10, 2026-11-13; revised 2027-01-02): a user may exchange currencies within the same account. Only the same account with the same currency is rejected, because such a transfer moves nothing.
 
 ## 17. Data-model reference
 

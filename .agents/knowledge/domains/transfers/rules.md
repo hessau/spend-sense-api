@@ -2,7 +2,9 @@
 
 Last verified: 2026-11-15
 
-Transfers require different owned active accounts, active positions and an active self Person.
+Transfers require owned active accounts, active positions and an active self Person. The two
+sides must not be the same account and currency, which would move nothing; different currencies
+inside one account are a real exchange and are allowed (BE-10).
 Both positive amounts and rate are explicit exact decimals. Rate means destination units per
 source unit, positive and below 10^10, at most ten decimal places. Destination amount must equal
 source times rate, rounded half up to destination precision. Same-currency amounts match with

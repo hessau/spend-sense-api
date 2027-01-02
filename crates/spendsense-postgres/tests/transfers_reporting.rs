@@ -230,6 +230,30 @@ async fn transfer_crud_replays_and_reconciles(pool: PgPool) {
     balance(&db, u, b, 1, 100).await;
     balance(&db, u, b, 2, 0).await;
 }
+/// BE-10: different currencies inside one account are a real exchange. Both movements land on
+/// the two positions of the same account, and each balance changes exactly once.
+#[sqlx::test(migrations = false)]
+async fn exchanges_currencies_inside_one_account(pool: PgPool) {
+    let (db, u, _, a, _) = fixture(pool.clone()).await;
+    let mut v = transfer(a, a);
+    v.source_amount = 40.into();
+    v.destination_currency_id = 2;
+    v.destination_amount = 2.into();
+    v.exchange_rate = "0.05".parse().unwrap();
+    let t = db.create_transfer(u, "exchange", v.clone()).await.unwrap();
+    assert_ne!(t.source_transaction_id, t.destination_transaction_id);
+    balance(&db, u, a, 1, 60).await;
+    balance(&db, u, a, 2, 2).await;
+    // The same key with the same payload replays the one exchange instead of making a second.
+    let again = db.create_transfer(u, "exchange", v.clone()).await.unwrap();
+    assert_eq!(again.id, t.id);
+    balance(&db, u, a, 1, 60).await;
+    balance(&db, u, a, 2, 2).await;
+    // Deleting it removes both movements and restores both positions.
+    db.delete_transfer(u, t.id).await.unwrap();
+    balance(&db, u, a, 1, 100).await;
+    balance(&db, u, a, 2, 0).await;
+}
 #[sqlx::test(migrations = false)]
 async fn transfers_validate_and_rollback_both_sides(pool: PgPool) {
     let (db, u, _, a, _) = fixture(pool.clone()).await;
@@ -244,6 +268,7 @@ async fn transfers_validate_and_rollback_both_sides(pool: PgPool) {
             Err(TransactionError::InvalidInput)
         );
     }
+    // The same account and the same currency moves nothing, so it stays refused.
     let mut bad = v.clone();
     bad.destination_account_id = a;
     assert_eq!(
