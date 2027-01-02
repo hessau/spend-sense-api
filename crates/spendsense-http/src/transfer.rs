@@ -208,6 +208,16 @@ impl ValidateInput for PatchTransfer {
         );
         explain_rate(&mut found, v.exchange_rate.optional().as_deref());
         found.date("transfer_date", v.transfer_date.optional().as_deref());
+        found.id("source_account_id", v.source_account_id.optional());
+        found.id("source_currency_id", v.source_currency_id.optional());
+        found.id(
+            "destination_account_id",
+            v.destination_account_id.optional(),
+        );
+        let currency = v.destination_currency_id.optional();
+        found.id("destination_currency_id", currency);
+        found.description(v.description.optional().flatten().as_deref());
+        found.notes(v.notes.optional().flatten().as_deref());
         if !found.0.is_empty() {
             return found.0;
         }
@@ -217,16 +227,28 @@ impl ValidateInput for PatchTransfer {
         }
     }
 }
-/// A refusal after the fields were read: only the saved currencies and the merged transfer can
-/// show it, so it names what the two sides must agree on.
+const RECONCILE: &str = "The amounts must fit their currencies' decimals, and the destination \
+                         amount must be the source amount times the exchange rate, rounded to \
+                         the destination currency's decimals";
+/// A new transfer refused after its fields were read: each value is right by itself, so only the
+/// saved currencies can show it, and it names what the two sides must agree on.
 fn refused(e: TransactionError, id: RequestId) -> ApiError {
     if e != TransactionError::InvalidInput {
         return map_error(e, id);
     }
-    let message = "The amounts must fit their currencies' decimals, and the destination amount \
-                   must be the source amount times the exchange rate, rounded to the destination \
-                   currency's decimals";
-    ApiError::validation(id, vec![field("destination_amount", message)])
+    ApiError::validation(id, vec![field("destination_amount", RECONCILE)])
+}
+/// A change refused after its fields were read: it does not fit what is already saved. The
+/// request cannot show which saved value it meets, so no single field is named.
+fn refused_change(e: TransactionError, id: RequestId) -> ApiError {
+    if e != TransactionError::InvalidInput {
+        return map_error(e, id);
+    }
+    let message = format!(
+        "This change does not fit the saved transfer. The two sides must be different accounts. \
+         With one currency on both sides the amounts are equal and the rate is 1. {RECONCILE}"
+    );
+    ApiError::validation(id, vec![field("input", &message)])
 }
 #[derive(Serialize, utoipa::ToSchema)]
 pub(crate) struct TransferResponse {
@@ -329,7 +351,7 @@ pub(crate) async fn update(
             body.patch().map_err(|e| map_error(e, id.clone()))?,
         )
         .await
-        .map_err(|e| refused(e, id))?;
+        .map_err(|e| refused_change(e, id))?;
     Ok(Json(DataEnvelope {
         data: result.into(),
     }))
@@ -594,6 +616,13 @@ mod tests {
             (json!({}), "input"),
             (json!({"transfer_date":"bad"}), "transfer_date"),
             (json!({"source_amount":"-1"}), "source_amount"),
+            (json!({"description":"x".repeat(301)}), "description"),
+            (json!({"notes":"x".repeat(4001)}), "notes"),
+            (json!({"source_account_id":0}), "source_account_id"),
+            (
+                json!({"destination_currency_id":-1}),
+                "destination_currency_id",
+            ),
         ] {
             let (_, answer) = send("PATCH", "/v1/transfers/1", b.clone(), false).await;
             assert_eq!(answer["error"]["fields"][0]["field"], named, "{b}");
