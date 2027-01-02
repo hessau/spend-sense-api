@@ -359,6 +359,11 @@ fn map_error(e: AccountError, id: RequestId) -> ApiError {
             "account_closed",
             "Closed accounts cannot be changed",
         ),
+        AccountError::Inactive => (
+            StatusCode::CONFLICT,
+            "account_inactive",
+            "Account is inactive",
+        ),
     };
     ApiError::new(status, code, message, id)
 }
@@ -570,7 +575,7 @@ pub(crate) async fn close(
     (status=401,description="unauthorized",body=crate::error::ErrorEnvelope),
     (status=403,description="profile_required",body=crate::error::ErrorEnvelope),
     (status=404,description="not_found",body=crate::error::ErrorEnvelope),
-    (status=409,description="account_closed, currency_exists, currency_inactive, primary_currency, last_active_currency or nonzero_balance",body=crate::error::ErrorEnvelope),
+    (status=409,description="account_closed, account_inactive (an opening balance on an inactive account), currency_exists, currency_inactive, primary_currency, last_active_currency or nonzero_balance",body=crate::error::ErrorEnvelope),
     (status=500,description="internal_error",body=crate::error::ErrorEnvelope)))]
 pub(crate) async fn add_currency(
     State(state): State<Arc<AppState>>,

@@ -309,6 +309,13 @@ impl AccountStore for Postgres {
             if current.category == "credit" && matches!(change, CurrencyChange::Add(_)) {
                 return Err(AccountError::CardImmutable);
             }
+            // An opening balance is a transaction, and an inactive account takes no new ones.
+            if let CurrencyChange::Add(added) = &change
+                && current.status != AccountStatus::Active
+                && !added.opening_balance.is_zero()
+            {
+                return Err(AccountError::Inactive);
+            }
             change_currency(&mut tx, &current, change).await?;
             let result = read_tx(&mut tx, user, id).await?;
             tx.commit().await.map_err(storage)?;
