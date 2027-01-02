@@ -113,25 +113,103 @@ impl CreateTransaction {
         })
     }
 }
-fn fields() -> Vec<FieldError> {
-    vec![FieldError {
-        field: "input".into(),
-        message: "Invalid transaction fields, amount, date, category or direction".into(),
-    }]
+pub(crate) fn field(name: &str, message: &str) -> FieldError {
+    FieldError {
+        field: name.into(),
+        message: message.into(),
+    }
 }
+/// For a refusal that no single field explains.
+fn fields() -> Vec<FieldError> {
+    vec![field(
+        "input",
+        "Some of these values cannot be used together",
+    )]
+}
+pub(crate) const AMOUNT: &str =
+    "Must be a plain number above zero, with at most 4 decimals and 15 digits before them";
+pub(crate) const DATE: &str = "Must be a date and time with its time zone";
+pub(crate) const DESCRIPTION: &str = "Must have 1 to 300 characters";
+pub(crate) const NOTES: &str = "Must have at most 4000 characters";
+pub(crate) const ID: &str = "Must be a positive whole number";
+
+/// Says which fields a refused request got wrong. It never decides whether the request is valid:
+/// `draft`, `patch` and `filter` do, with the rules of the app. This only names the field.
+#[derive(Default)]
+pub(crate) struct Explain(pub(crate) Vec<FieldError>);
+impl Explain {
+    pub(crate) fn check(&mut self, ok: bool, name: &str, message: &str) {
+        if !ok && !self.0.iter().any(|e| e.field == name) {
+            self.0.push(field(name, message));
+        }
+    }
+    pub(crate) fn id(&mut self, name: &str, value: Option<i64>) {
+        self.check(value.is_none_or(|v| valid_id(v).is_ok()), name, ID);
+    }
+    pub(crate) fn amount(&mut self, name: &str, value: Option<&str>) {
+        let ok = value.is_none_or(|v| parse_money(v).is_ok_and(|v| validate_amount(&v, 4).is_ok()));
+        self.check(ok, name, AMOUNT);
+    }
+    pub(crate) fn date(&mut self, name: &str, value: Option<&str>) {
+        self.check(value.is_none_or(|v| date(v).is_ok()), name, DATE);
+    }
+    pub(crate) fn description(&mut self, value: Option<&str>) {
+        let ok = value.is_none_or(|v| spendsense_app::account::normalize_text(v, 300).is_ok());
+        self.check(ok, "description", DESCRIPTION);
+    }
+    pub(crate) fn notes(&mut self, value: Option<&str>) {
+        let ok = value.is_none_or(|v| validate_notes(v).is_ok());
+        self.check(ok, "notes", NOTES);
+    }
+    /// The fields found, or the general message when none of them explains the refusal.
+    pub(crate) fn done(self) -> Vec<FieldError> {
+        if self.0.is_empty() { fields() } else { self.0 }
+    }
+}
+const KIND: &str = "Must be income, expense or adjustment";
+const DIRECTION: &str = "Must be increase or decrease";
 impl ValidateInput for CreateTransaction {
     fn validate(&self) -> Vec<FieldError> {
-        if self.draft().is_ok()
-            && self.budget_item_id.is_none_or(|id| id > 0)
-            && self
-                .installment_plan
-                .as_ref()
-                .is_none_or(|p| self.kind == "expense" && p.input().is_ok())
-        {
-            vec![]
-        } else {
-            fields()
+        let plan_fits = self
+            .installment_plan
+            .as_ref()
+            .is_none_or(|p| self.kind == "expense" && p.input().is_ok());
+        let item = self.budget_item_id.is_none_or(|id| valid_id(id).is_ok());
+        if self.draft().is_ok() && item && plan_fits {
+            return vec![];
         }
+        let mut found = Explain::default();
+        found.id("account_id", Some(self.account_id));
+        found.id("currency_id", Some(self.currency_id));
+        found.id("category_id", self.category_id);
+        found.id("budget_item_id", self.budget_item_id);
+        let kind = TransactionType::parse(&self.kind).ok();
+        found.check(kind.is_some(), "type", KIND);
+        let direction = self.adjustment_direction.as_deref();
+        let known = direction.is_none_or(|d| AdjustmentDirection::parse(d).is_ok());
+        found.check(known, "adjustment_direction", DIRECTION);
+        match kind {
+            Some(TransactionType::Adjustment) => {
+                let message = "An adjustment has no category";
+                found.check(self.category_id.is_none(), "category_id", message);
+                let message = "An adjustment needs a direction";
+                found.check(direction.is_some(), "adjustment_direction", message);
+            }
+            Some(_) => {
+                let message = "Income and expenses need a category";
+                found.check(self.category_id.is_some(), "category_id", message);
+                let message = "Only an adjustment has a direction";
+                found.check(direction.is_none(), "adjustment_direction", message);
+            }
+            None => {}
+        }
+        found.amount("amount", Some(&self.amount));
+        found.date("transaction_date", Some(&self.transaction_date));
+        found.description(Some(&self.description));
+        found.notes(self.notes.as_deref());
+        let message = "Only an expense can be paid in installments, with a valid plan";
+        found.check(plan_fits, "installment_plan", message);
+        found.done()
     }
 }
 // Deserialization runs only for present keys: explicit null is accepted only if T is Option.
@@ -234,11 +312,28 @@ impl PatchTransaction {
 }
 impl ValidateInput for PatchTransaction {
     fn validate(&self) -> Vec<FieldError> {
-        if self.clone().patch().is_ok() {
-            vec![]
-        } else {
-            fields()
+        let v = self.clone();
+        if v.clone().patch().is_ok() {
+            return vec![];
         }
+        let mut found = Explain::default();
+        found.id("account_id", v.account_id.optional());
+        found.id("currency_id", v.currency_id.optional());
+        found.id("category_id", v.category_id.optional().flatten());
+        let kind = v.kind.optional();
+        let known = kind.is_none_or(|k| TransactionType::parse(&k).is_ok());
+        found.check(known, "type", KIND);
+        let direction = v.adjustment_direction.optional().flatten();
+        let known = direction.is_none_or(|d| AdjustmentDirection::parse(&d).is_ok());
+        found.check(known, "adjustment_direction", DIRECTION);
+        found.amount("amount", v.amount.optional().as_deref());
+        found.date("transaction_date", v.transaction_date.optional().as_deref());
+        found.description(v.description.optional().as_deref());
+        found.notes(v.notes.optional().flatten().as_deref());
+        if found.0.is_empty() {
+            return vec![field("input", "Send at least one change")];
+        }
+        found.done()
     }
 }
 #[derive(Deserialize, utoipa::IntoParams)]
@@ -259,29 +354,65 @@ pub(crate) struct ListQuery {
     #[param(schema_with=sort_schema)]
     sort: Option<String>,
 }
+/// Names what is wrong with a period or a page of a list.
+pub(crate) fn explain_filter(
+    from: Option<&str>,
+    to: Option<&str>,
+    ids: [(&str, Option<i64>); 3],
+) -> Explain {
+    let mut found = Explain::default();
+    for (name, value) in ids {
+        found.id(name, value);
+    }
+    found.date("from", from);
+    found.date("to", to);
+    if let (Some(Ok(from)), Some(Ok(to))) = (from.map(date), to.map(date)) {
+        found.check(from < to, "to", "Must be after from");
+    }
+    found
+}
 impl ListQuery {
-    fn filter(self) -> Result<TransactionFilter, TransactionError> {
-        let f = TransactionFilter {
-            account_id: self.account_id,
-            currency_id: self.currency_id,
-            category_id: self.category_id,
-            kind: self
-                .kind
-                .as_deref()
-                .map(TransactionType::parse_stored)
-                .transpose()?,
-            from: self.from.as_deref().map(date).transpose()?,
-            to: self.to.as_deref().map(date).transpose()?,
-            limit: self.limit.unwrap_or(50),
-            offset: self.offset.unwrap_or(0),
-            sort: match self.sort.as_deref().unwrap_or("date_desc") {
-                "date_desc" => DateSort::Desc,
-                "date_asc" => DateSort::Asc,
-                _ => return Err(TransactionError::InvalidInput),
-            },
+    fn filter(self) -> Result<TransactionFilter, Vec<FieldError>> {
+        let sort = match self.sort.as_deref().unwrap_or("date_desc") {
+            "date_desc" => Some(DateSort::Desc),
+            "date_asc" => Some(DateSort::Asc),
+            _ => None,
         };
-        f.validate()?;
-        Ok(f)
+        let kind = self.kind.as_deref().map(TransactionType::parse_stored);
+        let valid = || {
+            let f = TransactionFilter {
+                account_id: self.account_id,
+                currency_id: self.currency_id,
+                category_id: self.category_id,
+                kind: kind.clone().transpose()?,
+                from: self.from.as_deref().map(date).transpose()?,
+                to: self.to.as_deref().map(date).transpose()?,
+                limit: self.limit.unwrap_or(50),
+                offset: self.offset.unwrap_or(0),
+                sort: sort.ok_or(TransactionError::InvalidInput)?,
+            };
+            f.validate()?;
+            Ok::<_, TransactionError>(f)
+        };
+        valid().map_err(|_| {
+            let ids = [
+                ("account_id", self.account_id),
+                ("currency_id", self.currency_id),
+                ("category_id", self.category_id),
+            ];
+            let mut found = explain_filter(self.from.as_deref(), self.to.as_deref(), ids);
+            let message = "Must be income, expense, adjustment, transfer_in or transfer_out";
+            found.check(kind.is_none_or(|k| k.is_ok()), "type", message);
+            let limit = self.limit.is_none_or(valid_limit);
+            found.check(limit, "limit", "Must be from 1 to 100");
+            found.check(
+                self.offset.is_none_or(valid_offset),
+                "offset",
+                "Must not be negative",
+            );
+            found.check(sort.is_some(), "sort", "Must be date_desc or date_asc");
+            found.done()
+        })
     }
 }
 #[derive(Serialize, utoipa::ToSchema)]
@@ -448,7 +579,9 @@ pub(crate) async fn list(
     query: Result<Query<ListQuery>, QueryRejection>,
 ) -> Result<Json<TransactionListEnvelope>, ApiError> {
     let Query(q) = query.map_err(|_| invalid(id.clone()))?;
-    let f = q.filter().map_err(|e| map_error(e, id.clone()))?;
+    let f = q
+        .filter()
+        .map_err(|fields| ApiError::validation(id.clone(), fields))?;
     let page = service(&state)
         .list(profile.user.id, f)
         .await
@@ -844,6 +977,90 @@ mod tests {
         for (body, status) in [(last(&with_item("5")), 201), (last(CREATE), 400)] {
             let (actual, _) = request("POST", "/v1/transactions", &body, true).await;
             assert_eq!(actual, status, "{body}");
+        }
+    }
+    #[tokio::test]
+    async fn a_refusal_names_the_field_that_is_wrong() {
+        let long = "x".repeat(301);
+        let cases = [
+            (CREATE.replace("\"10.00\"", "\"0\""), "amount"),
+            (CREATE.replace("\"10.00\"", "\"1.00001\""), "amount"),
+            (
+                CREATE.replace("\"10.00\"", "\"1000000000000000\""),
+                "amount",
+            ),
+            (
+                CREATE.replace("10:00:00-06:00", "10:00:00"),
+                "transaction_date",
+            ),
+            (CREATE.replace(" Income ", "   "), "description"),
+            (CREATE.replace(" Income ", &long), "description"),
+            (CREATE.replace("\"category_id\":1,", ""), "category_id"),
+            (CREATE.replace("\"income\"", "\"transfer_in\""), "type"),
+            (
+                CREATE.replace("\"income\"", "\"adjustment\""),
+                "category_id",
+            ),
+            (
+                CREATE.replace(
+                    "\"category_id\":1,",
+                    "\"category_id\":1,\"adjustment_direction\":\"up\",",
+                ),
+                "adjustment_direction",
+            ),
+        ];
+        for (body, field) in cases {
+            let (status, answer) = request("POST", "/v1/transactions", &body, true).await;
+            assert_eq!(status, 400, "{body}");
+            let fields = answer["error"]["fields"].as_array().unwrap();
+            assert!(
+                fields.iter().any(|f| f["field"] == field),
+                "{body}: {answer}"
+            );
+            assert!(
+                fields.iter().all(|f| f["field"] != "input"),
+                "{body}: {answer}"
+            );
+        }
+        // Only the amount is wrong, so only the amount is named.
+        let body = CREATE.replace("\"10.00\"", "\"-5\"");
+        let (_, answer) = request("POST", "/v1/transactions", &body, true).await;
+        let fields = answer["error"]["fields"].as_array().unwrap();
+        assert_eq!(fields.len(), 1, "{answer}");
+        assert_eq!(fields[0]["message"], AMOUNT);
+
+        for (body, field, message) in [
+            (r#"{"amount":"-1"}"#, "amount", AMOUNT),
+            (r#"{"description":" "}"#, "description", DESCRIPTION),
+            (
+                r#"{"transaction_date":"2026-11-12"}"#,
+                "transaction_date",
+                DATE,
+            ),
+            (r#"{"account_id":0}"#, "account_id", ID),
+            ("{}", "input", "Send at least one change"),
+        ] {
+            let (status, answer) = request("PATCH", "/v1/transactions/7", body, false).await;
+            assert_eq!(status, 400, "{body}");
+            let expected = serde_json::json!([{"field": field, "message": message}]);
+            assert_eq!(answer["error"]["fields"], expected, "{body}");
+        }
+
+        // A period that ends before it starts is about its dates, not about an amount.
+        let backwards = "from=2026-11-13T00:00:00Z&to=2026-11-12T00:00:00Z";
+        for (query, field) in [
+            (backwards, "to"),
+            ("from=2026-11-12", "from"),
+            ("limit=0", "limit"),
+            ("sort=newest", "sort"),
+            ("type=card", "type"),
+        ] {
+            let url = format!("/v1/transactions?{query}");
+            let (status, answer) = request("GET", &url, "", false).await;
+            assert_eq!(status, 400, "{query}");
+            let fields = answer["error"]["fields"].as_array().unwrap();
+            assert_eq!(fields.len(), 1, "{query}: {answer}");
+            assert_eq!(fields[0]["field"], field, "{query}: {answer}");
         }
     }
     #[tokio::test]

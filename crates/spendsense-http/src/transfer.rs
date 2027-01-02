@@ -2,7 +2,7 @@ use crate::{
     AppState,
     auth::AuthenticatedProfile,
     error::{ApiError, DataEnvelope, FieldError, RequestId},
-    transaction::{Input, date, key, map_error, path_id},
+    transaction::{Explain, Input, date, field, key, map_error, path_id},
     validation::{ValidateInput, ValidatedJson},
 };
 use axum::{
@@ -67,19 +67,48 @@ fn rate(s: &str) -> Result<bigdecimal::BigDecimal, TransactionError> {
     }
     s.parse().map_err(|_| TransactionError::InvalidInput)
 }
-fn fields() -> Vec<FieldError> {
-    vec![FieldError {
-        field: "input".into(),
-        message: "Invalid transfer fields, amounts, date or exchange rate".into(),
-    }]
+const RATE: &str = "Must be a plain number above zero, with at most 10 decimals";
+fn explain_rate(found: &mut Explain, value: Option<&str>) {
+    let ok = value.is_none_or(|v| rate(v).is_ok_and(|r| validate_rate(&r).is_ok()));
+    found.check(ok, "exchange_rate", RATE);
 }
 impl ValidateInput for CreateTransfer {
     fn validate(&self) -> Vec<FieldError> {
         if self.draft().is_ok() {
-            vec![]
-        } else {
-            fields()
+            return vec![];
         }
+        let mut found = Explain::default();
+        found.id("source_account_id", Some(self.source_account_id));
+        found.id("source_currency_id", Some(self.source_currency_id));
+        found.id("destination_account_id", Some(self.destination_account_id));
+        found.id(
+            "destination_currency_id",
+            Some(self.destination_currency_id),
+        );
+        found.check(
+            self.source_account_id != self.destination_account_id,
+            "destination_account_id",
+            "Must be a different account from the source",
+        );
+        found.amount("source_amount", Some(&self.source_amount));
+        found.amount("destination_amount", Some(&self.destination_amount));
+        explain_rate(&mut found, Some(&self.exchange_rate));
+        // Only when each value is right by itself can the two sides disagree.
+        if found.0.is_empty() && self.source_currency_id == self.destination_currency_id {
+            let same = money(&self.source_amount)
+                .ok()
+                .zip(money(&self.destination_amount).ok())
+                .is_some_and(|(a, b)| same_currency_amounts(&a, &b));
+            let message = "Must equal the source amount when both sides use one currency";
+            found.check(same, "destination_amount", message);
+            let one = rate(&self.exchange_rate).is_ok_and(|r| same_currency_rate(&r));
+            let message = "Must be 1 when both sides use one currency";
+            found.check(one, "exchange_rate", message);
+        }
+        found.date("transfer_date", Some(&self.transfer_date));
+        found.description(self.description.as_deref());
+        found.notes(self.notes.as_deref());
+        found.done()
     }
 }
 #[derive(Clone, Default, Deserialize, utoipa::ToSchema)]
@@ -168,12 +197,58 @@ impl PatchTransfer {
 }
 impl ValidateInput for PatchTransfer {
     fn validate(&self) -> Vec<FieldError> {
-        if self.clone().patch().is_ok() {
-            vec![]
-        } else {
-            fields()
+        // Checked before the merge: an amount of zero or less is refused whatever was saved, and
+        // after the merge nothing says which field it came from.
+        let v = self.clone();
+        let mut found = Explain::default();
+        found.amount("source_amount", v.source_amount.optional().as_deref());
+        found.amount(
+            "destination_amount",
+            v.destination_amount.optional().as_deref(),
+        );
+        explain_rate(&mut found, v.exchange_rate.optional().as_deref());
+        found.date("transfer_date", v.transfer_date.optional().as_deref());
+        found.id("source_account_id", v.source_account_id.optional());
+        found.id("source_currency_id", v.source_currency_id.optional());
+        found.id(
+            "destination_account_id",
+            v.destination_account_id.optional(),
+        );
+        let currency = v.destination_currency_id.optional();
+        found.id("destination_currency_id", currency);
+        found.description(v.description.optional().flatten().as_deref());
+        found.notes(v.notes.optional().flatten().as_deref());
+        if !found.0.is_empty() {
+            return found.0;
+        }
+        match self.clone().patch() {
+            Ok(_) => vec![],
+            Err(_) => vec![field("input", "Send at least one change")],
         }
     }
+}
+const RECONCILE: &str = "The amounts must fit their currencies' decimals, and the destination \
+                         amount must be the source amount times the exchange rate, rounded to \
+                         the destination currency's decimals";
+/// A new transfer refused after its fields were read: each value is right by itself, so only the
+/// saved currencies can show it, and it names what the two sides must agree on.
+fn refused(e: TransactionError, id: RequestId) -> ApiError {
+    if e != TransactionError::InvalidInput {
+        return map_error(e, id);
+    }
+    ApiError::validation(id, vec![field("destination_amount", RECONCILE)])
+}
+/// A change refused after its fields were read: it does not fit what is already saved. The
+/// request cannot show which saved value it meets, so no single field is named.
+fn refused_change(e: TransactionError, id: RequestId) -> ApiError {
+    if e != TransactionError::InvalidInput {
+        return map_error(e, id);
+    }
+    let message = format!(
+        "This change does not fit the saved transfer. The two sides must be different accounts. \
+         With one currency on both sides the amounts are equal and the rate is 1. {RECONCILE}"
+    );
+    ApiError::validation(id, vec![field("input", &message)])
 }
 #[derive(Serialize, utoipa::ToSchema)]
 pub(crate) struct TransferResponse {
@@ -234,7 +309,7 @@ pub(crate) async fn create(
             body.draft().map_err(|e| map_error(e, id.clone()))?,
         )
         .await
-        .map_err(|e| map_error(e, id))?;
+        .map_err(|e| refused(e, id))?;
     Ok((
         StatusCode::CREATED,
         Json(DataEnvelope {
@@ -276,7 +351,7 @@ pub(crate) async fn update(
             body.patch().map_err(|e| map_error(e, id.clone()))?,
         )
         .await
-        .map_err(|e| map_error(e, id))?;
+        .map_err(|e| refused_change(e, id))?;
     Ok(Json(DataEnvelope {
         data: result.into(),
     }))
@@ -510,6 +585,52 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(value["data"]["balances_by_currency"][0]["balance"], "-10");
         assert_eq!(value["data"]["timezone"], "UTC");
+    }
+    #[tokio::test]
+    async fn a_refused_transfer_names_the_field_that_is_wrong() {
+        use serde_json::json;
+        for (field, value, named) in [
+            ("source_amount", json!("0"), "source_amount"),
+            ("destination_amount", json!("1.00001"), "destination_amount"),
+            ("destination_amount", json!("21"), "destination_amount"),
+            ("exchange_rate", json!("1e0"), "exchange_rate"),
+            ("exchange_rate", json!("2"), "exchange_rate"),
+            ("destination_account_id", json!(1), "destination_account_id"),
+            ("transfer_date", json!("2026-11-12"), "transfer_date"),
+            ("description", json!("x".repeat(301)), "description"),
+            ("notes", json!("x".repeat(4001)), "notes"),
+        ] {
+            let mut b = body();
+            b[field] = value;
+            let (status, answer) = send("POST", "/v1/transfers", b.clone(), true).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{b}");
+            let expected: Vec<_> = answer["error"]["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| f["field"].as_str().unwrap().to_owned())
+                .collect();
+            assert_eq!(expected, [named], "{b}: {answer}");
+        }
+        for (b, named) in [
+            (json!({}), "input"),
+            (json!({"transfer_date":"bad"}), "transfer_date"),
+            (json!({"source_amount":"-1"}), "source_amount"),
+            (json!({"description":"x".repeat(301)}), "description"),
+            (json!({"notes":"x".repeat(4001)}), "notes"),
+            (json!({"source_account_id":0}), "source_account_id"),
+            (
+                json!({"destination_currency_id":-1}),
+                "destination_currency_id",
+            ),
+        ] {
+            let (_, answer) = send("PATCH", "/v1/transfers/1", b.clone(), false).await;
+            assert_eq!(answer["error"]["fields"][0]["field"], named, "{b}");
+        }
+        let url = "/v1/dashboard/summary?from=2026-11-13T00:00:00Z&to=2026-11-12T00:00:00Z";
+        let (_, answer) = send("GET", url, serde_json::Value::Null, false).await;
+        let expected = json!([{"field": "to", "message": "Must be after from"}]);
+        assert_eq!(answer["error"]["fields"], expected);
     }
     #[tokio::test]
     async fn rejects_invalid_transfer_and_summary_inputs() {
