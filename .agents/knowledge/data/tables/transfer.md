@@ -4,7 +4,7 @@ Last verified: 2026-11-15
 
 transfer stores user ownership, source/destination account-currency foreign keys, positive
 NUMERIC(19,4) amounts, NUMERIC(20,10) rate, timestamp, optional description/notes, linked movement
-IDs and audit timestamps. Account IDs differ. transfer(user_id,id) supports owner traversal.
+IDs and audit timestamps. transfer_shape rejects only the same account with the same currency. transfer(user_id,id) supports owner traversal.
 
 financial_transaction.transfer_id is required exactly for transfer_in/transfer_out. A partial
 unique index permits one movement per transfer/direction. Deferred triggers require two movements

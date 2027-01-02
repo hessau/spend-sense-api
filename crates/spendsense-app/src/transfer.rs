@@ -28,7 +28,7 @@ impl TransferDraft {
         ]
         .iter()
         .any(|v| valid_id(*v).is_err())
-            || self.source_account_id == self.destination_account_id
+            || self.same_position()
         {
             return Err(TransactionError::InvalidInput);
         }
@@ -49,6 +49,12 @@ impl TransferDraft {
             .transpose()?;
         self.notes.as_deref().map_or(Ok(()), validate_notes)?;
         Ok(self)
+    }
+    /// Both sides are the same position, so the transfer would move nothing. Following BE-10,
+    /// only this is refused: different currencies inside one account are a real exchange.
+    pub fn same_position(&self) -> bool {
+        self.source_account_id == self.destination_account_id
+            && self.source_currency_id == self.destination_currency_id
     }
 }
 /// A rate is above zero, below ten thousand million, with at most 10 decimals.
@@ -181,9 +187,18 @@ mod tests {
             d.exchange_rate = rate.parse().unwrap();
             assert!(d.normalize().is_err());
         }
+        // The same account and the same currency moves nothing, so it is refused.
         let mut d = v.clone();
         d.destination_account_id = 1;
         assert!(d.normalize().is_err());
+        // The same account with another currency is an exchange, so it is allowed (BE-10).
+        let mut d = v.clone();
+        d.destination_account_id = 1;
+        d.destination_currency_id = 2;
+        d.source_amount = 400.into();
+        d.destination_amount = 20.into();
+        d.exchange_rate = "0.05".parse().unwrap();
+        assert!(d.normalize().is_ok());
         let mut d = v.clone();
         d.destination_amount = 2.into();
         assert!(d.normalize().is_err());

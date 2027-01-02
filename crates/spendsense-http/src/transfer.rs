@@ -86,9 +86,10 @@ impl ValidateInput for CreateTransfer {
             Some(self.destination_currency_id),
         );
         found.check(
-            self.source_account_id != self.destination_account_id,
-            "destination_account_id",
-            "Must be a different account from the source",
+            !(self.source_account_id == self.destination_account_id
+                && self.source_currency_id == self.destination_currency_id),
+            "destination_currency_id",
+            "Must be a different currency when both sides are the same account",
         );
         found.amount("source_amount", Some(&self.source_amount));
         found.amount("destination_amount", Some(&self.destination_amount));
@@ -245,8 +246,9 @@ fn refused_change(e: TransactionError, id: RequestId) -> ApiError {
         return map_error(e, id);
     }
     let message = format!(
-        "This change does not fit the saved transfer. The two sides must be different accounts. \
-         With one currency on both sides the amounts are equal and the rate is 1. {RECONCILE}"
+        "This change does not fit the saved transfer. The two sides must not be the same account \
+         and currency. With one currency on both sides the amounts are equal and the rate is 1. \
+         {RECONCILE}"
     );
     ApiError::validation(id, vec![field("input", &message)])
 }
@@ -595,7 +597,13 @@ mod tests {
             ("destination_amount", json!("21"), "destination_amount"),
             ("exchange_rate", json!("1e0"), "exchange_rate"),
             ("exchange_rate", json!("2"), "exchange_rate"),
-            ("destination_account_id", json!(1), "destination_account_id"),
+            // The same account with the same currency moves nothing. The currency is named,
+            // because under BE-10 the account alone is allowed: only the pair is refused.
+            (
+                "destination_account_id",
+                json!(1),
+                "destination_currency_id",
+            ),
             ("transfer_date", json!("2026-11-12"), "transfer_date"),
             ("description", json!("x".repeat(301)), "description"),
             ("notes", json!("x".repeat(4001)), "notes"),
