@@ -8,6 +8,9 @@ pub struct Balance {
     pub currency_id: i64,
     pub currency_code: String,
     pub balance: BigDecimal,
+    /// A closed or deactivated account still holds what it held. Only active money is summed
+    /// into the per-currency totals; this says which rows those are.
+    pub active: bool,
 }
 #[derive(Clone, Debug)]
 pub struct PeriodTotal {

@@ -351,6 +351,40 @@ async fn concurrent_transfer_retries_and_updates(pool: PgPool) {
     balance(&db, u, a, 1, 50).await;
     balance(&db, u, b, 1, 150).await;
 }
+/// A closed account still holds what it held, so it is listed and marked. Only active money is
+/// summed per currency, because that is what can still be spent.
+#[sqlx::test(migrations = false)]
+async fn dashboard_lists_a_closed_account_and_leaves_it_out_of_the_totals(pool: PgPool) {
+    let (db, u, _, a, _) = fixture(pool).await;
+    let shut = account(&db, u, "Shut").await;
+    Accounts::new(db.clone())
+        .set_status(u, shut, AccountStatus::Closed)
+        .await
+        .unwrap();
+    let summary = db.dashboard(u, TransactionFilter::default()).await.unwrap();
+    let closed: Vec<_> = summary
+        .balances
+        .iter()
+        .filter(|b| b.account_id == shut)
+        .collect();
+    assert!(!closed.is_empty(), "a closed account is still listed");
+    assert!(closed.iter().all(|b| !b.active));
+    assert!(
+        summary
+            .balances
+            .iter()
+            .any(|b| b.account_id == a && b.active),
+        "the open account is still listed and active"
+    );
+    // Both hold MXN 100, so a total that counted the closed one would read 200.
+    let mxn: BigDecimal = summary
+        .balances
+        .iter()
+        .filter(|b| b.active && b.currency_id == 1)
+        .map(|b| b.balance.clone())
+        .sum();
+    assert_eq!(mxn, BigDecimal::from(100));
+}
 #[sqlx::test(migrations = false)]
 async fn dashboard_reconciles_filters_history_and_timezone(pool: PgPool) {
     let (db, u, bob, a, _) = fixture(pool).await;
@@ -451,7 +485,15 @@ async fn dashboard_reconciles_filters_history_and_timezone(pool: PgPool) {
         .await
         .unwrap();
     let closed = db.dashboard(u, f).await.unwrap();
-    assert!(!closed.balances.iter().any(|v| v.account_id == a));
+    // A closed account keeps its history, so it is still listed, marked as no longer active.
+    assert!(
+        closed
+            .balances
+            .iter()
+            .filter(|v| v.account_id == a)
+            .all(|v| !v.active)
+    );
+    assert!(closed.balances.iter().any(|v| v.account_id == a));
     assert_eq!(closed.totals[0].income, 60);
 }
 fn date(s: &str) -> DateTime<Utc> {
