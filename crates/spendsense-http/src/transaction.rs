@@ -144,7 +144,7 @@ impl Explain {
         }
     }
     pub(crate) fn id(&mut self, name: &str, value: Option<i64>) {
-        self.check(value.is_none_or(|v| v > 0), name, ID);
+        self.check(value.is_none_or(|v| valid_id(v).is_ok()), name, ID);
     }
     pub(crate) fn amount(&mut self, name: &str, value: Option<&str>) {
         let ok = value.is_none_or(|v| parse_money(v).is_ok_and(|v| validate_amount(&v, 4).is_ok()));
@@ -158,7 +158,7 @@ impl Explain {
         self.check(ok, "description", DESCRIPTION);
     }
     pub(crate) fn notes(&mut self, value: Option<&str>) {
-        let ok = value.is_none_or(|v| v.chars().count() <= 4000 && !v.contains('\0'));
+        let ok = value.is_none_or(|v| validate_notes(v).is_ok());
         self.check(ok, "notes", NOTES);
     }
     /// The fields found, or the general message when none of them explains the refusal.
@@ -174,7 +174,8 @@ impl ValidateInput for CreateTransaction {
             .installment_plan
             .as_ref()
             .is_none_or(|p| self.kind == "expense" && p.input().is_ok());
-        if self.draft().is_ok() && self.budget_item_id.is_none_or(|id| id > 0) && plan_fits {
+        let item = self.budget_item_id.is_none_or(|id| valid_id(id).is_ok());
+        if self.draft().is_ok() && item && plan_fits {
             return vec![];
         }
         let mut found = Explain::default();
@@ -402,10 +403,10 @@ impl ListQuery {
             let mut found = explain_filter(self.from.as_deref(), self.to.as_deref(), ids);
             let message = "Must be income, expense, adjustment, transfer_in or transfer_out";
             found.check(kind.is_none_or(|k| k.is_ok()), "type", message);
-            let limit = self.limit.is_none_or(|v| (1..=100).contains(&v));
+            let limit = self.limit.is_none_or(valid_limit);
             found.check(limit, "limit", "Must be from 1 to 100");
             found.check(
-                self.offset.is_none_or(|v| v >= 0),
+                self.offset.is_none_or(valid_offset),
                 "offset",
                 "Must not be negative",
             );

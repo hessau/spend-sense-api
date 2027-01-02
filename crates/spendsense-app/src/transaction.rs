@@ -218,8 +218,8 @@ impl TransactionFilter {
             .into_iter()
             .flatten()
             .any(|id| id <= 0)
-            || !(1..=100).contains(&self.limit)
-            || self.offset < 0
+            || !valid_limit(self.limit)
+            || !valid_offset(self.offset)
             || matches!((self.from,self.to),(Some(a),Some(b)) if a>=b)
         {
             return Err(TransactionError::InvalidInput);
@@ -301,7 +301,14 @@ pub fn validate_amount(v: &BigDecimal, places: i16) -> Result<(), TransactionErr
     }
     crate::account::validate_money(v, places).map_err(|_| TransactionError::InvalidInput)
 }
-fn validate_notes(s: &str) -> Result<(), TransactionError> {
+/// How many rows one page of a list may ask for.
+pub fn valid_limit(limit: i64) -> bool {
+    (1..=100).contains(&limit)
+}
+pub fn valid_offset(offset: i64) -> bool {
+    offset >= 0
+}
+pub fn validate_notes(s: &str) -> Result<(), TransactionError> {
     if s.chars().count() > 4000 || s.contains('\0') {
         Err(TransactionError::InvalidInput)
     } else {
@@ -405,7 +412,7 @@ impl Transactions {
         self.store.delete(owner, id).await
     }
 }
-fn valid_id(id: i64) -> Result<(), TransactionError> {
+pub fn valid_id(id: i64) -> Result<(), TransactionError> {
     if id > 0 {
         Ok(())
     } else {

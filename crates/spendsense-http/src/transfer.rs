@@ -69,9 +69,7 @@ fn rate(s: &str) -> Result<bigdecimal::BigDecimal, TransactionError> {
 }
 const RATE: &str = "Must be a plain number above zero, with at most 10 decimals";
 fn explain_rate(found: &mut Explain, value: Option<&str>) {
-    let ok = value.is_none_or(|v| {
-        rate(v).is_ok_and(|r| r > 0 && r < 10_000_000_000_i64 && r == r.with_scale(10))
-    });
+    let ok = value.is_none_or(|v| rate(v).is_ok_and(|r| validate_rate(&r).is_ok()));
     found.check(ok, "exchange_rate", RATE);
 }
 impl ValidateInput for CreateTransfer {
@@ -97,10 +95,13 @@ impl ValidateInput for CreateTransfer {
         explain_rate(&mut found, Some(&self.exchange_rate));
         // Only when each value is right by itself can the two sides disagree.
         if found.0.is_empty() && self.source_currency_id == self.destination_currency_id {
-            let same = money(&self.source_amount).ok() == money(&self.destination_amount).ok();
+            let same = money(&self.source_amount)
+                .ok()
+                .zip(money(&self.destination_amount).ok())
+                .is_some_and(|(a, b)| same_currency_amounts(&a, &b));
             let message = "Must equal the source amount when both sides use one currency";
             found.check(same, "destination_amount", message);
-            let one = rate(&self.exchange_rate).is_ok_and(|r| r == 1);
+            let one = rate(&self.exchange_rate).is_ok_and(|r| same_currency_rate(&r));
             let message = "Must be 1 when both sides use one currency";
             found.check(one, "exchange_rate", message);
         }
